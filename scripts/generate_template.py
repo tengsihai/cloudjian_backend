@@ -60,7 +60,9 @@ ROUTES = [
 ]
 
 WORKERS = [
-    ("cloudjian-jobs_run", "cloudjian-jobs-run-api", 1024, 900, 2, False),
+    # 账号并发上限过低（部署报 UnreservedConcurrentExecution < 10），先不设保留并发；
+    # 账号配额提到 ≥12 后把 2 加回（见 docs/backend 共同设计 02 §1）
+    ("cloudjian-jobs_run", "cloudjian-jobs-run-api", 1024, 900, None, False),
     ("cloudjian-maintenance", "cloudjian-maintenance-api", 1024, 900, None, True),
 ]
 

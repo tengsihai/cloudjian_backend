@@ -2374,7 +2374,6 @@ Resources:
       Role: !Ref LambdaRoleArn
       MemorySize: 1024
       Timeout: 900
-      ReservedConcurrentExecutions: 2
 
   JobsRunLogGroup:
     Type: AWS::Logs::LogGroup

@@ -85,13 +85,24 @@ Resources:
       FunctionName: cloudjian-notes-list-api
       CodeUri: src/cloudjian-get-notes_list/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   NotesListLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${NotesList}"
       RetentionInDays: 30
+
+  NotesListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesList
+
+  NotesListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesList
+      FunctionVersion: !GetAtt NotesListVersion.Version
+      Name: !Ref LambdaAlias
 
   NotesListIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -115,7 +126,7 @@ Resources:
   NotesListPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-notes-list-api:${LambdaAlias}"
+      FunctionName: !Ref NotesListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -126,13 +137,24 @@ Resources:
       FunctionName: cloudjian-notes-create-api
       CodeUri: src/cloudjian-post-notes_create/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   NotesCreateLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${NotesCreate}"
       RetentionInDays: 30
+
+  NotesCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesCreate
+
+  NotesCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesCreate
+      FunctionVersion: !GetAtt NotesCreateVersion.Version
+      Name: !Ref LambdaAlias
 
   NotesCreateIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -156,7 +178,7 @@ Resources:
   NotesCreatePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-notes-create-api:${LambdaAlias}"
+      FunctionName: !Ref NotesCreateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -167,13 +189,24 @@ Resources:
       FunctionName: cloudjian-notes-get-api
       CodeUri: src/cloudjian-get-notes_get/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   NotesGetLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${NotesGet}"
       RetentionInDays: 30
+
+  NotesGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesGet
+
+  NotesGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesGet
+      FunctionVersion: !GetAtt NotesGetVersion.Version
+      Name: !Ref LambdaAlias
 
   NotesGetIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -197,7 +230,7 @@ Resources:
   NotesGetPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-notes-get-api:${LambdaAlias}"
+      FunctionName: !Ref NotesGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -208,13 +241,24 @@ Resources:
       FunctionName: cloudjian-notes-save-api
       CodeUri: src/cloudjian-put-notes_save/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   NotesSaveLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${NotesSave}"
       RetentionInDays: 30
+
+  NotesSaveVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesSave
+
+  NotesSaveAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesSave
+      FunctionVersion: !GetAtt NotesSaveVersion.Version
+      Name: !Ref LambdaAlias
 
   NotesSaveIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -238,7 +282,7 @@ Resources:
   NotesSavePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-notes-save-api:${LambdaAlias}"
+      FunctionName: !Ref NotesSaveAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -249,13 +293,24 @@ Resources:
       FunctionName: cloudjian-notes-delete-api
       CodeUri: src/cloudjian-delete-notes_delete/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   NotesDeleteLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${NotesDelete}"
       RetentionInDays: 30
+
+  NotesDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesDelete
+
+  NotesDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesDelete
+      FunctionVersion: !GetAtt NotesDeleteVersion.Version
+      Name: !Ref LambdaAlias
 
   NotesDeleteIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -279,7 +334,7 @@ Resources:
   NotesDeletePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-notes-delete-api:${LambdaAlias}"
+      FunctionName: !Ref NotesDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -290,13 +345,24 @@ Resources:
       FunctionName: cloudjian-trash-list-api
       CodeUri: src/cloudjian-get-trash_list/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   TrashListLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${TrashList}"
       RetentionInDays: 30
+
+  TrashListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref TrashList
+
+  TrashListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref TrashList
+      FunctionVersion: !GetAtt TrashListVersion.Version
+      Name: !Ref LambdaAlias
 
   TrashListIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -320,7 +386,7 @@ Resources:
   TrashListPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-trash-list-api:${LambdaAlias}"
+      FunctionName: !Ref TrashListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -331,13 +397,24 @@ Resources:
       FunctionName: cloudjian-trash-purge-api
       CodeUri: src/cloudjian-post-trash_purge/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   TrashPurgeLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${TrashPurge}"
       RetentionInDays: 30
+
+  TrashPurgeVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref TrashPurge
+
+  TrashPurgeAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref TrashPurge
+      FunctionVersion: !GetAtt TrashPurgeVersion.Version
+      Name: !Ref LambdaAlias
 
   TrashPurgeIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -361,7 +438,7 @@ Resources:
   TrashPurgePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-trash-purge-api:${LambdaAlias}"
+      FunctionName: !Ref TrashPurgeAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -372,13 +449,24 @@ Resources:
       FunctionName: cloudjian-notes-visibility-api
       CodeUri: src/cloudjian-post-notes_visibility/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   NotesVisibilityLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${NotesVisibility}"
       RetentionInDays: 30
+
+  NotesVisibilityVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesVisibility
+
+  NotesVisibilityAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesVisibility
+      FunctionVersion: !GetAtt NotesVisibilityVersion.Version
+      Name: !Ref LambdaAlias
 
   NotesVisibilityIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -402,7 +490,7 @@ Resources:
   NotesVisibilityPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-notes-visibility-api:${LambdaAlias}"
+      FunctionName: !Ref NotesVisibilityAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -413,13 +501,24 @@ Resources:
       FunctionName: cloudjian-public-note-get-api
       CodeUri: src/cloudjian-get-public_note_get/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   PublicNoteGetLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${PublicNoteGet}"
       RetentionInDays: 30
+
+  PublicNoteGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref PublicNoteGet
+
+  PublicNoteGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref PublicNoteGet
+      FunctionVersion: !GetAtt PublicNoteGetVersion.Version
+      Name: !Ref LambdaAlias
 
   PublicNoteGetIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -442,7 +541,7 @@ Resources:
   PublicNoteGetPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-public-note-get-api:${LambdaAlias}"
+      FunctionName: !Ref PublicNoteGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -453,13 +552,24 @@ Resources:
       FunctionName: cloudjian-versions-list-api
       CodeUri: src/cloudjian-get-versions_list/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   VersionsListLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${VersionsList}"
       RetentionInDays: 30
+
+  VersionsListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref VersionsList
+
+  VersionsListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref VersionsList
+      FunctionVersion: !GetAtt VersionsListVersion.Version
+      Name: !Ref LambdaAlias
 
   VersionsListIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -483,7 +593,7 @@ Resources:
   VersionsListPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-versions-list-api:${LambdaAlias}"
+      FunctionName: !Ref VersionsListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -494,13 +604,24 @@ Resources:
       FunctionName: cloudjian-versions-get-api
       CodeUri: src/cloudjian-get-versions_get/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   VersionsGetLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${VersionsGet}"
       RetentionInDays: 30
+
+  VersionsGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref VersionsGet
+
+  VersionsGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref VersionsGet
+      FunctionVersion: !GetAtt VersionsGetVersion.Version
+      Name: !Ref LambdaAlias
 
   VersionsGetIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -524,7 +645,7 @@ Resources:
   VersionsGetPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-versions-get-api:${LambdaAlias}"
+      FunctionName: !Ref VersionsGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -535,13 +656,24 @@ Resources:
       FunctionName: cloudjian-versions-restore-api
       CodeUri: src/cloudjian-post-versions_restore/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   VersionsRestoreLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${VersionsRestore}"
       RetentionInDays: 30
+
+  VersionsRestoreVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref VersionsRestore
+
+  VersionsRestoreAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref VersionsRestore
+      FunctionVersion: !GetAtt VersionsRestoreVersion.Version
+      Name: !Ref LambdaAlias
 
   VersionsRestoreIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -565,7 +697,7 @@ Resources:
   VersionsRestorePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-versions-restore-api:${LambdaAlias}"
+      FunctionName: !Ref VersionsRestoreAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -576,13 +708,24 @@ Resources:
       FunctionName: cloudjian-versions-delete-api
       CodeUri: src/cloudjian-delete-versions_delete/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   VersionsDeleteLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${VersionsDelete}"
       RetentionInDays: 30
+
+  VersionsDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref VersionsDelete
+
+  VersionsDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref VersionsDelete
+      FunctionVersion: !GetAtt VersionsDeleteVersion.Version
+      Name: !Ref LambdaAlias
 
   VersionsDeleteIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -606,7 +749,7 @@ Resources:
   VersionsDeletePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-versions-delete-api:${LambdaAlias}"
+      FunctionName: !Ref VersionsDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -617,13 +760,24 @@ Resources:
       FunctionName: cloudjian-search-query-api
       CodeUri: src/cloudjian-get-search_query/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   SearchQueryLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${SearchQuery}"
       RetentionInDays: 30
+
+  SearchQueryVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref SearchQuery
+
+  SearchQueryAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref SearchQuery
+      FunctionVersion: !GetAtt SearchQueryVersion.Version
+      Name: !Ref LambdaAlias
 
   SearchQueryIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -647,7 +801,7 @@ Resources:
   SearchQueryPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-search-query-api:${LambdaAlias}"
+      FunctionName: !Ref SearchQueryAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -658,13 +812,24 @@ Resources:
       FunctionName: cloudjian-dirs-list-api
       CodeUri: src/cloudjian-get-dirs_list/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   DirsListLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${DirsList}"
       RetentionInDays: 30
+
+  DirsListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsList
+
+  DirsListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsList
+      FunctionVersion: !GetAtt DirsListVersion.Version
+      Name: !Ref LambdaAlias
 
   DirsListIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -688,7 +853,7 @@ Resources:
   DirsListPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-dirs-list-api:${LambdaAlias}"
+      FunctionName: !Ref DirsListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -699,13 +864,24 @@ Resources:
       FunctionName: cloudjian-dirs-create-api
       CodeUri: src/cloudjian-post-dirs_create/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   DirsCreateLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${DirsCreate}"
       RetentionInDays: 30
+
+  DirsCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsCreate
+
+  DirsCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsCreate
+      FunctionVersion: !GetAtt DirsCreateVersion.Version
+      Name: !Ref LambdaAlias
 
   DirsCreateIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -729,7 +905,7 @@ Resources:
   DirsCreatePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-dirs-create-api:${LambdaAlias}"
+      FunctionName: !Ref DirsCreateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -740,13 +916,24 @@ Resources:
       FunctionName: cloudjian-dirs-update-api
       CodeUri: src/cloudjian-patch-dirs_update/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   DirsUpdateLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${DirsUpdate}"
       RetentionInDays: 30
+
+  DirsUpdateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsUpdate
+
+  DirsUpdateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsUpdate
+      FunctionVersion: !GetAtt DirsUpdateVersion.Version
+      Name: !Ref LambdaAlias
 
   DirsUpdateIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -770,7 +957,7 @@ Resources:
   DirsUpdatePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-dirs-update-api:${LambdaAlias}"
+      FunctionName: !Ref DirsUpdateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -781,13 +968,24 @@ Resources:
       FunctionName: cloudjian-dirs-delete-api
       CodeUri: src/cloudjian-delete-dirs_delete/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   DirsDeleteLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${DirsDelete}"
       RetentionInDays: 30
+
+  DirsDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsDelete
+
+  DirsDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsDelete
+      FunctionVersion: !GetAtt DirsDeleteVersion.Version
+      Name: !Ref LambdaAlias
 
   DirsDeleteIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -811,7 +1009,7 @@ Resources:
   DirsDeletePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-dirs-delete-api:${LambdaAlias}"
+      FunctionName: !Ref DirsDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -822,13 +1020,24 @@ Resources:
       FunctionName: cloudjian-dirs-move-api
       CodeUri: src/cloudjian-post-dirs_move/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   DirsMoveLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${DirsMove}"
       RetentionInDays: 30
+
+  DirsMoveVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsMove
+
+  DirsMoveAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsMove
+      FunctionVersion: !GetAtt DirsMoveVersion.Version
+      Name: !Ref LambdaAlias
 
   DirsMoveIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -852,7 +1061,7 @@ Resources:
   DirsMovePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-dirs-move-api:${LambdaAlias}"
+      FunctionName: !Ref DirsMoveAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -863,13 +1072,24 @@ Resources:
       FunctionName: cloudjian-dirs-restore-api
       CodeUri: src/cloudjian-post-dirs_restore/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   DirsRestoreLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${DirsRestore}"
       RetentionInDays: 30
+
+  DirsRestoreVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsRestore
+
+  DirsRestoreAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsRestore
+      FunctionVersion: !GetAtt DirsRestoreVersion.Version
+      Name: !Ref LambdaAlias
 
   DirsRestoreIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -893,7 +1113,7 @@ Resources:
   DirsRestorePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-dirs-restore-api:${LambdaAlias}"
+      FunctionName: !Ref DirsRestoreAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -904,13 +1124,24 @@ Resources:
       FunctionName: cloudjian-share-candidates-api
       CodeUri: src/cloudjian-get-share_candidates/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   ShareCandidatesLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${ShareCandidates}"
       RetentionInDays: 30
+
+  ShareCandidatesVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ShareCandidates
+
+  ShareCandidatesAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ShareCandidates
+      FunctionVersion: !GetAtt ShareCandidatesVersion.Version
+      Name: !Ref LambdaAlias
 
   ShareCandidatesIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -934,7 +1165,7 @@ Resources:
   ShareCandidatesPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-share-candidates-api:${LambdaAlias}"
+      FunctionName: !Ref ShareCandidatesAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -945,13 +1176,24 @@ Resources:
       FunctionName: cloudjian-shares-list-api
       CodeUri: src/cloudjian-get-shares_list/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   SharesListLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${SharesList}"
       RetentionInDays: 30
+
+  SharesListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref SharesList
+
+  SharesListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref SharesList
+      FunctionVersion: !GetAtt SharesListVersion.Version
+      Name: !Ref LambdaAlias
 
   SharesListIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -975,7 +1217,7 @@ Resources:
   SharesListPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-shares-list-api:${LambdaAlias}"
+      FunctionName: !Ref SharesListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -986,13 +1228,24 @@ Resources:
       FunctionName: cloudjian-shares-create-api
       CodeUri: src/cloudjian-post-shares_create/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   SharesCreateLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${SharesCreate}"
       RetentionInDays: 30
+
+  SharesCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref SharesCreate
+
+  SharesCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref SharesCreate
+      FunctionVersion: !GetAtt SharesCreateVersion.Version
+      Name: !Ref LambdaAlias
 
   SharesCreateIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1016,7 +1269,7 @@ Resources:
   SharesCreatePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-shares-create-api:${LambdaAlias}"
+      FunctionName: !Ref SharesCreateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1027,13 +1280,24 @@ Resources:
       FunctionName: cloudjian-shares-revoke-api
       CodeUri: src/cloudjian-delete-shares_revoke/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   SharesRevokeLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${SharesRevoke}"
       RetentionInDays: 30
+
+  SharesRevokeVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref SharesRevoke
+
+  SharesRevokeAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref SharesRevoke
+      FunctionVersion: !GetAtt SharesRevokeVersion.Version
+      Name: !Ref LambdaAlias
 
   SharesRevokeIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1057,7 +1321,7 @@ Resources:
   SharesRevokePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-shares-revoke-api:${LambdaAlias}"
+      FunctionName: !Ref SharesRevokeAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1068,13 +1332,24 @@ Resources:
       FunctionName: cloudjian-assets-presign-api
       CodeUri: src/cloudjian-post-assets_presign/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AssetsPresignLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AssetsPresign}"
       RetentionInDays: 30
+
+  AssetsPresignVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsPresign
+
+  AssetsPresignAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsPresign
+      FunctionVersion: !GetAtt AssetsPresignVersion.Version
+      Name: !Ref LambdaAlias
 
   AssetsPresignIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1098,7 +1373,7 @@ Resources:
   AssetsPresignPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-assets-presign-api:${LambdaAlias}"
+      FunctionName: !Ref AssetsPresignAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1109,13 +1384,24 @@ Resources:
       FunctionName: cloudjian-assets-register-api
       CodeUri: src/cloudjian-post-assets_register/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AssetsRegisterLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AssetsRegister}"
       RetentionInDays: 30
+
+  AssetsRegisterVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsRegister
+
+  AssetsRegisterAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsRegister
+      FunctionVersion: !GetAtt AssetsRegisterVersion.Version
+      Name: !Ref LambdaAlias
 
   AssetsRegisterIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1139,7 +1425,7 @@ Resources:
   AssetsRegisterPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-assets-register-api:${LambdaAlias}"
+      FunctionName: !Ref AssetsRegisterAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1150,13 +1436,24 @@ Resources:
       FunctionName: cloudjian-assets-url-api
       CodeUri: src/cloudjian-get-assets_url/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AssetsUrlLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AssetsUrl}"
       RetentionInDays: 30
+
+  AssetsUrlVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsUrl
+
+  AssetsUrlAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsUrl
+      FunctionVersion: !GetAtt AssetsUrlVersion.Version
+      Name: !Ref LambdaAlias
 
   AssetsUrlIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1180,7 +1477,7 @@ Resources:
   AssetsUrlPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-assets-url-api:${LambdaAlias}"
+      FunctionName: !Ref AssetsUrlAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1191,13 +1488,24 @@ Resources:
       FunctionName: cloudjian-assets-batch-url-api
       CodeUri: src/cloudjian-post-assets_batch_url/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AssetsBatchUrlLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AssetsBatchUrl}"
       RetentionInDays: 30
+
+  AssetsBatchUrlVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsBatchUrl
+
+  AssetsBatchUrlAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsBatchUrl
+      FunctionVersion: !GetAtt AssetsBatchUrlVersion.Version
+      Name: !Ref LambdaAlias
 
   AssetsBatchUrlIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1221,7 +1529,7 @@ Resources:
   AssetsBatchUrlPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-assets-batch-url-api:${LambdaAlias}"
+      FunctionName: !Ref AssetsBatchUrlAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1232,13 +1540,24 @@ Resources:
       FunctionName: cloudjian-assets-list-api
       CodeUri: src/cloudjian-get-assets_list/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AssetsListLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AssetsList}"
       RetentionInDays: 30
+
+  AssetsListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsList
+
+  AssetsListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsList
+      FunctionVersion: !GetAtt AssetsListVersion.Version
+      Name: !Ref LambdaAlias
 
   AssetsListIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1262,7 +1581,7 @@ Resources:
   AssetsListPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-assets-list-api:${LambdaAlias}"
+      FunctionName: !Ref AssetsListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1273,13 +1592,24 @@ Resources:
       FunctionName: cloudjian-assets-delete-api
       CodeUri: src/cloudjian-delete-assets_delete/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AssetsDeleteLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AssetsDelete}"
       RetentionInDays: 30
+
+  AssetsDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsDelete
+
+  AssetsDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsDelete
+      FunctionVersion: !GetAtt AssetsDeleteVersion.Version
+      Name: !Ref LambdaAlias
 
   AssetsDeleteIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1303,7 +1633,7 @@ Resources:
   AssetsDeletePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-assets-delete-api:${LambdaAlias}"
+      FunctionName: !Ref AssetsDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1314,13 +1644,24 @@ Resources:
       FunctionName: cloudjian-admin-users-list-api
       CodeUri: src/cloudjian-get-admin_users_list/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AdminUsersListLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AdminUsersList}"
       RetentionInDays: 30
+
+  AdminUsersListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminUsersList
+
+  AdminUsersListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminUsersList
+      FunctionVersion: !GetAtt AdminUsersListVersion.Version
+      Name: !Ref LambdaAlias
 
   AdminUsersListIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1344,7 +1685,7 @@ Resources:
   AdminUsersListPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-admin-users-list-api:${LambdaAlias}"
+      FunctionName: !Ref AdminUsersListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1355,13 +1696,24 @@ Resources:
       FunctionName: cloudjian-admin-users-create-api
       CodeUri: src/cloudjian-post-admin_users_create/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AdminUsersCreateLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AdminUsersCreate}"
       RetentionInDays: 30
+
+  AdminUsersCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminUsersCreate
+
+  AdminUsersCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminUsersCreate
+      FunctionVersion: !GetAtt AdminUsersCreateVersion.Version
+      Name: !Ref LambdaAlias
 
   AdminUsersCreateIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1385,7 +1737,7 @@ Resources:
   AdminUsersCreatePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-admin-users-create-api:${LambdaAlias}"
+      FunctionName: !Ref AdminUsersCreateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1396,13 +1748,24 @@ Resources:
       FunctionName: cloudjian-admin-users-update-api
       CodeUri: src/cloudjian-patch-admin_users_update/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AdminUsersUpdateLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AdminUsersUpdate}"
       RetentionInDays: 30
+
+  AdminUsersUpdateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminUsersUpdate
+
+  AdminUsersUpdateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminUsersUpdate
+      FunctionVersion: !GetAtt AdminUsersUpdateVersion.Version
+      Name: !Ref LambdaAlias
 
   AdminUsersUpdateIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1426,7 +1789,7 @@ Resources:
   AdminUsersUpdatePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-admin-users-update-api:${LambdaAlias}"
+      FunctionName: !Ref AdminUsersUpdateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1437,13 +1800,24 @@ Resources:
       FunctionName: cloudjian-admin-users-delete-api
       CodeUri: src/cloudjian-delete-admin_users_delete/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AdminUsersDeleteLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AdminUsersDelete}"
       RetentionInDays: 30
+
+  AdminUsersDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminUsersDelete
+
+  AdminUsersDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminUsersDelete
+      FunctionVersion: !GetAtt AdminUsersDeleteVersion.Version
+      Name: !Ref LambdaAlias
 
   AdminUsersDeleteIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1467,7 +1841,7 @@ Resources:
   AdminUsersDeletePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-admin-users-delete-api:${LambdaAlias}"
+      FunctionName: !Ref AdminUsersDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1478,13 +1852,24 @@ Resources:
       FunctionName: cloudjian-admin-users-reset-api
       CodeUri: src/cloudjian-post-admin_users_reset/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AdminUsersResetLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AdminUsersReset}"
       RetentionInDays: 30
+
+  AdminUsersResetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminUsersReset
+
+  AdminUsersResetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminUsersReset
+      FunctionVersion: !GetAtt AdminUsersResetVersion.Version
+      Name: !Ref LambdaAlias
 
   AdminUsersResetIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1508,7 +1893,7 @@ Resources:
   AdminUsersResetPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-admin-users-reset-api:${LambdaAlias}"
+      FunctionName: !Ref AdminUsersResetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1519,13 +1904,24 @@ Resources:
       FunctionName: cloudjian-admin-config-get-api
       CodeUri: src/cloudjian-get-admin_config_get/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AdminConfigGetLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AdminConfigGet}"
       RetentionInDays: 30
+
+  AdminConfigGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminConfigGet
+
+  AdminConfigGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminConfigGet
+      FunctionVersion: !GetAtt AdminConfigGetVersion.Version
+      Name: !Ref LambdaAlias
 
   AdminConfigGetIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1549,7 +1945,7 @@ Resources:
   AdminConfigGetPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-admin-config-get-api:${LambdaAlias}"
+      FunctionName: !Ref AdminConfigGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1560,13 +1956,24 @@ Resources:
       FunctionName: cloudjian-admin-config-update-api
       CodeUri: src/cloudjian-put-admin_config_update/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AdminConfigUpdateLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AdminConfigUpdate}"
       RetentionInDays: 30
+
+  AdminConfigUpdateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminConfigUpdate
+
+  AdminConfigUpdateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminConfigUpdate
+      FunctionVersion: !GetAtt AdminConfigUpdateVersion.Version
+      Name: !Ref LambdaAlias
 
   AdminConfigUpdateIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1590,7 +1997,7 @@ Resources:
   AdminConfigUpdatePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-admin-config-update-api:${LambdaAlias}"
+      FunctionName: !Ref AdminConfigUpdateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1601,13 +2008,24 @@ Resources:
       FunctionName: cloudjian-admin-index-rebuild-api
       CodeUri: src/cloudjian-post-admin_index_rebuild/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   AdminIndexRebuildLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AdminIndexRebuild}"
       RetentionInDays: 30
+
+  AdminIndexRebuildVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminIndexRebuild
+
+  AdminIndexRebuildAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminIndexRebuild
+      FunctionVersion: !GetAtt AdminIndexRebuildVersion.Version
+      Name: !Ref LambdaAlias
 
   AdminIndexRebuildIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1631,7 +2049,7 @@ Resources:
   AdminIndexRebuildPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-admin-index-rebuild-api:${LambdaAlias}"
+      FunctionName: !Ref AdminIndexRebuildAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1642,13 +2060,24 @@ Resources:
       FunctionName: cloudjian-exports-create-api
       CodeUri: src/cloudjian-post-exports_create/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   ExportsCreateLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${ExportsCreate}"
       RetentionInDays: 30
+
+  ExportsCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ExportsCreate
+
+  ExportsCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ExportsCreate
+      FunctionVersion: !GetAtt ExportsCreateVersion.Version
+      Name: !Ref LambdaAlias
 
   ExportsCreateIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1672,7 +2101,7 @@ Resources:
   ExportsCreatePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-exports-create-api:${LambdaAlias}"
+      FunctionName: !Ref ExportsCreateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1683,13 +2112,24 @@ Resources:
       FunctionName: cloudjian-exports-get-api
       CodeUri: src/cloudjian-get-exports_get/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   ExportsGetLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${ExportsGet}"
       RetentionInDays: 30
+
+  ExportsGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ExportsGet
+
+  ExportsGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ExportsGet
+      FunctionVersion: !GetAtt ExportsGetVersion.Version
+      Name: !Ref LambdaAlias
 
   ExportsGetIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1713,7 +2153,7 @@ Resources:
   ExportsGetPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-exports-get-api:${LambdaAlias}"
+      FunctionName: !Ref ExportsGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1724,13 +2164,24 @@ Resources:
       FunctionName: cloudjian-jobs-get-api
       CodeUri: src/cloudjian-get-jobs_get/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   JobsGetLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${JobsGet}"
       RetentionInDays: 30
+
+  JobsGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref JobsGet
+
+  JobsGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref JobsGet
+      FunctionVersion: !GetAtt JobsGetVersion.Version
+      Name: !Ref LambdaAlias
 
   JobsGetIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1754,7 +2205,7 @@ Resources:
   JobsGetPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-jobs-get-api:${LambdaAlias}"
+      FunctionName: !Ref JobsGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1765,13 +2216,24 @@ Resources:
       FunctionName: cloudjian-profile-get-api
       CodeUri: src/cloudjian-get-profile_get/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   ProfileGetLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${ProfileGet}"
       RetentionInDays: 30
+
+  ProfileGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfileGet
+
+  ProfileGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfileGet
+      FunctionVersion: !GetAtt ProfileGetVersion.Version
+      Name: !Ref LambdaAlias
 
   ProfileGetIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1795,7 +2257,7 @@ Resources:
   ProfileGetPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-profile-get-api:${LambdaAlias}"
+      FunctionName: !Ref ProfileGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1806,13 +2268,24 @@ Resources:
       FunctionName: cloudjian-profile-update-api
       CodeUri: src/cloudjian-put-profile_update/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   ProfileUpdateLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${ProfileUpdate}"
       RetentionInDays: 30
+
+  ProfileUpdateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfileUpdate
+
+  ProfileUpdateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfileUpdate
+      FunctionVersion: !GetAtt ProfileUpdateVersion.Version
+      Name: !Ref LambdaAlias
 
   ProfileUpdateIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1836,7 +2309,7 @@ Resources:
   ProfileUpdatePermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-profile-update-api:${LambdaAlias}"
+      FunctionName: !Ref ProfileUpdateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1847,13 +2320,24 @@ Resources:
       FunctionName: cloudjian-profile-password-api
       CodeUri: src/cloudjian-post-profile_password/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
 
   ProfilePasswordLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${ProfilePassword}"
       RetentionInDays: 30
+
+  ProfilePasswordVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfilePassword
+
+  ProfilePasswordAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfilePassword
+      FunctionVersion: !GetAtt ProfilePasswordVersion.Version
+      Name: !Ref LambdaAlias
 
   ProfilePasswordIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -1877,7 +2361,7 @@ Resources:
   ProfilePasswordPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Sub "cloudjian-profile-password-api:${LambdaAlias}"
+      FunctionName: !Ref ProfilePasswordAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -1888,7 +2372,6 @@ Resources:
       FunctionName: cloudjian-jobs-run-api
       CodeUri: src/cloudjian-jobs_run/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
       MemorySize: 1024
       Timeout: 900
       ReservedConcurrentExecutions: 2
@@ -1899,13 +2382,24 @@ Resources:
       LogGroupName: !Sub "/aws/lambda/${JobsRun}"
       RetentionInDays: 30
 
+  JobsRunVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref JobsRun
+
+  JobsRunAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref JobsRun
+      FunctionVersion: !GetAtt JobsRunVersion.Version
+      Name: !Ref LambdaAlias
+
   Maintenance:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: cloudjian-maintenance-api
       CodeUri: src/cloudjian-maintenance/
       Role: !Ref MaintenanceRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
       MemorySize: 1024
       Timeout: 900
 
@@ -1914,6 +2408,18 @@ Resources:
     Properties:
       LogGroupName: !Sub "/aws/lambda/${Maintenance}"
       RetentionInDays: 30
+
+  MaintenanceVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref Maintenance
+
+  MaintenanceAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref Maintenance
+      FunctionVersion: !GetAtt MaintenanceVersion.Version
+      Name: !Ref LambdaAlias
 
 Outputs:
   CommonLayerVersion:

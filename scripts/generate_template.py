@@ -152,7 +152,6 @@ def main() -> None:
         add(f"      FunctionName: {function}")
         add(f"      CodeUri: src/{folder}/")
         add(f"      Role: !Ref {role}")
-        add("      AutoPublishAlias: !Ref LambdaAlias")
         if memory:
             add(f"      MemorySize: {memory}")
         if timeout:
@@ -165,6 +164,19 @@ def main() -> None:
         add("    Properties:")
         add(f"      LogGroupName: !Sub \"/aws/lambda/${{{logical}}}\"")
         add("      RetentionInDays: 30")
+        add("")
+        # 显式 Version + Alias：让 Lambda::Permission 能通过别名 ARN 建立依赖（AutoPublishAlias 生成的别名逻辑 ID 不可引用）
+        add(f"  {logical}Version:")
+        add("    Type: AWS::Lambda::Version")
+        add("    Properties:")
+        add(f"      FunctionName: !Ref {logical}")
+        add("")
+        add(f"  {logical}Alias:")
+        add("    Type: AWS::Lambda::Alias")
+        add("    Properties:")
+        add(f"      FunctionName: !Ref {logical}")
+        add(f"      FunctionVersion: !GetAtt {logical}Version.Version")
+        add("      Name: !Ref LambdaAlias")
         add("")
 
     for folder, function, route_key, auth, _jobs in ROUTES:
@@ -193,7 +205,8 @@ def main() -> None:
         add(f"  {logical}Permission:")
         add("    Type: AWS::Lambda::Permission")
         add("    Properties:")
-        add(f'      FunctionName: !Sub "{function}:${{LambdaAlias}}"')
+        # 用逻辑 ID 引用，建立「先建函数/别名、再建权限」的依赖；只写函数名字符串会并发创建而报 Function not found
+        add(f"      FunctionName: !Ref {logical}Alias")
         add("      Action: lambda:InvokeFunction")
         add("      Principal: apigateway.amazonaws.com")
         add("      SourceArn: !Sub \"arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*\"")

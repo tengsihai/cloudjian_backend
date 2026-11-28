@@ -37,6 +37,7 @@ CloudJian 后端 Lambda 工程。本仓库提供**发布流水线骨架**：凭�
 | `/cloudjian/client-id` | `ClientId` | Cognito 客户端 |
 | `/cloudjian/api-id` | `ApiId` | 已有 HTTP API（网关基础配置在 infra） |
 | `/cloudjian/lambda-exec-role-arn` | `LambdaRoleArn` | 函数执行角色 |
+| `/cloudjian/maintenance-role-arn` | `MaintenanceRoleArn` | `cloudjian-maintenance-api` 专用角色（只读元数据 + 只写收件箱） |
 | `/cloudjian/lambda-alias` | `LambdaAlias` | 别名，固定 `live` |
 
 函数运行时可见的环境变量**全集只有 7 个**（`DATA_BUCKET`、`CDN_DOMAIN`、`USER_POOL_ID`、

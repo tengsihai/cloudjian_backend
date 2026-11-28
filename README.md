@@ -10,10 +10,10 @@ CloudJian 后端 Lambda 工程。本仓库提供**发布流水线骨架**：凭�
 
 | 工作流 | 触发 | 干什么 | 凭证 |
 | --- | --- | --- | --- |
-| `ci.yml` | PR / push main | `compileall` + `sam validate --lint` + `sam build` | 无 |
+| `ci.yml` | PR → `release`、push `release` | `compileall` + `sam validate --lint` + `sam build` | 无 |
 | `deploy.yml` | push `release` | 校验「commit 来自已合并 PR」→ OIDC → 读 SSM → `sam build/deploy` → 发布后校验 | `environment: release` |
 
-分支模型：在 `feat/*` 上开发 → PR 到 `main` → 合并 → 由维护者把 `main` 快进到 `release` 触发发布。
+分支模型与 infra 一致：在 `feat/*` 上开发 → PR 到 **`release`**（合并即发布）→ `main` 只归档。
 `release` 上的直推会被第一条校验拦下（必须能查到已合并 PR）。
 
 首次使用需在仓库 Settings → Environments 建 `release`，加变量：

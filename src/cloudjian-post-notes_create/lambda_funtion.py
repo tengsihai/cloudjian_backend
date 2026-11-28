@@ -1,0 +1,148 @@
+"""POST /notes —— 新建笔记（cloudjian-notes-create-api）。"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from cloudjian_common import common, const
+
+
+def _resolve_owner(caller_uuid: str, category_path: str, share_id: str | None) -> str:
+    if share_id:
+        owner_uuid = ""
+        for row in common.find_incoming_shares(caller_uuid):
+            if str(row.get("share_id") or "") == share_id:
+                owner_uuid = str(row.get("owner_uuid") or "")
+                break
+        if not owner_uuid:
+            raise common.ApiError(403, "NOTE_FORBIDDEN")
+        record, _etag = common.get_json(common.share_key(owner_uuid, share_id), missing_ok=True)
+        if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
+            raise common.ApiError(403, "NOTE_FORBIDDEN")
+        root = str(record.get("target_dir") or "")
+        if (
+            record.get("grantee_uuid") != caller_uuid
+            or record.get("target_type") != "dir"
+            or record.get("level") != "edit"
+            or not root
+            or not (category_path == root or category_path.startswith(root + "/"))
+        ):
+            raise common.ApiError(403, "NOTE_FORBIDDEN")
+        return owner_uuid
+    # 不带 share_id 时只允许写自己的目录：不按路径反推共享 owner
+    if not category_path or common.dir_exists(caller_uuid, category_path):
+        return caller_uuid
+    raise common.ApiError(403, "NOTE_FORBIDDEN")
+
+
+def logic(event: Mapping[str, Any]) -> common.Response:
+    caller = common.auth_guard(event)
+    caller_uuid = caller["user_uuid"]
+    body = common.parse_json_body(event)
+    if "category_path" not in body:
+        raise common.ApiError(400, "NOTE_PATH_INVALID")
+    category_path = common.validate_category_path(body.get("category_path"))
+    title = common.normalize_title(body.get("title"))
+    content = body.get("content", "")
+    if not isinstance(content, str):
+        raise common.ApiError(400, "NOTE_PATH_INVALID")
+    if len(content.encode("utf-8")) > const.MAX_BODY_BYTES:
+        raise common.ApiError(413, "NOTE_TOO_LARGE")
+    tags = common.parse_tags(body.get("tags"))
+    lang = common.validate_lang(body.get("lang"))
+
+    raw_share_id = body.get("share_id")
+    if raw_share_id is not None and (not isinstance(raw_share_id, str) or not raw_share_id.strip()):
+        raise common.ApiError(400, "NOTE_PATH_INVALID")
+    share_id = raw_share_id.strip() if isinstance(raw_share_id, str) else None
+    owner_uuid = _resolve_owner(caller_uuid, category_path, share_id)
+    if not common.dir_exists(owner_uuid, category_path):
+        raise common.ApiError(404, "DIR_NOT_FOUND")
+    conflict = common.dir_job_conflict(owner_uuid, category_path)
+    if conflict:
+        raise common.job_running_error(conflict)
+
+    default_visibility, force_private = common.default_visibility()
+    visibility = "private" if force_private else default_visibility
+
+    now = common.now_ms()
+    note_id = common.new_ulid()
+    slug = common.ensure_unique_slug(owner_uuid, category_path, title)
+    frontmatter = common.build_frontmatter(
+        note_id=note_id,
+        title=title,
+        slug=slug,
+        category_path=category_path,
+        tags=tags,
+        lang=lang,
+        visibility=visibility,
+        public_token=None,
+        version=1,
+        created_at=now,
+        updated_at=now,
+        updated_by=caller_uuid,
+        body=content,
+    )
+    document = common.render_document(frontmatter, content)
+
+    etag: str | None = None
+    used_slug = slug
+    for _attempt in range(3):
+        key = common.note_key(owner_uuid, category_path, used_slug)
+        try:
+            etag = common.put_bytes(
+                key,
+                document.encode("utf-8"),
+                const.MARKDOWN_CONTENT_TYPE,
+                if_none_match=True,
+                cache_control="private, no-store",
+            )
+            break
+        except common.S3Conflict:
+            used_slug = common.ensure_unique_slug(owner_uuid, category_path, title)
+            frontmatter["slug"] = used_slug
+            document = common.render_document(frontmatter, content)
+    if etag is None:
+        raise common.ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code="SLUG_EXHAUSTED")
+
+    common.put_json(
+        common.note_map_key(owner_uuid, note_id),
+        {
+            "schema_version": const.SCHEMA_VERSION,
+            "note_id": note_id,
+            "key": key,
+            "category_path": category_path,
+            "slug": used_slug,
+            "state": const.TARGET_ACTIVE,
+            "updated_at": now,
+        },
+        if_none_match=True,
+    )
+    common.append_index_row(
+        owner_uuid,
+        common.note_index_row(owner_uuid, {"note_id": note_id, "slug": used_slug, "category_path": category_path}, frontmatter, len(document.encode("utf-8"))),
+    )
+    common.write_search_upsert(owner_uuid, note_id, title, tags, content)
+
+    common.attach_log(
+        event,
+        category_path_len=len(category_path),
+        tags=len(tags),
+        content_len=len(content),
+        slug_retries=0 if used_slug == slug else 1,
+    )
+    return common.ok(
+        {
+            "note_id": note_id,
+            "slug": used_slug,
+            "category_path": category_path,
+            "share_id": share_id,
+            "version": 1,
+        },
+        status=201,
+        headers={"ETag": etag},
+    )
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    return common.dispatch("POST /notes", event, context, logic)

@@ -1,0 +1,5 @@
+# cloudjian-lib 只放第三方包，版本逐个写死（不用范围约束）。
+# 构建：bash scripts/build_layers.sh（CI 在 Linux x86_64 / Python 3.14 下执行）。
+# 注意：PyPI 的 PyICU 只有 sdist、没有任何 wheel（见 docs/backend/共同设计/04-Layer设计），
+# 按方案 A 不再引入；标题排序降级为大小写不敏感的码点序。
+pyarrow==22.0.0

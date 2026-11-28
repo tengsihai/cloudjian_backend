@@ -19,17 +19,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Python 语法检查
-        run: python -m compileall -q src
+        run: python -m compileall -q src layers
+
+      - name: 层与功能混改提示
+        if: github.event_name == 'pull_request'
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          LAYERS=$(git diff --name-only "${BASE}...HEAD" -- layers | wc -l)
+          SRCS=$(git diff --name-only "${BASE}...HEAD" -- src | wc -l)
+          if [ "${LAYERS}" -gt 0 ] && [ "${SRCS}" -gt 0 ]; then
+            echo "::warning::本 PR 同时改动 layers/ 与 src/，按 04-Layer设计 §5 尽量分 PR（层升级与功能改动解耦）"
+          fi
 
       - uses: aws-actions/setup-sam@v2
         with:
           use-installer: true
+
+      - name: Build Lambda layers
+        run: bash scripts/build_layers.sh
 
       - name: SAM 模板校验
         run: sam validate --lint --region ap-northeast-1

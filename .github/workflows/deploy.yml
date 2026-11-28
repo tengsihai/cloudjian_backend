@@ -70,6 +70,7 @@ jobs:
             echo "CLIENT_ID=$(get /cloudjian/client-id)"
             echo "API_ID=$(get /cloudjian/api-id)"
             echo "LAMBDA_ROLE_ARN=$(get /cloudjian/lambda-exec-role-arn)"
+            echo "MAINTENANCE_ROLE_ARN=$(get /cloudjian/maintenance-role-arn)"
             echo "LAMBDA_ALIAS=$(get /cloudjian/lambda-alias)"
           } >> "$GITHUB_ENV"
 
@@ -91,6 +92,7 @@ jobs:
             --no-fail-on-empty-changeset \
             --parameter-overrides \
               "LambdaRoleArn=${LAMBDA_ROLE_ARN}" \
+              "MaintenanceRoleArn=${MAINTENANCE_ROLE_ARN}" \
               "DataBucket=${BUCKET}" \
               "CdnDomain=${CDN_DOMAIN}" \
               "UserPoolId=${USER_POOL_ID}" \

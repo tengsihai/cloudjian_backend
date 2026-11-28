@@ -13,7 +13,10 @@ Description: >
 Parameters:
   LambdaRoleArn:
     Type: String
-    Description: 执行角色，取 SSM /cloudjian/lambda-exec-role-arn
+    Description: 业务函数执行角色，取 SSM /cloudjian/lambda-exec-role-arn
+  MaintenanceRoleArn:
+    Type: String
+    Description: 维护函数专用角色，取 SSM /cloudjian/maintenance-role-arn（只读网关/Lambda 元数据 + 只写共享收件箱）
   DataBucket:
     Type: String
     Description: 取 SSM /cloudjian/bucket
@@ -67,6 +70,9 @@ Resources:
       AutoPublishAlias: !Ref LambdaAlias
       # Layers:
       #   - !Ref CommonLayerArn   # 由后端团队自己的 Layer 流程提供版本 ARN，不要用 $LATEST
+
+  # cloudjian-maintenance-api 要写 Role: !Ref MaintenanceRoleArn，而不是 LambdaRoleArn：
+  # 45-维护任务 §6 要求它拿不到写笔记与写图片的权限。
 
   SampleFunctionLogGroup:
     Type: AWS::Logs::LogGroup

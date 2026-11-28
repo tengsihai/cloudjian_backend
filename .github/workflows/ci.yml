@@ -1,0 +1,38 @@
+# PR 校验：模板合法、代码能编译、能打包。不碰 AWS，不带凭证。
+name: ci
+
+on:
+  pull_request:
+    branches: [main, release]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Python 语法检查
+        run: python -m compileall -q src
+
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+
+      - name: SAM 模板校验
+        run: sam validate --lint --region ap-northeast-1
+
+      - name: SAM 打包
+        run: sam build

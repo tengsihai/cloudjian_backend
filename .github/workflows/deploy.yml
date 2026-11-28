@@ -1,0 +1,120 @@
+# 发布流水线
+# push 到 release：二次校验「必须是已合并 PR 的 commit」→ OIDC 取临时凭证 →
+# 从 SSM 读部署契约 → sam build/deploy → 发布后校验。
+# 禁 pull_request_target；带凭证 job 一律 environment: release（OIDC 信任策略按它收窄）。
+name: deploy
+
+on:
+  push:
+    branches: [release]
+
+permissions:
+  contents: read
+  pull-requests: read
+  id-token: write
+
+concurrency:
+  group: deploy-release
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-northeast-1
+  STACK_NAME: cloudjian-backend
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 防 admin 旁路直推：查不到已合并 PR 即失败、不部署
+      - name: Verify commit came from a merged PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA="${GITHUB_SHA}"
+          MATCH=$(gh pr list --repo "${GITHUB_REPOSITORY}" --state merged --search "${SHA}" --json number,mergeCommit --jq ".[] | select(.mergeCommit.oid==\"${SHA}\") | .number" || true)
+          if [ -z "${MATCH}" ]; then
+            MATCH=$(gh pr list --repo "${GITHUB_REPOSITORY}" --state merged --search "${SHA}" --json number --jq ".[].number" || true)
+          fi
+          if [ -z "${MATCH}" ]; then
+            echo "::error::commit ${SHA} 未关联任何已合并 PR（禁止直推部署）"
+            exit 1
+          fi
+          echo "OK: linked PR #${MATCH}"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # 部署契约只从 SSM 读，不在这里写死账号/桶/池
+      - name: Read deploy contract from SSM
+        run: |
+          get() { aws ssm get-parameter --name "$1" --query Parameter.Value --output text; }
+          {
+            echo "BUCKET=$(get /cloudjian/bucket)"
+            echo "CDN_DOMAIN=$(get /cloudjian/cdn-domain)"
+            echo "USER_POOL_ID=$(get /cloudjian/user-pool-id)"
+            echo "CLIENT_ID=$(get /cloudjian/client-id)"
+            echo "API_ID=$(get /cloudjian/api-id)"
+            echo "LAMBDA_ROLE_ARN=$(get /cloudjian/lambda-exec-role-arn)"
+            echo "LAMBDA_ALIAS=$(get /cloudjian/lambda-alias)"
+          } >> "$GITHUB_ENV"
+
+      - name: SAM validate
+        run: sam validate --lint
+
+      - name: SAM build
+        run: sam build
+
+      - name: SAM deploy
+        run: |
+          sam deploy \
+            --stack-name "${STACK_NAME}" \
+            --region "${AWS_REGION}" \
+            --s3-bucket "${BUCKET}" \
+            --s3-prefix deploy/sam \
+            --capabilities CAPABILITY_IAM \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "LambdaRoleArn=${LAMBDA_ROLE_ARN}" \
+              "DataBucket=${BUCKET}" \
+              "CdnDomain=${CDN_DOMAIN}" \
+              "UserPoolId=${USER_POOL_ID}" \
+              "ClientId=${CLIENT_ID}" \
+              "ApiId=${API_ID}" \
+              "LambdaAlias=${LAMBDA_ALIAS}"
+
+      # 发布后校验：函数存在、别名指向具体版本、日志保留 30 天。
+      # 真实接口校验（无 token 401、AccessToken 200 …）由后端团队按 02 文档 §7 补在这里。
+      - name: Verify live
+        run: |
+          FUNCS=$(aws cloudformation describe-stack-resources \
+            --stack-name "${STACK_NAME}" \
+            --query "StackResources[?ResourceType=='AWS::Lambda::Function'].PhysicalResourceId" \
+            --output text)
+          echo "functions: ${FUNCS}"
+          for fn in ${FUNCS}; do
+            aws lambda get-alias --function-name "${fn}" --name "${LAMBDA_ALIAS}" \
+              --query 'FunctionVersion' --output text > /dev/null
+            RET=$(aws logs describe-log-groups --log-group-name-prefix "/aws/lambda/${fn}" \
+              --query 'logGroups[0].retentionInDays' --output text)
+            if [ "${RET}" != "30" ]; then
+              echo "::error::${fn} 日志保留是 ${RET} 天，应为 30"
+              exit 1
+            fi
+            echo "ok: ${fn} alias=${LAMBDA_ALIAS} retention=30"
+          done

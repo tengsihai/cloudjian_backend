@@ -55,7 +55,7 @@ CloudJian 后端 Lambda 工程。本仓库提供**发布流水线骨架**：凭�
 4. 给函数加调用权限，`SourceArn` 收窄到本 API 的 execute-api ARN。
 5. PR → 合并 → 快进 `release` 发布。
 
-命名、日志、错误码口径见 [docs/backend/共同设计](https://github.com/tengsihai/cloudjian_infra)（本地 `docs/backend/共同设计/`）：
+命名、日志、错误码口径见 [docs 仓的 backend/共同设计](https://github.com/tengsihai/cloudjian_docs/tree/main/backend/共同设计)（私有仓 `cloudjian_docs`）：
 一条路由一个函数、`handler.handler`、成功信封 `{"statuscode":200,"body":…}`、
 失败信封 `{"statuscode":412,"error_message":…}`、每次调用一行 JSON 日志。
 

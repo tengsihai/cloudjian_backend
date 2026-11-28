@@ -3,7 +3,7 @@ Transform: AWS::Serverless-2016-10-31
 Description: >
   cloudjian_backend —— Lambda 工程模板。
   这里只有一个示例函数，后端团队按 docs/backend/共同设计/02-Lambda与API-Gateway映射.md
-  把它替换成真实函数（42 个：40 路由函数 + jobs-run + maintenance）。
+  把它替换成真实函数（45 个：43 路由函数 + jobs-run + maintenance）。
 
   约定：
   - 不在这里创建 IAM 角色、桶、API —— 那些归 cloudjian_infra，这里只引用。

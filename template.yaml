@@ -812,6 +812,8 @@ Resources:
       FunctionName: cloudjian-dirs-list-api
       CodeUri: src/cloudjian-get-dirs_list/
       Role: !Ref LambdaRoleArn
+      # 目录树首次加载要 import pyarrow 读索引；1024MB 换双倍 CPU，冷启动约减半
+      MemorySize: 1024
 
   DirsListLogGroup:
     Type: AWS::Logs::LogGroup

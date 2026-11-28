@@ -19,8 +19,7 @@ def _basename(path: str) -> str:
 def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any]]:
     """按 owner 数据推导树（与 mine 同一套逻辑，可作用于任意 owner）。"""
 
-    metas = common.list_dir_metas(user_uuid)
-    dir_paths = {str(meta.get("path")) for meta in metas if meta.get("path")}
+    dir_paths = common.list_dir_meta_paths(user_uuid)
     rows = common.read_index_rows(user_uuid, missing_ok=True)
     note_rows = [row for row in rows.values() if row.get("state") == const.TARGET_ACTIVE]
 
@@ -37,8 +36,7 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
         return any(str(row.get("category_path") or "").startswith(target + "/") for row in note_rows)
 
     items: list[dict[str, Any]] = []
-    for meta in metas:
-        dir_path = str(meta.get("path") or "")
+    for dir_path in sorted(dir_paths):
         relative = _relative(dir_path, path)
         if relative is None or relative == "":
             continue
@@ -50,7 +48,7 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
                 "name": _basename(dir_path),
                 "type": "dir",
                 "note_id": None,
-                "updated_at": meta.get("updated_at"),
+                "updated_at": dir_paths[dir_path],
                 "has_children": _has_children(dir_path),
             }
         )
@@ -142,8 +140,8 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     deeper = True
                     break
             if not deeper:
-                for meta in common.list_dir_metas(owner_uuid):
-                    if str(meta.get("path") or "").startswith(target_dir + "/"):
+                for dir_path in common.list_dir_meta_paths(owner_uuid):
+                    if dir_path.startswith(target_dir + "/"):
                         deeper = True
                         break
             items.append(

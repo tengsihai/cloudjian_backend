@@ -118,3 +118,9 @@ jobs:
             fi
             echo "ok: ${fn} alias=${LAMBDA_ALIAS} retention=30"
           done
+
+      # 每 key 单一写方：release/backend 只由本仓 CI 写（infra 不创建、不改值）
+      - name: Record release
+        run: |
+          aws ssm put-parameter --name /cloudjian/release/backend --overwrite --type String \
+            --value "{\"commit\":\"${GITHUB_SHA}\",\"stack\":\"${STACK_NAME}\",\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"by\":\"backend-ci\"}"

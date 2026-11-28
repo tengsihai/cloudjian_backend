@@ -1,0 +1,136 @@
+"""POST /notes/{note_id}/versions/{ts}/restore —— 回滚版本（cloudjian-versions-restore-api）。"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from cloudjian_common import common, const
+
+
+def logic(event: Mapping[str, Any]) -> common.Response:
+    caller = common.auth_guard(event)
+    caller_uuid = caller["user_uuid"]
+    params = common.path_params(event)
+    raw_note_id = params.get("note_id") or ""
+    ts = params.get("ts") or ""
+    if not common.is_ulid(raw_note_id) or not common.is_ts(ts):
+        raise common.ApiError(400, "NOTE_PATH_INVALID")
+    note_id = raw_note_id.upper()
+    body = common.parse_json_body(event)
+    if "base_version" not in body:
+        raise common.ApiError(400, "NOTE_PATH_INVALID")
+    base_version = common.parse_int(body.get("base_version"), minimum=1, code="NOTE_PATH_INVALID")
+
+    owner_uuid = common.find_note_owner(caller_uuid, note_id)
+    if not owner_uuid:
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    pointer = common.get_note_map(owner_uuid, note_id)
+    if not pointer:
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    if pointer.get("state") == const.TARGET_TRASHED:
+        raise common.ApiError(409, "DELETE_CONFLICT")
+
+    common.require_note_access(
+        caller_uuid,
+        owner_uuid,
+        note_id,
+        str(pointer.get("category_path") or ""),
+        need="edit",
+        forbidden_code="NOTE_ROLLBACK_FORBIDDEN",
+    )
+    conflict = common.note_job_conflict(owner_uuid, note_id)
+    if conflict:
+        raise common.job_running_error(conflict)
+
+    note = common.get_note(owner_uuid, note_id)
+    if note is None:
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    _pointer, current_fm, current_body, current_text, current_etag = note
+    if int(current_fm.get("version") or 0) != base_version:
+        raise common.ApiError(412, "NOTE_CONFLICT")
+
+    target_obj = common.get_object(common.version_key(owner_uuid, note_id, ts), missing_ok=True)
+    if target_obj is None:
+        raise common.ApiError(404, "VERSION_NOT_FOUND")
+    target_fm, target_body = common.document_from_bytes(target_obj["body"])
+
+    snapshot_saved = False
+    versions = common.list_versions(owner_uuid, note_id)
+    latest_text = None
+    if versions:
+        latest_obj = common.get_object(common.version_key(owner_uuid, note_id, versions[0]["ts"]), missing_ok=True)
+        if latest_obj is not None:
+            latest_text = latest_obj["body"].decode("utf-8")
+    if latest_text != current_text:
+        snapshot_saved, _snapshot_ts = common.save_version_snapshot(owner_uuid, note_id, current_text, common.now_ms())
+
+    now = common.now_ms()
+    new_fm = dict(current_fm)
+    for field in ("title", "tags", "lang"):
+        if field in target_fm and target_fm.get(field) is not None:
+            new_fm[field] = target_fm[field]
+    new_fm["version"] = int(current_fm.get("version") or 0) + 1
+    new_fm["updated_at"] = now
+    new_fm["updated_by"] = caller_uuid
+    new_fm["content_sha256"] = common.sha256_text(target_body)
+    new_fm["schema_version"] = const.SCHEMA_VERSION
+    document = common.render_document(new_fm, target_body)
+    key = str(pointer.get("key") or "")
+    try:
+        new_etag = common.put_bytes(
+            key,
+            document.encode("utf-8"),
+            const.MARKDOWN_CONTENT_TYPE,
+            if_match=current_etag,
+            cache_control="private, no-store",
+        )
+    except common.S3Conflict as exc:
+        latest = common.head(key)
+        raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": (latest or {}).get("etag")}) from exc
+
+    existing_row = common.read_index_rows(owner_uuid, missing_ok=True).get(note_id, {})
+    row = common.note_index_row(
+        owner_uuid,
+        pointer,
+        new_fm,
+        len(document.encode("utf-8")),
+        active_share_count=int(existing_row.get("active_share_count") or 0),
+        has_public_token=bool(new_fm.get("public_token")),
+    )
+    common.append_index_row(owner_uuid, row)
+    common.write_search_update(
+        owner_uuid,
+        note_id,
+        str(current_fm.get("title") or ""),
+        list(current_fm.get("tags") or []),
+        current_body,
+        str(new_fm.get("title") or ""),
+        list(new_fm.get("tags") or []),
+        target_body,
+    )
+    if str(new_fm.get("visibility") or "private") == "public":
+        common.write_public_search_update(
+            note_id,
+            str(current_fm.get("title") or ""),
+            list(current_fm.get("tags") or []),
+            current_body,
+            str(new_fm.get("title") or ""),
+            list(new_fm.get("tags") or []),
+            target_body,
+        )
+
+    common.attach_log(
+        event,
+        version_from=int(current_fm.get("version") or 0),
+        version_to=int(new_fm["version"]),
+        restored_from=int(ts),
+        snapshot=snapshot_saved,
+    )
+    return common.ok(
+        {"note_id": note_id, "version": new_fm["version"], "restored_from": int(ts)},
+        headers={"ETag": new_etag},
+    )
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    return common.dispatch("POST /notes/{note_id}/versions/{ts}/restore", event, context, logic)

@@ -1,0 +1,74 @@
+"""GET /notes/{note_id} —— 读取笔记（cloudjian-notes-get-api）。"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from cloudjian_common import common, const
+
+
+def logic(event: Mapping[str, Any]) -> common.Response:
+    caller = common.auth_guard(event)
+    caller_uuid = caller["user_uuid"]
+    raw_note_id = common.path_params(event).get("note_id") or ""
+    if not common.is_ulid(raw_note_id):
+        raise common.ApiError(400, "NOTE_PATH_INVALID")
+    note_id = raw_note_id.upper()
+
+    query = common.parse_query(event)
+    include = query.get("include") or "content"
+    if include not in ("content", "meta"):
+        raise common.ApiError(400, "NOTE_PATH_INVALID")
+
+    owner_uuid = common.find_note_owner(caller_uuid, note_id)
+    if not owner_uuid:
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    pointer = common.get_note_map(owner_uuid, note_id)
+    if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+
+    pointer_category = str(pointer.get("category_path") or "")
+    detail = common.share_access_detail(caller_uuid, owner_uuid, note_id, pointer_category)
+    level = detail["level"]
+    if level is None:
+        raise common.ApiError(403, "SHARE_REVOKED" if detail["revoked"] else "SHARE_FORBIDDEN")
+
+    note = common.get_note(owner_uuid, note_id)
+    if note is None:
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    _pointer, frontmatter, body, _text, etag = note
+
+    category_path = frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path")
+    owner_name = None
+    if level != "owner":
+        owner_row = common.registry_row(owner_uuid)
+        owner_name = owner_row.get("username") if owner_row else None
+    payload_body = {
+        "note_id": note_id,
+        "slug": frontmatter.get("slug") or pointer.get("slug"),
+        "category_path": category_path,
+        "relative_path": common.relative_path_for(str(category_path or ""), detail),
+        "share_root_name": common.share_root_name_for(detail),
+        "share_id": detail["share_id"],
+        "owner_name": owner_name,
+        "level": level,
+        "title": frontmatter.get("title"),
+        "tags": frontmatter.get("tags") or [],
+        "lang": frontmatter.get("lang") or "unknown",
+        "visibility": frontmatter.get("visibility") or "private",
+        "created_at": frontmatter.get("created_at"),
+        "updated_at": frontmatter.get("updated_at"),
+        "version": frontmatter.get("version"),
+        "content": body if include == "content" else None,
+    }
+    common.attach_log(
+        event,
+        include=include,
+        content_len=len(body) if include == "content" else 0,
+        shared=(level != "owner"),
+    )
+    return common.ok(payload_body, headers={"ETag": etag})
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    return common.dispatch("GET /notes/{note_id}", event, context, logic)

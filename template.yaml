@@ -1,0 +1,108 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  cloudjian_backend —— Lambda 工程模板。
+  这里只有一个示例函数，后端团队按 docs/backend/共同设计/02-Lambda与API-Gateway映射.md
+  把它替换成真实函数（42 个：40 路由函数 + jobs-run + maintenance）。
+
+  约定：
+  - 不在这里创建 IAM 角色、桶、API —— 那些归 cloudjian_infra，这里只引用。
+  - 参数由流水线从 SSM /cloudjian/* 读出后 --parameter-overrides 传入。
+  - 函数名 cloudjian-<域>-<动作>-api，别名一律 live。
+
+Parameters:
+  LambdaRoleArn:
+    Type: String
+    Description: 执行角色，取 SSM /cloudjian/lambda-exec-role-arn
+  DataBucket:
+    Type: String
+    Description: 取 SSM /cloudjian/bucket
+  CdnDomain:
+    Type: String
+    Description: 取 SSM /cloudjian/cdn-domain
+  UserPoolId:
+    Type: String
+    Description: 取 SSM /cloudjian/user-pool-id
+  ClientId:
+    Type: String
+    Description: 取 SSM /cloudjian/client-id
+  ApiId:
+    Type: String
+    Description: 取 SSM /cloudjian/api-id
+  LambdaAlias:
+    Type: String
+    Default: live
+  JobsWorkerFunction:
+    Type: String
+    Default: cloudjian-jobs-run-api
+    Description: jobs-run 函数名，供路由函数异步调用
+
+Globals:
+  Function:
+    Runtime: python3.14
+    Architectures:
+      - x86_64
+    MemorySize: 512
+    Timeout: 25
+    Handler: handler.handler
+    Environment:
+      Variables:
+        # 环境变量全集只有这 7 个，AWS_REGION 由运行时提供
+        DATA_BUCKET: !Ref DataBucket
+        CDN_DOMAIN: !Ref CdnDomain
+        USER_POOL_ID: !Ref UserPoolId
+        CLIENT_ID: !Ref ClientId
+        API_ID: !Ref ApiId
+        LAMBDA_ALIAS: !Ref LambdaAlias
+        JOBS_WORKER_FUNCTION: !Ref JobsWorkerFunction
+
+Resources:
+  # ---- 示例函数：替换或删除 ----------------------------------------------
+  SampleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-sample-api
+      CodeUri: src/sample/
+      Role: !Ref LambdaRoleArn
+      AutoPublishAlias: !Ref LambdaAlias
+      # Layers:
+      #   - !Ref CommonLayerArn   # 由后端团队自己的 Layer 流程提供版本 ARN，不要用 $LATEST
+
+  SampleFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${SampleFunction}"
+      RetentionInDays: 30
+
+  # ---- 路由注册（示例，注释掉）-------------------------------------------
+  # 网关不归本仓库建，只往里挂集成和路由：
+  # SampleIntegration:
+  #   Type: AWS::ApiGatewayV2::Integration
+  #   Properties:
+  #     ApiId: !Ref ApiId
+  #     IntegrationType: AWS_PROXY
+  #     IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-sample-api:${LambdaAlias}"
+  #     PayloadFormatVersion: "2.0"
+  #     TimeoutInMillis: 30000
+  #     IntegrationMethod: POST
+  #
+  # SampleRoute:
+  #   Type: AWS::ApiGatewayV2::Route
+  #   Properties:
+  #     ApiId: !Ref ApiId
+  #     RouteKey: "GET /sample"
+  #     Target: !Sub "integrations/${SampleIntegration}"
+  #     AuthorizationType: JWT
+  #     AuthorizerId: !Ref JwtAuthorizerId   # 取 SSM /cloudjian/jwt-authorizer-id
+  #
+  # 发布后还要给函数加调用权限（SourceArn 收窄到本 API 的 execute-api ARN）：
+  #   aws lambda add-permission --function-name cloudjian-sample-api --qualifier live \
+  #     --statement-id apigw-get-sample --action lambda:InvokeFunction \
+  #     --principal apigateway.amazonaws.com \
+  #     --source-arn "arn:aws:execute-api:$REGION:$ACCOUNT:$API_ID/*/GET/sample"
+
+Outputs:
+  SampleFunctionName:
+    Value: !Ref SampleFunction
+  SampleFunctionVersion:
+    Value: !Ref SampleFunction.Version

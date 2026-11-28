@@ -1,0 +1,12 @@
+version = 0.1
+
+# 账号/区域相关的东西不写死：桶名、角色 ARN、参数由流水线从 SSM 读出来传。
+[default.global.parameters]
+region = "ap-northeast-1"
+
+[default.deploy.parameters]
+stack_name = "cloudjian-backend"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = false
+fail_on_empty_changeset = false
+s3_prefix = "deploy/sam"

@@ -1743,6 +1743,24 @@ def list_dir_metas(owner_uuid: str, category_path: str = "") -> list[dict[str, A
     return result
 
 
+def list_dir_meta_paths(owner_uuid: str, category_path: str = "") -> dict[str, int]:
+    """只列 `.dir_meta.json` 的路径与最后修改时间，不逐个 GET。"""
+    prefix = notes_prefix(owner_uuid, category_path)
+    base_len = len(user_key(owner_uuid, const.NOTES))
+    suffix = "/" + const.DIR_META
+    paths: dict[str, int] = {}
+    for item in list_all(prefix):
+        key = item["key"]
+        if not key.endswith(suffix):
+            continue
+        path = key[base_len : -len(suffix)]
+        if not path:
+            continue
+        modified = item.get("last_modified")
+        paths[path] = int(modified.timestamp() * 1000) if modified else 0
+    return paths
+
+
 def write_dir_meta(owner_uuid: str, category_path: str, meta: Mapping[str, Any], if_none_match: bool = False) -> str | None:
     return put_json(dir_meta_key(owner_uuid, category_path), dict(meta), if_none_match=if_none_match)
 

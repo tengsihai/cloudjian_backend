@@ -1,0 +1,391 @@
+{
+  "routes": [
+    {
+      "route_key": "GET /notes",
+      "function": "cloudjian-notes-list-api",
+      "folder": "cloudjian-get-notes_list",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /notes",
+      "function": "cloudjian-notes-create-api",
+      "folder": "cloudjian-post-notes_create",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /notes/{note_id}",
+      "function": "cloudjian-notes-get-api",
+      "folder": "cloudjian-get-notes_get",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "PUT /notes/{note_id}",
+      "function": "cloudjian-notes-save-api",
+      "folder": "cloudjian-put-notes_save",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "DELETE /notes/{note_id}",
+      "function": "cloudjian-notes-delete-api",
+      "folder": "cloudjian-delete-notes_delete",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /trash",
+      "function": "cloudjian-trash-list-api",
+      "folder": "cloudjian-get-trash_list",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /trash/purge",
+      "function": "cloudjian-trash-purge-api",
+      "folder": "cloudjian-post-trash_purge",
+      "auth": "JWT",
+      "job_types": [
+        "purge_note",
+        "purge_notes",
+        "purge_dir",
+        "purge_all"
+      ],
+      "worker": false
+    },
+    {
+      "route_key": "POST /notes/{note_id}/visibility",
+      "function": "cloudjian-notes-visibility-api",
+      "folder": "cloudjian-post-notes_visibility",
+      "auth": "JWT",
+      "job_types": [
+        "visibility_migrate"
+      ],
+      "worker": false
+    },
+    {
+      "route_key": "GET /public/notes/{public_token}",
+      "function": "cloudjian-public-note-get-api",
+      "folder": "cloudjian-get-public_note_get",
+      "auth": "NONE",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /notes/{note_id}/versions",
+      "function": "cloudjian-versions-list-api",
+      "folder": "cloudjian-get-versions_list",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /notes/{note_id}/versions/{ts}",
+      "function": "cloudjian-versions-get-api",
+      "folder": "cloudjian-get-versions_get",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /notes/{note_id}/versions/{ts}/restore",
+      "function": "cloudjian-versions-restore-api",
+      "folder": "cloudjian-post-versions_restore",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "DELETE /notes/{note_id}/versions/{ts}",
+      "function": "cloudjian-versions-delete-api",
+      "folder": "cloudjian-delete-versions_delete",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /search",
+      "function": "cloudjian-search-query-api",
+      "folder": "cloudjian-get-search_query",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /dirs",
+      "function": "cloudjian-dirs-list-api",
+      "folder": "cloudjian-get-dirs_list",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /dirs",
+      "function": "cloudjian-dirs-create-api",
+      "folder": "cloudjian-post-dirs_create",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "PATCH /dirs",
+      "function": "cloudjian-dirs-update-api",
+      "folder": "cloudjian-patch-dirs_update",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "DELETE /dirs",
+      "function": "cloudjian-dirs-delete-api",
+      "folder": "cloudjian-delete-dirs_delete",
+      "auth": "JWT",
+      "job_types": [
+        "trash_dir"
+      ],
+      "worker": false
+    },
+    {
+      "route_key": "POST /dirs/move",
+      "function": "cloudjian-dirs-move-api",
+      "folder": "cloudjian-post-dirs_move",
+      "auth": "JWT",
+      "job_types": [
+        "move_dir"
+      ],
+      "worker": false
+    },
+    {
+      "route_key": "POST /dirs/restore",
+      "function": "cloudjian-dirs-restore-api",
+      "folder": "cloudjian-post-dirs_restore",
+      "auth": "JWT",
+      "job_types": [
+        "restore_dir"
+      ],
+      "worker": false
+    },
+    {
+      "route_key": "GET /share-candidates",
+      "function": "cloudjian-share-candidates-api",
+      "folder": "cloudjian-get-share_candidates",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /shares",
+      "function": "cloudjian-shares-list-api",
+      "folder": "cloudjian-get-shares_list",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /shares",
+      "function": "cloudjian-shares-create-api",
+      "folder": "cloudjian-post-shares_create",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "DELETE /shares/{share_id}",
+      "function": "cloudjian-shares-revoke-api",
+      "folder": "cloudjian-delete-shares_revoke",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /assets/presign",
+      "function": "cloudjian-assets-presign-api",
+      "folder": "cloudjian-post-assets_presign",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /assets/register",
+      "function": "cloudjian-assets-register-api",
+      "folder": "cloudjian-post-assets_register",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /assets/{asset_id}/url",
+      "function": "cloudjian-assets-url-api",
+      "folder": "cloudjian-get-assets_url",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /assets/urls",
+      "function": "cloudjian-assets-batch-url-api",
+      "folder": "cloudjian-post-assets_batch_url",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /assets",
+      "function": "cloudjian-assets-list-api",
+      "folder": "cloudjian-get-assets_list",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "DELETE /assets/{asset_id}",
+      "function": "cloudjian-assets-delete-api",
+      "folder": "cloudjian-delete-assets_delete",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /admin/users",
+      "function": "cloudjian-admin-users-list-api",
+      "folder": "cloudjian-get-admin_users_list",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /admin/users",
+      "function": "cloudjian-admin-users-create-api",
+      "folder": "cloudjian-post-admin_users_create",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "PATCH /admin/users/{sub}",
+      "function": "cloudjian-admin-users-update-api",
+      "folder": "cloudjian-patch-admin_users_update",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "DELETE /admin/users/{sub}",
+      "function": "cloudjian-admin-users-delete-api",
+      "folder": "cloudjian-delete-admin_users_delete",
+      "auth": "JWT",
+      "job_types": [
+        "delete_user"
+      ],
+      "worker": false
+    },
+    {
+      "route_key": "POST /admin/users/{sub}/reset",
+      "function": "cloudjian-admin-users-reset-api",
+      "folder": "cloudjian-post-admin_users_reset",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /admin/team-config",
+      "function": "cloudjian-admin-config-get-api",
+      "folder": "cloudjian-get-admin_config_get",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "PUT /admin/team-config",
+      "function": "cloudjian-admin-config-update-api",
+      "folder": "cloudjian-put-admin_config_update",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /admin/index-rebuild",
+      "function": "cloudjian-admin-index-rebuild-api",
+      "folder": "cloudjian-post-admin_index_rebuild",
+      "auth": "JWT",
+      "job_types": [
+        "rebuild_index"
+      ],
+      "worker": false
+    },
+    {
+      "route_key": "POST /exports",
+      "function": "cloudjian-exports-create-api",
+      "folder": "cloudjian-post-exports_create",
+      "auth": "JWT",
+      "job_types": [
+        "export_dir"
+      ],
+      "worker": false
+    },
+    {
+      "route_key": "GET /exports/{job_id}",
+      "function": "cloudjian-exports-get-api",
+      "folder": "cloudjian-get-exports_get",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /jobs/{job_id}",
+      "function": "cloudjian-jobs-get-api",
+      "folder": "cloudjian-get-jobs_get",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /profile",
+      "function": "cloudjian-profile-get-api",
+      "folder": "cloudjian-get-profile_get",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "PUT /profile",
+      "function": "cloudjian-profile-update-api",
+      "folder": "cloudjian-put-profile_update",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /profile/password",
+      "function": "cloudjian-profile-password-api",
+      "folder": "cloudjian-post-profile_password",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": null,
+      "function": "cloudjian-jobs-run-api",
+      "folder": "cloudjian-jobs_run",
+      "auth": "NONE",
+      "job_types": [],
+      "worker": true
+    },
+    {
+      "route_key": null,
+      "function": "cloudjian-maintenance-api",
+      "folder": "cloudjian-maintenance",
+      "auth": "NONE",
+      "job_types": [],
+      "worker": false
+    }
+  ]
+}

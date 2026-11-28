@@ -1,0 +1,165 @@
+"""PUT /notes/{note_id} —— 保存笔记（cloudjian-notes-save-api）。"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from cloudjian_common import common, const
+
+
+def _etag_equal(left: str | None, right: str | None) -> bool:
+    if left is None or right is None:
+        return False
+    return left == right or left.strip('"') == right.strip('"')
+
+
+def logic(event: Mapping[str, Any]) -> common.Response:
+    caller = common.auth_guard(event)
+    caller_uuid = caller["user_uuid"]
+    raw_note_id = common.path_params(event).get("note_id") or ""
+    if not common.is_ulid(raw_note_id):
+        raise common.ApiError(400, "NOTE_PATH_INVALID")
+    note_id = raw_note_id.upper()
+
+    if_match = common.header(event, "If-Match")
+    if not if_match or not if_match.strip():
+        raise common.ApiError(400, "NOTE_IF_MATCH_REQUIRED")
+
+    body = common.parse_json_body(event)
+    if "content" not in body or not isinstance(body.get("content"), str):
+        raise common.ApiError(400, "NOTE_PATH_INVALID")
+    content = body["content"]
+    if len(content.encode("utf-8")) > const.MAX_BODY_BYTES:
+        raise common.ApiError(413, "NOTE_TOO_LARGE")
+    title = common.normalize_title(body["title"]) if "title" in body else None
+    tags = common.parse_tags(body.get("tags")) if "tags" in body else None
+    lang = common.validate_lang(body.get("lang")) if "lang" in body else None
+    if "base_version" in body and body.get("base_version") is not None:
+        common.parse_int(body.get("base_version"), minimum=1, code="NOTE_PATH_INVALID")
+
+    owner_uuid = common.find_note_owner(caller_uuid, note_id)
+    if not owner_uuid:
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    pointer = common.get_note_map(owner_uuid, note_id)
+    if not pointer:
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    if pointer.get("state") == const.TARGET_TRASHED:
+        raise common.ApiError(409, "DELETE_CONFLICT")
+
+    common.require_note_access(
+        caller_uuid,
+        owner_uuid,
+        note_id,
+        str(pointer.get("category_path") or ""),
+        need="edit",
+        forbidden_code="NOTE_FORBIDDEN",
+    )
+    conflict = common.note_job_conflict(owner_uuid, note_id)
+    if conflict:
+        raise common.job_running_error(conflict)
+
+    note = common.get_note(owner_uuid, note_id)
+    if note is None:
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    _pointer, frontmatter, _old_body, old_text, current_etag = note
+    if not _etag_equal(if_match, current_etag):
+        raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": current_etag})
+
+    now = common.now_ms()
+    snapshot_saved, _ts = common.save_version_snapshot(owner_uuid, note_id, old_text, now)
+
+    new_frontmatter = dict(frontmatter)
+    if title is not None:
+        new_frontmatter["title"] = title
+    if tags is not None:
+        new_frontmatter["tags"] = tags
+    if lang is not None:
+        new_frontmatter["lang"] = lang
+    new_frontmatter["version"] = int(frontmatter.get("version") or 1) + 1
+    new_frontmatter["updated_at"] = now
+    new_frontmatter["updated_by"] = caller_uuid
+    new_frontmatter["content_sha256"] = common.sha256_text(content)
+    new_frontmatter["schema_version"] = const.SCHEMA_VERSION
+    document = common.render_document(new_frontmatter, content)
+    key = str(pointer.get("key") or common.note_key(owner_uuid, str(pointer.get("category_path") or ""), str(pointer.get("slug") or "")))
+
+    # 04-笔记保存 §3⑧：条件写冲突重试一次，仍冲突即 412
+    new_etag = None
+    for attempt in range(2):
+        try:
+            new_etag = common.put_bytes(
+                key,
+                document.encode("utf-8"),
+                const.MARKDOWN_CONTENT_TYPE,
+                if_match=current_etag,
+                cache_control="private, no-store",
+            )
+            break
+        except common.S3Conflict as exc:
+            if attempt == 0:
+                continue
+            latest = common.head(key)
+            raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": (latest or {}).get("etag")}) from exc
+
+    existing_row = common.read_index_rows(owner_uuid, missing_ok=True).get(note_id, {})
+    row = common.note_index_row(
+        owner_uuid,
+        pointer,
+        new_frontmatter,
+        len(document.encode("utf-8")),
+        active_share_count=int(existing_row.get("active_share_count") or 0),
+        has_public_token=bool(new_frontmatter.get("public_token")),
+    )
+    common.append_index_row(owner_uuid, row)
+    common.write_search_update(
+        owner_uuid,
+        note_id,
+        str(frontmatter.get("title") or ""),
+        list(frontmatter.get("tags") or []),
+        _old_body,
+        str(new_frontmatter.get("title") or ""),
+        list(new_frontmatter.get("tags") or []),
+        content,
+    )
+    old_visibility = str(frontmatter.get("visibility") or "private")
+    new_visibility = str(new_frontmatter.get("visibility") or "private")
+    if old_visibility == "public" and new_visibility == "public":
+        common.write_public_search_update(
+            note_id,
+            str(frontmatter.get("title") or ""),
+            list(frontmatter.get("tags") or []),
+            _old_body,
+            str(new_frontmatter.get("title") or ""),
+            list(new_frontmatter.get("tags") or []),
+            content,
+        )
+    elif old_visibility == "public":
+        common.write_public_search_delete(
+            note_id,
+            str(frontmatter.get("title") or ""),
+            list(frontmatter.get("tags") or []),
+            _old_body,
+        )
+    elif new_visibility == "public":
+        common.write_public_search_upsert(
+            note_id,
+            str(new_frontmatter.get("title") or ""),
+            list(new_frontmatter.get("tags") or []),
+            content,
+        )
+
+    common.attach_log(
+        event,
+        content_len=len(content),
+        version_from=int(frontmatter.get("version") or 1),
+        version_to=int(new_frontmatter["version"]),
+        snapshot=snapshot_saved,
+    )
+    return common.ok(
+        {"note_id": note_id, "version": new_frontmatter["version"], "updated_at": now},
+        headers={"ETag": new_etag},
+    )
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    return common.dispatch("PUT /notes/{note_id}", event, context, logic)

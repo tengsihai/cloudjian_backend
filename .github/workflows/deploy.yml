@@ -48,7 +48,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - uses: aws-actions/setup-sam@v2
         with:
@@ -69,9 +69,14 @@ jobs:
             echo "USER_POOL_ID=$(get /cloudjian/user-pool-id)"
             echo "CLIENT_ID=$(get /cloudjian/client-id)"
             echo "API_ID=$(get /cloudjian/api-id)"
+            echo "JWT_AUTHORIZER_ID=$(get /cloudjian/jwt-authorizer-id)"
             echo "LAMBDA_ROLE_ARN=$(get /cloudjian/lambda-exec-role-arn)"
+            echo "MAINTENANCE_ROLE_ARN=$(get /cloudjian/maintenance-role-arn)"
             echo "LAMBDA_ALIAS=$(get /cloudjian/lambda-alias)"
           } >> "$GITHUB_ENV"
+
+      - name: Build Lambda layers
+        run: bash scripts/build_layers.sh
 
       - name: SAM validate
         run: sam validate --lint
@@ -91,11 +96,13 @@ jobs:
             --no-fail-on-empty-changeset \
             --parameter-overrides \
               "LambdaRoleArn=${LAMBDA_ROLE_ARN}" \
+              "MaintenanceRoleArn=${MAINTENANCE_ROLE_ARN}" \
               "DataBucket=${BUCKET}" \
               "CdnDomain=${CDN_DOMAIN}" \
               "UserPoolId=${USER_POOL_ID}" \
               "ClientId=${CLIENT_ID}" \
               "ApiId=${API_ID}" \
+              "JwtAuthorizerId=${JWT_AUTHORIZER_ID}" \
               "LambdaAlias=${LAMBDA_ALIAS}"
 
       # 发布后校验：函数存在、别名指向具体版本、日志保留 30 天。

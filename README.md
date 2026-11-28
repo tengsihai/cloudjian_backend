@@ -1,20 +1,38 @@
 # cloudjian_backend
 
-CloudJian 后端 Lambda 工程。本仓库提供**发布流水线骨架**：凭证怎么拿、部署契约从哪读、
-发布后怎么校验。具体函数与 SAM 模板由后端团队自己写。
+云笺后端：46 个 Lambda 函数（44 条路由 + `cloudjian-jobs-run-api` 异步任务执行 + `cloudjian-maintenance-api` 定时维护），
+两个 Layer（`cloudjian-common`、`cloudjian-lib`），以及在既有 HTTP API 上注册的路由与调用权限。
 
-基础设施（桶、CloudFront、Cognito、API Gateway、IAM 角色）在
-[cloudjian_infra](https://github.com/tengsihai/cloudjian_infra)，本仓库**只引用不创建**。
+设计依据是 `docs/共同文档` 与 `docs/backend`（共同设计 + 功能设计）。接口字段、错误码、任务类型以共同文档 04 为准。
 
-## 流水线
+## 约定
 
-| 工作流 | 触发 | 干什么 | 凭证 |
-| --- | --- | --- | --- |
-| `ci.yml` | PR → `release`、push `release` | `compileall` + `sam validate --lint` + `sam build` | 无 |
-| `deploy.yml` | push `release` | 校验「commit 来自已合并 PR」→ OIDC → 读 SSM → `sam build/deploy` → 发布后校验 | `environment: release` |
+| 项 | 规则 |
+|-|-|
+| Lambda 文件夹 | `src/cloudjian-<请求方法>-<动作>`，如 `src/cloudjian-post-notes_create` |
+| 入口文件 | `lambda_funtion.py`，暴露 `handler(event, context)` |
+| 函数名 | `cloudjian-<域>-<动作>-api`，别名固定 `live` |
+| 成功信封 | `{"statuscode": 200, "body": {…}}` |
+| 失败信封 | `{"statuscode": 412, "error_message": "…"}`（HTTP 状态与 `statuscode` 一致） |
+| 日志 | 每次调用一行 JSON（成功也写），字段见 `docs/backend/共同设计/03-命名与日志规范.md` |
+| 条件写 | 单资源响应带 `ETag`；写请求读 `If-Match`，缺失 400、不匹配 412 |
+| 共享代码 | 两个 Layer；函数包内只有本路由的 `lambda_funtion.py` |
 
-分支模型与 infra 一致：在 `feat/*` 上开发 → PR 到 **`release`**（合并即发布）→ `main` 只归档。
-`release` 上的直推会被第一条校验拦下（必须能查到已合并 PR）。
+## 目录
+
+
+```
+cloudjian_backend/
+├── layers/
+│   ├── cloudjian-common/python/cloudjian_common/   # const.py + common.py（全部公共方法）
+│   └── cloudjian-lib/                              # pyarrow（固定版本；PyICU 因 PyPI 无 wheel 不引入）
+├── src/cloudjian-<method>-<action>/lambda_funtion.py
+├── routes.json                                     # 44 条路由 + 2 个无路由函数
+├── template.yaml                                   # 由 scripts/generate_template.py 生成
+├── scripts/generate_template.py                    # 路由表 → template.yaml + routes.json
+├── scripts/build_layers.sh                         # 构建两个 Layer
+└── tests/                                          # 本地冒烟测试（moto）
+
 
 首次使用需在仓库 Settings → Environments 建 `release`，加变量：
 
@@ -37,39 +55,62 @@ CloudJian 后端 Lambda 工程。本仓库提供**发布流水线骨架**：凭�
 | `/cloudjian/client-id` | `ClientId` | Cognito 客户端 |
 | `/cloudjian/api-id` | `ApiId` | 已有 HTTP API（网关基础配置在 infra） |
 | `/cloudjian/lambda-exec-role-arn` | `LambdaRoleArn` | 函数执行角色 |
+| `/cloudjian/maintenance-role-arn` | `MaintenanceRoleArn` | `cloudjian-maintenance-api` 专用角色（只读元数据 + 只写收件箱） |
+| `/cloudjian/jwt-authorizer-id` | `JwtAuthorizerId` | JWT 授权器 ID |
 | `/cloudjian/lambda-alias` | `LambdaAlias` | 别名，固定 `live` |
 
 函数运行时可见的环境变量**全集只有 7 个**（`DATA_BUCKET`、`CDN_DOMAIN`、`USER_POOL_ID`、
 `CLIENT_ID`、`API_ID`、`LAMBDA_ALIAS`、`JOBS_WORKER_FUNCTION`），`AWS_REGION` 由运行时提供。
 必填、不设默认值、冷启动不读 SSM。
 
-## 加一个函数
-
-1. 新建 `src/<域>_<动作>/handler.py`，暴露 `handler(event, context)`。
-2. `template.yaml` 里复制 `SampleFunction` 块，改 `FunctionName`（`cloudjian-<域>-<动作>-api`）
-   和 `CodeUri`；日志组块照抄，保留 30 天。
-3. 需要挂路由时，按 `template.yaml` 里注释的 `SampleIntegration` / `SampleRoute`
-   接**已有** API（`ApiId` 参数，不要新建 API），JWT 路由用
-   `/cloudjian/jwt-authorizer-id` 的授权器；公开路由（仅 `GET /public/notes/{public_token}`）
-   才允许 `AuthorizationType: NONE`。
-4. 给函数加调用权限，`SourceArn` 收窄到本 API 的 execute-api ARN。
-5. PR → 合并 → 快进 `release` 发布。
-
-命名、日志、错误码口径见 [docs/backend/共同设计](https://github.com/tengsihai/cloudjian_infra)（本地 `docs/backend/共同设计/`）：
-一条路由一个函数、`handler.handler`、成功信封 `{"statuscode":200,"body":…}`、
-失败信封 `{"statuscode":412,"error_message":…}`、每次调用一行 JSON 日志。
-
-## Layer
-
-Layer（`cloudjian-common` / `cloudjian-lib`）由后端团队自己的流程发布，
-在 `template.yaml` 里用版本 ARN 引用（不要 `$LATEST`）。发布后把新版本 ARN 更新到模板参数即可。
-
-## 本地
-
-```bash
-python -m compileall -q src
-sam validate --lint --region ap-northeast-1
-sam build
 ```
 
-本地**不要** `sam deploy`：线上资源只能由 `deploy.yml` 写。
+## 函数清单
+
+44 条路由与 2 个无路由函数见 `routes.json`，编号与 `docs/backend/功能设计/00-功能设计文档清单.md` 一致。
+模板中的 IntegrationUri 使用 `<函数名>:live`；JWT 路由挂 `/cloudjian/jwt-authorizer-id` 授权器，
+只有 `GET /public/notes/{public_token}` 是 `AuthorizationType=NONE`。
+
+## 本地校验
+
+```bash
+python -m compileall -q src layers
+python -m pyflakes layers src
+python -I tests/smoke_test.py      # 笔记 / 目录 / 共享 / 图床 / 导出 / 搜索 / 个人设置
+python -I tests/worker_test.py     # 10 类异步任务的执行
+python -I tests/admin_test.py      # 管理后台用户与团队配置
+python -I tests/maintenance_test.py # 定时维护任务
+bash scripts/build_layers.sh       # 需要 Linux x86_64 + Python 3.14（CI 中执行）
+python scripts/generate_template.py
+sam validate --lint --region ap-northeast-1
+```
+
+## 发布
+
+1. `feat/*` 提 PR 到 `release`（合并即上线）；
+2. `deploy.yml` 校验 commit 来自已合并 PR → OIDC 取临时凭证 → 从 SSM 读部署契约 → 构建 Layer → `sam deploy`；
+3. `deploy.yml` 只接受 SSM `/cloudjian/*` 参数，不在仓库写死账号、桶名、域名；本地禁止 `sam deploy`。
+
+SSM 契约（`docs/infra/05-SSM参数总线.md`）：
+
+| SSM | 模板参数 |
+|-|-|
+| `/cloudjian/lambda-exec-role-arn` | `LambdaRoleArn` |
+| `/cloudjian/maintenance-role-arn` | `MaintenanceRoleArn` |
+| `/cloudjian/bucket` | `DataBucket` |
+| `/cloudjian/cdn-domain` | `CdnDomain` |
+| `/cloudjian/user-pool-id` | `UserPoolId` |
+| `/cloudjian/client-id` | `ClientId` |
+| `/cloudjian/api-id` | `ApiId` |
+| `/cloudjian/jwt-authorizer-id` | `JwtAuthorizerId` |
+| `/cloudjian/lambda-alias` | `LambdaAlias`（默认 `live`） |
+
+函数运行时环境变量全集只有 7 个：`DATA_BUCKET`、`CDN_DOMAIN`、`USER_POOL_ID`、`CLIENT_ID`、`API_ID`、`LAMBDA_ALIAS`、`JOBS_WORKER_FUNCTION`。
+必填项不设默认值，缺失即初始化失败；密钥类信息走执行角色。
+
+## 新增一个接口
+
+1. 改 `docs/共同文档/04-接口文档.md` 与 `docs/backend/共同设计/02-Lambda与API-Gateway映射.md`（路由、字段、错误码）；
+2. 在 `scripts/generate_template.py` 的 `ROUTES` 表登记函数名、RouteKey、授权方式、`job_types`；
+3. 新建 `src/cloudjian-<method>-<action>/lambda_funtion.py`；
+4. 运行 `python scripts/generate_template.py`，提 PR；合并 `release` 即发布。

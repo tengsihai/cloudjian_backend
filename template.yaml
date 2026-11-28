@@ -1,41 +1,41 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  cloudjian_backend —— Lambda 工程模板。
-  这里只有一个示例函数，后端团队按 docs/backend/共同设计/02-Lambda与API-Gateway映射.md
-  把它替换成真实函数（42 个：40 路由函数 + jobs-run + maintenance）。
-
-  约定：
-  - 不在这里创建 IAM 角色、桶、API —— 那些归 cloudjian_infra，这里只引用。
-  - 参数由流水线从 SSM /cloudjian/* 读出后 --parameter-overrides 传入。
-  - 函数名 cloudjian-<域>-<动作>-api，别名一律 live。
+  cloudjian_backend —— 云笺后端 Lambda 工程。
+  45 个函数（43 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、
+  调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。
 
 Parameters:
   LambdaRoleArn:
     Type: String
-    Description: 执行角色，取 SSM /cloudjian/lambda-exec-role-arn
+    Description: 业务函数执行角色，取 SSM /cloudjian/lambda-exec-role-arn
+  MaintenanceRoleArn:
+    Type: String
+    Description: 维护函数专用角色，取 SSM /cloudjian/maintenance-role-arn
   DataBucket:
     Type: String
-    Description: 取 SSM /cloudjian/bucket
+    Description: 数据桶，取 SSM /cloudjian/bucket
   CdnDomain:
     Type: String
-    Description: 取 SSM /cloudjian/cdn-domain
+    Description: CDN 域名，取 SSM /cloudjian/cdn-domain
   UserPoolId:
     Type: String
-    Description: 取 SSM /cloudjian/user-pool-id
+    Description: Cognito 用户池，取 SSM /cloudjian/user-pool-id
   ClientId:
     Type: String
-    Description: 取 SSM /cloudjian/client-id
+    Description: App Client ID，取 SSM /cloudjian/client-id
   ApiId:
     Type: String
-    Description: 取 SSM /cloudjian/api-id
+    Description: 已有 HTTP API ID，取 SSM /cloudjian/api-id
+  JwtAuthorizerId:
+    Type: String
+    Description: JWT 授权器 ID，取 SSM /cloudjian/jwt-authorizer-id
   LambdaAlias:
     Type: String
     Default: live
   JobsWorkerFunction:
     Type: String
     Default: cloudjian-jobs-run-api
-    Description: jobs-run 函数名，供路由函数异步调用
 
 Globals:
   Function:
@@ -44,10 +44,12 @@ Globals:
       - x86_64
     MemorySize: 512
     Timeout: 25
-    Handler: handler.handler
+    Handler: lambda_funtion.handler
+    Layers:
+      - !Ref CommonLayer
+      - !Ref LibLayer
     Environment:
       Variables:
-        # 环境变量全集只有这 7 个，AWS_REGION 由运行时提供
         DATA_BUCKET: !Ref DataBucket
         CDN_DOMAIN: !Ref CdnDomain
         USER_POOL_ID: !Ref UserPoolId
@@ -57,52 +59,2369 @@ Globals:
         JOBS_WORKER_FUNCTION: !Ref JobsWorkerFunction
 
 Resources:
-  # ---- 示例函数：替换或删除 ----------------------------------------------
-  SampleFunction:
+  CommonLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: cloudjian-common
+      Description: 常量与公共方法
+      ContentUri: layers/cloudjian-common/
+      CompatibleRuntimes:
+        - python3.14
+      RetentionPolicy: Retain
+
+  LibLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: cloudjian-lib
+      Description: pyarrow（固定版本，见 layers/cloudjian-lib/requirements.txt）
+      ContentUri: layers/cloudjian-lib/build/
+      CompatibleRuntimes:
+        - python3.14
+      RetentionPolicy: Retain
+
+  NotesList:
     Type: AWS::Serverless::Function
     Properties:
-      FunctionName: cloudjian-sample-api
-      CodeUri: src/sample/
+      FunctionName: cloudjian-notes-list-api
+      CodeUri: src/cloudjian-get-notes_list/
       Role: !Ref LambdaRoleArn
-      AutoPublishAlias: !Ref LambdaAlias
-      # Layers:
-      #   - !Ref CommonLayerArn   # 由后端团队自己的 Layer 流程提供版本 ARN，不要用 $LATEST
 
-  SampleFunctionLogGroup:
+  NotesListLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: !Sub "/aws/lambda/${SampleFunction}"
+      LogGroupName: !Sub "/aws/lambda/${NotesList}"
       RetentionInDays: 30
 
-  # ---- 路由注册（示例，注释掉）-------------------------------------------
-  # 网关不归本仓库建，只往里挂集成和路由：
-  # SampleIntegration:
-  #   Type: AWS::ApiGatewayV2::Integration
-  #   Properties:
-  #     ApiId: !Ref ApiId
-  #     IntegrationType: AWS_PROXY
-  #     IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-sample-api:${LambdaAlias}"
-  #     PayloadFormatVersion: "2.0"
-  #     TimeoutInMillis: 30000
-  #     IntegrationMethod: POST
-  #
-  # SampleRoute:
-  #   Type: AWS::ApiGatewayV2::Route
-  #   Properties:
-  #     ApiId: !Ref ApiId
-  #     RouteKey: "GET /sample"
-  #     Target: !Sub "integrations/${SampleIntegration}"
-  #     AuthorizationType: JWT
-  #     AuthorizerId: !Ref JwtAuthorizerId   # 取 SSM /cloudjian/jwt-authorizer-id
-  #
-  # 发布后还要给函数加调用权限（SourceArn 收窄到本 API 的 execute-api ARN）：
-  #   aws lambda add-permission --function-name cloudjian-sample-api --qualifier live \
-  #     --statement-id apigw-get-sample --action lambda:InvokeFunction \
-  #     --principal apigateway.amazonaws.com \
-  #     --source-arn "arn:aws:execute-api:$REGION:$ACCOUNT:$API_ID/*/GET/sample"
+  NotesListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesList
+
+  NotesListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesList
+      FunctionVersion: !GetAtt NotesListVersion.Version
+      Name: !Ref LambdaAlias
+
+  NotesListIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-notes-list-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  NotesListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /notes"
+      Target: !Sub "integrations/${NotesListIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  NotesListPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref NotesListAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  NotesCreate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-notes-create-api
+      CodeUri: src/cloudjian-post-notes_create/
+      Role: !Ref LambdaRoleArn
+
+  NotesCreateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NotesCreate}"
+      RetentionInDays: 30
+
+  NotesCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesCreate
+
+  NotesCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesCreate
+      FunctionVersion: !GetAtt NotesCreateVersion.Version
+      Name: !Ref LambdaAlias
+
+  NotesCreateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-notes-create-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  NotesCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /notes"
+      Target: !Sub "integrations/${NotesCreateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  NotesCreatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref NotesCreateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  NotesGet:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-notes-get-api
+      CodeUri: src/cloudjian-get-notes_get/
+      Role: !Ref LambdaRoleArn
+
+  NotesGetLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NotesGet}"
+      RetentionInDays: 30
+
+  NotesGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesGet
+
+  NotesGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesGet
+      FunctionVersion: !GetAtt NotesGetVersion.Version
+      Name: !Ref LambdaAlias
+
+  NotesGetIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-notes-get-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  NotesGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /notes/{note_id}"
+      Target: !Sub "integrations/${NotesGetIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  NotesGetPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref NotesGetAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  NotesSave:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-notes-save-api
+      CodeUri: src/cloudjian-put-notes_save/
+      Role: !Ref LambdaRoleArn
+
+  NotesSaveLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NotesSave}"
+      RetentionInDays: 30
+
+  NotesSaveVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesSave
+
+  NotesSaveAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesSave
+      FunctionVersion: !GetAtt NotesSaveVersion.Version
+      Name: !Ref LambdaAlias
+
+  NotesSaveIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-notes-save-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  NotesSaveRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "PUT /notes/{note_id}"
+      Target: !Sub "integrations/${NotesSaveIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  NotesSavePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref NotesSaveAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  NotesDelete:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-notes-delete-api
+      CodeUri: src/cloudjian-delete-notes_delete/
+      Role: !Ref LambdaRoleArn
+
+  NotesDeleteLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NotesDelete}"
+      RetentionInDays: 30
+
+  NotesDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesDelete
+
+  NotesDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesDelete
+      FunctionVersion: !GetAtt NotesDeleteVersion.Version
+      Name: !Ref LambdaAlias
+
+  NotesDeleteIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-notes-delete-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  NotesDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "DELETE /notes/{note_id}"
+      Target: !Sub "integrations/${NotesDeleteIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  NotesDeletePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref NotesDeleteAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  TrashList:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-trash-list-api
+      CodeUri: src/cloudjian-get-trash_list/
+      Role: !Ref LambdaRoleArn
+
+  TrashListLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${TrashList}"
+      RetentionInDays: 30
+
+  TrashListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref TrashList
+
+  TrashListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref TrashList
+      FunctionVersion: !GetAtt TrashListVersion.Version
+      Name: !Ref LambdaAlias
+
+  TrashListIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-trash-list-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  TrashListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /trash"
+      Target: !Sub "integrations/${TrashListIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  TrashListPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref TrashListAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  TrashPurge:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-trash-purge-api
+      CodeUri: src/cloudjian-post-trash_purge/
+      Role: !Ref LambdaRoleArn
+
+  TrashPurgeLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${TrashPurge}"
+      RetentionInDays: 30
+
+  TrashPurgeVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref TrashPurge
+
+  TrashPurgeAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref TrashPurge
+      FunctionVersion: !GetAtt TrashPurgeVersion.Version
+      Name: !Ref LambdaAlias
+
+  TrashPurgeIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-trash-purge-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  TrashPurgeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /trash/purge"
+      Target: !Sub "integrations/${TrashPurgeIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  TrashPurgePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref TrashPurgeAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  NotesVisibility:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-notes-visibility-api
+      CodeUri: src/cloudjian-post-notes_visibility/
+      Role: !Ref LambdaRoleArn
+
+  NotesVisibilityLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NotesVisibility}"
+      RetentionInDays: 30
+
+  NotesVisibilityVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesVisibility
+
+  NotesVisibilityAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesVisibility
+      FunctionVersion: !GetAtt NotesVisibilityVersion.Version
+      Name: !Ref LambdaAlias
+
+  NotesVisibilityIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-notes-visibility-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  NotesVisibilityRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /notes/{note_id}/visibility"
+      Target: !Sub "integrations/${NotesVisibilityIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  NotesVisibilityPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref NotesVisibilityAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  PublicNoteGet:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-public-note-get-api
+      CodeUri: src/cloudjian-get-public_note_get/
+      Role: !Ref LambdaRoleArn
+
+  PublicNoteGetLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${PublicNoteGet}"
+      RetentionInDays: 30
+
+  PublicNoteGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref PublicNoteGet
+
+  PublicNoteGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref PublicNoteGet
+      FunctionVersion: !GetAtt PublicNoteGetVersion.Version
+      Name: !Ref LambdaAlias
+
+  PublicNoteGetIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-public-note-get-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  PublicNoteGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /public/notes/{public_token}"
+      Target: !Sub "integrations/${PublicNoteGetIntegration}"
+      AuthorizationType: NONE
+
+  PublicNoteGetPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref PublicNoteGetAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  VersionsList:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-versions-list-api
+      CodeUri: src/cloudjian-get-versions_list/
+      Role: !Ref LambdaRoleArn
+
+  VersionsListLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${VersionsList}"
+      RetentionInDays: 30
+
+  VersionsListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref VersionsList
+
+  VersionsListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref VersionsList
+      FunctionVersion: !GetAtt VersionsListVersion.Version
+      Name: !Ref LambdaAlias
+
+  VersionsListIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-versions-list-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  VersionsListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /notes/{note_id}/versions"
+      Target: !Sub "integrations/${VersionsListIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  VersionsListPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref VersionsListAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  VersionsGet:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-versions-get-api
+      CodeUri: src/cloudjian-get-versions_get/
+      Role: !Ref LambdaRoleArn
+
+  VersionsGetLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${VersionsGet}"
+      RetentionInDays: 30
+
+  VersionsGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref VersionsGet
+
+  VersionsGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref VersionsGet
+      FunctionVersion: !GetAtt VersionsGetVersion.Version
+      Name: !Ref LambdaAlias
+
+  VersionsGetIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-versions-get-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  VersionsGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /notes/{note_id}/versions/{ts}"
+      Target: !Sub "integrations/${VersionsGetIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  VersionsGetPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref VersionsGetAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  VersionsRestore:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-versions-restore-api
+      CodeUri: src/cloudjian-post-versions_restore/
+      Role: !Ref LambdaRoleArn
+
+  VersionsRestoreLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${VersionsRestore}"
+      RetentionInDays: 30
+
+  VersionsRestoreVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref VersionsRestore
+
+  VersionsRestoreAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref VersionsRestore
+      FunctionVersion: !GetAtt VersionsRestoreVersion.Version
+      Name: !Ref LambdaAlias
+
+  VersionsRestoreIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-versions-restore-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  VersionsRestoreRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /notes/{note_id}/versions/{ts}/restore"
+      Target: !Sub "integrations/${VersionsRestoreIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  VersionsRestorePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref VersionsRestoreAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  VersionsDelete:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-versions-delete-api
+      CodeUri: src/cloudjian-delete-versions_delete/
+      Role: !Ref LambdaRoleArn
+
+  VersionsDeleteLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${VersionsDelete}"
+      RetentionInDays: 30
+
+  VersionsDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref VersionsDelete
+
+  VersionsDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref VersionsDelete
+      FunctionVersion: !GetAtt VersionsDeleteVersion.Version
+      Name: !Ref LambdaAlias
+
+  VersionsDeleteIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-versions-delete-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  VersionsDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "DELETE /notes/{note_id}/versions/{ts}"
+      Target: !Sub "integrations/${VersionsDeleteIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  VersionsDeletePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref VersionsDeleteAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  SearchQuery:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-search-query-api
+      CodeUri: src/cloudjian-get-search_query/
+      Role: !Ref LambdaRoleArn
+
+  SearchQueryLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${SearchQuery}"
+      RetentionInDays: 30
+
+  SearchQueryVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref SearchQuery
+
+  SearchQueryAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref SearchQuery
+      FunctionVersion: !GetAtt SearchQueryVersion.Version
+      Name: !Ref LambdaAlias
+
+  SearchQueryIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-search-query-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  SearchQueryRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /search"
+      Target: !Sub "integrations/${SearchQueryIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  SearchQueryPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SearchQueryAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  DirsList:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-dirs-list-api
+      CodeUri: src/cloudjian-get-dirs_list/
+      Role: !Ref LambdaRoleArn
+
+  DirsListLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${DirsList}"
+      RetentionInDays: 30
+
+  DirsListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsList
+
+  DirsListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsList
+      FunctionVersion: !GetAtt DirsListVersion.Version
+      Name: !Ref LambdaAlias
+
+  DirsListIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-dirs-list-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  DirsListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /dirs"
+      Target: !Sub "integrations/${DirsListIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  DirsListPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DirsListAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  DirsCreate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-dirs-create-api
+      CodeUri: src/cloudjian-post-dirs_create/
+      Role: !Ref LambdaRoleArn
+
+  DirsCreateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${DirsCreate}"
+      RetentionInDays: 30
+
+  DirsCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsCreate
+
+  DirsCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsCreate
+      FunctionVersion: !GetAtt DirsCreateVersion.Version
+      Name: !Ref LambdaAlias
+
+  DirsCreateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-dirs-create-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  DirsCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /dirs"
+      Target: !Sub "integrations/${DirsCreateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  DirsCreatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DirsCreateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  DirsUpdate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-dirs-update-api
+      CodeUri: src/cloudjian-patch-dirs_update/
+      Role: !Ref LambdaRoleArn
+
+  DirsUpdateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${DirsUpdate}"
+      RetentionInDays: 30
+
+  DirsUpdateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsUpdate
+
+  DirsUpdateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsUpdate
+      FunctionVersion: !GetAtt DirsUpdateVersion.Version
+      Name: !Ref LambdaAlias
+
+  DirsUpdateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-dirs-update-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  DirsUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "PATCH /dirs"
+      Target: !Sub "integrations/${DirsUpdateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  DirsUpdatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DirsUpdateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  DirsDelete:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-dirs-delete-api
+      CodeUri: src/cloudjian-delete-dirs_delete/
+      Role: !Ref LambdaRoleArn
+
+  DirsDeleteLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${DirsDelete}"
+      RetentionInDays: 30
+
+  DirsDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsDelete
+
+  DirsDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsDelete
+      FunctionVersion: !GetAtt DirsDeleteVersion.Version
+      Name: !Ref LambdaAlias
+
+  DirsDeleteIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-dirs-delete-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  DirsDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "DELETE /dirs"
+      Target: !Sub "integrations/${DirsDeleteIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  DirsDeletePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DirsDeleteAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  DirsMove:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-dirs-move-api
+      CodeUri: src/cloudjian-post-dirs_move/
+      Role: !Ref LambdaRoleArn
+
+  DirsMoveLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${DirsMove}"
+      RetentionInDays: 30
+
+  DirsMoveVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsMove
+
+  DirsMoveAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsMove
+      FunctionVersion: !GetAtt DirsMoveVersion.Version
+      Name: !Ref LambdaAlias
+
+  DirsMoveIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-dirs-move-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  DirsMoveRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /dirs/move"
+      Target: !Sub "integrations/${DirsMoveIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  DirsMovePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DirsMoveAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  DirsRestore:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-dirs-restore-api
+      CodeUri: src/cloudjian-post-dirs_restore/
+      Role: !Ref LambdaRoleArn
+
+  DirsRestoreLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${DirsRestore}"
+      RetentionInDays: 30
+
+  DirsRestoreVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref DirsRestore
+
+  DirsRestoreAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref DirsRestore
+      FunctionVersion: !GetAtt DirsRestoreVersion.Version
+      Name: !Ref LambdaAlias
+
+  DirsRestoreIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-dirs-restore-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  DirsRestoreRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /dirs/restore"
+      Target: !Sub "integrations/${DirsRestoreIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  DirsRestorePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DirsRestoreAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  ShareCandidates:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-share-candidates-api
+      CodeUri: src/cloudjian-get-share_candidates/
+      Role: !Ref LambdaRoleArn
+
+  ShareCandidatesLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ShareCandidates}"
+      RetentionInDays: 30
+
+  ShareCandidatesVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ShareCandidates
+
+  ShareCandidatesAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ShareCandidates
+      FunctionVersion: !GetAtt ShareCandidatesVersion.Version
+      Name: !Ref LambdaAlias
+
+  ShareCandidatesIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-share-candidates-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ShareCandidatesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /share-candidates"
+      Target: !Sub "integrations/${ShareCandidatesIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ShareCandidatesPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ShareCandidatesAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  SharesList:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-shares-list-api
+      CodeUri: src/cloudjian-get-shares_list/
+      Role: !Ref LambdaRoleArn
+
+  SharesListLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${SharesList}"
+      RetentionInDays: 30
+
+  SharesListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref SharesList
+
+  SharesListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref SharesList
+      FunctionVersion: !GetAtt SharesListVersion.Version
+      Name: !Ref LambdaAlias
+
+  SharesListIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-shares-list-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  SharesListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /shares"
+      Target: !Sub "integrations/${SharesListIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  SharesListPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SharesListAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  SharesCreate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-shares-create-api
+      CodeUri: src/cloudjian-post-shares_create/
+      Role: !Ref LambdaRoleArn
+
+  SharesCreateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${SharesCreate}"
+      RetentionInDays: 30
+
+  SharesCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref SharesCreate
+
+  SharesCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref SharesCreate
+      FunctionVersion: !GetAtt SharesCreateVersion.Version
+      Name: !Ref LambdaAlias
+
+  SharesCreateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-shares-create-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  SharesCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /shares"
+      Target: !Sub "integrations/${SharesCreateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  SharesCreatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SharesCreateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  SharesRevoke:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-shares-revoke-api
+      CodeUri: src/cloudjian-delete-shares_revoke/
+      Role: !Ref LambdaRoleArn
+
+  SharesRevokeLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${SharesRevoke}"
+      RetentionInDays: 30
+
+  SharesRevokeVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref SharesRevoke
+
+  SharesRevokeAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref SharesRevoke
+      FunctionVersion: !GetAtt SharesRevokeVersion.Version
+      Name: !Ref LambdaAlias
+
+  SharesRevokeIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-shares-revoke-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  SharesRevokeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "DELETE /shares/{share_id}"
+      Target: !Sub "integrations/${SharesRevokeIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  SharesRevokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SharesRevokeAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AssetsPresign:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-assets-presign-api
+      CodeUri: src/cloudjian-post-assets_presign/
+      Role: !Ref LambdaRoleArn
+
+  AssetsPresignLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AssetsPresign}"
+      RetentionInDays: 30
+
+  AssetsPresignVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsPresign
+
+  AssetsPresignAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsPresign
+      FunctionVersion: !GetAtt AssetsPresignVersion.Version
+      Name: !Ref LambdaAlias
+
+  AssetsPresignIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-assets-presign-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AssetsPresignRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /assets/presign"
+      Target: !Sub "integrations/${AssetsPresignIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AssetsPresignPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AssetsPresignAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AssetsRegister:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-assets-register-api
+      CodeUri: src/cloudjian-post-assets_register/
+      Role: !Ref LambdaRoleArn
+
+  AssetsRegisterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AssetsRegister}"
+      RetentionInDays: 30
+
+  AssetsRegisterVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsRegister
+
+  AssetsRegisterAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsRegister
+      FunctionVersion: !GetAtt AssetsRegisterVersion.Version
+      Name: !Ref LambdaAlias
+
+  AssetsRegisterIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-assets-register-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AssetsRegisterRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /assets/register"
+      Target: !Sub "integrations/${AssetsRegisterIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AssetsRegisterPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AssetsRegisterAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AssetsUrl:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-assets-url-api
+      CodeUri: src/cloudjian-get-assets_url/
+      Role: !Ref LambdaRoleArn
+
+  AssetsUrlLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AssetsUrl}"
+      RetentionInDays: 30
+
+  AssetsUrlVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsUrl
+
+  AssetsUrlAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsUrl
+      FunctionVersion: !GetAtt AssetsUrlVersion.Version
+      Name: !Ref LambdaAlias
+
+  AssetsUrlIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-assets-url-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AssetsUrlRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /assets/{asset_id}/url"
+      Target: !Sub "integrations/${AssetsUrlIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AssetsUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AssetsUrlAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AssetsBatchUrl:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-assets-batch-url-api
+      CodeUri: src/cloudjian-post-assets_batch_url/
+      Role: !Ref LambdaRoleArn
+
+  AssetsBatchUrlLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AssetsBatchUrl}"
+      RetentionInDays: 30
+
+  AssetsBatchUrlVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsBatchUrl
+
+  AssetsBatchUrlAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsBatchUrl
+      FunctionVersion: !GetAtt AssetsBatchUrlVersion.Version
+      Name: !Ref LambdaAlias
+
+  AssetsBatchUrlIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-assets-batch-url-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AssetsBatchUrlRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /assets/urls"
+      Target: !Sub "integrations/${AssetsBatchUrlIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AssetsBatchUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AssetsBatchUrlAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AssetsList:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-assets-list-api
+      CodeUri: src/cloudjian-get-assets_list/
+      Role: !Ref LambdaRoleArn
+
+  AssetsListLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AssetsList}"
+      RetentionInDays: 30
+
+  AssetsListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsList
+
+  AssetsListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsList
+      FunctionVersion: !GetAtt AssetsListVersion.Version
+      Name: !Ref LambdaAlias
+
+  AssetsListIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-assets-list-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AssetsListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /assets"
+      Target: !Sub "integrations/${AssetsListIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AssetsListPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AssetsListAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AssetsDelete:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-assets-delete-api
+      CodeUri: src/cloudjian-delete-assets_delete/
+      Role: !Ref LambdaRoleArn
+
+  AssetsDeleteLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AssetsDelete}"
+      RetentionInDays: 30
+
+  AssetsDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AssetsDelete
+
+  AssetsDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AssetsDelete
+      FunctionVersion: !GetAtt AssetsDeleteVersion.Version
+      Name: !Ref LambdaAlias
+
+  AssetsDeleteIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-assets-delete-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AssetsDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "DELETE /assets/{asset_id}"
+      Target: !Sub "integrations/${AssetsDeleteIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AssetsDeletePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AssetsDeleteAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AdminUsersList:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-admin-users-list-api
+      CodeUri: src/cloudjian-get-admin_users_list/
+      Role: !Ref LambdaRoleArn
+
+  AdminUsersListLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AdminUsersList}"
+      RetentionInDays: 30
+
+  AdminUsersListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminUsersList
+
+  AdminUsersListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminUsersList
+      FunctionVersion: !GetAtt AdminUsersListVersion.Version
+      Name: !Ref LambdaAlias
+
+  AdminUsersListIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-admin-users-list-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AdminUsersListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /admin/users"
+      Target: !Sub "integrations/${AdminUsersListIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AdminUsersListPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminUsersListAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AdminUsersCreate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-admin-users-create-api
+      CodeUri: src/cloudjian-post-admin_users_create/
+      Role: !Ref LambdaRoleArn
+
+  AdminUsersCreateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AdminUsersCreate}"
+      RetentionInDays: 30
+
+  AdminUsersCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminUsersCreate
+
+  AdminUsersCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminUsersCreate
+      FunctionVersion: !GetAtt AdminUsersCreateVersion.Version
+      Name: !Ref LambdaAlias
+
+  AdminUsersCreateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-admin-users-create-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AdminUsersCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /admin/users"
+      Target: !Sub "integrations/${AdminUsersCreateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AdminUsersCreatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminUsersCreateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AdminUsersUpdate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-admin-users-update-api
+      CodeUri: src/cloudjian-patch-admin_users_update/
+      Role: !Ref LambdaRoleArn
+
+  AdminUsersUpdateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AdminUsersUpdate}"
+      RetentionInDays: 30
+
+  AdminUsersUpdateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminUsersUpdate
+
+  AdminUsersUpdateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminUsersUpdate
+      FunctionVersion: !GetAtt AdminUsersUpdateVersion.Version
+      Name: !Ref LambdaAlias
+
+  AdminUsersUpdateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-admin-users-update-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AdminUsersUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "PATCH /admin/users/{sub}"
+      Target: !Sub "integrations/${AdminUsersUpdateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AdminUsersUpdatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminUsersUpdateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AdminUsersDelete:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-admin-users-delete-api
+      CodeUri: src/cloudjian-delete-admin_users_delete/
+      Role: !Ref LambdaRoleArn
+
+  AdminUsersDeleteLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AdminUsersDelete}"
+      RetentionInDays: 30
+
+  AdminUsersDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminUsersDelete
+
+  AdminUsersDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminUsersDelete
+      FunctionVersion: !GetAtt AdminUsersDeleteVersion.Version
+      Name: !Ref LambdaAlias
+
+  AdminUsersDeleteIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-admin-users-delete-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AdminUsersDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "DELETE /admin/users/{sub}"
+      Target: !Sub "integrations/${AdminUsersDeleteIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AdminUsersDeletePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminUsersDeleteAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AdminUsersReset:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-admin-users-reset-api
+      CodeUri: src/cloudjian-post-admin_users_reset/
+      Role: !Ref LambdaRoleArn
+
+  AdminUsersResetLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AdminUsersReset}"
+      RetentionInDays: 30
+
+  AdminUsersResetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminUsersReset
+
+  AdminUsersResetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminUsersReset
+      FunctionVersion: !GetAtt AdminUsersResetVersion.Version
+      Name: !Ref LambdaAlias
+
+  AdminUsersResetIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-admin-users-reset-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AdminUsersResetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /admin/users/{sub}/reset"
+      Target: !Sub "integrations/${AdminUsersResetIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AdminUsersResetPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminUsersResetAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AdminConfigGet:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-admin-config-get-api
+      CodeUri: src/cloudjian-get-admin_config_get/
+      Role: !Ref LambdaRoleArn
+
+  AdminConfigGetLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AdminConfigGet}"
+      RetentionInDays: 30
+
+  AdminConfigGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminConfigGet
+
+  AdminConfigGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminConfigGet
+      FunctionVersion: !GetAtt AdminConfigGetVersion.Version
+      Name: !Ref LambdaAlias
+
+  AdminConfigGetIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-admin-config-get-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AdminConfigGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /admin/team-config"
+      Target: !Sub "integrations/${AdminConfigGetIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AdminConfigGetPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminConfigGetAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AdminConfigUpdate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-admin-config-update-api
+      CodeUri: src/cloudjian-put-admin_config_update/
+      Role: !Ref LambdaRoleArn
+
+  AdminConfigUpdateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AdminConfigUpdate}"
+      RetentionInDays: 30
+
+  AdminConfigUpdateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminConfigUpdate
+
+  AdminConfigUpdateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminConfigUpdate
+      FunctionVersion: !GetAtt AdminConfigUpdateVersion.Version
+      Name: !Ref LambdaAlias
+
+  AdminConfigUpdateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-admin-config-update-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AdminConfigUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "PUT /admin/team-config"
+      Target: !Sub "integrations/${AdminConfigUpdateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AdminConfigUpdatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminConfigUpdateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  AdminIndexRebuild:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-admin-index-rebuild-api
+      CodeUri: src/cloudjian-post-admin_index_rebuild/
+      Role: !Ref LambdaRoleArn
+
+  AdminIndexRebuildLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AdminIndexRebuild}"
+      RetentionInDays: 30
+
+  AdminIndexRebuildVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref AdminIndexRebuild
+
+  AdminIndexRebuildAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref AdminIndexRebuild
+      FunctionVersion: !GetAtt AdminIndexRebuildVersion.Version
+      Name: !Ref LambdaAlias
+
+  AdminIndexRebuildIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-admin-index-rebuild-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  AdminIndexRebuildRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /admin/index-rebuild"
+      Target: !Sub "integrations/${AdminIndexRebuildIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  AdminIndexRebuildPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminIndexRebuildAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  ExportsCreate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-exports-create-api
+      CodeUri: src/cloudjian-post-exports_create/
+      Role: !Ref LambdaRoleArn
+
+  ExportsCreateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ExportsCreate}"
+      RetentionInDays: 30
+
+  ExportsCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ExportsCreate
+
+  ExportsCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ExportsCreate
+      FunctionVersion: !GetAtt ExportsCreateVersion.Version
+      Name: !Ref LambdaAlias
+
+  ExportsCreateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-exports-create-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ExportsCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /exports"
+      Target: !Sub "integrations/${ExportsCreateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ExportsCreatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ExportsCreateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  ExportsGet:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-exports-get-api
+      CodeUri: src/cloudjian-get-exports_get/
+      Role: !Ref LambdaRoleArn
+
+  ExportsGetLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ExportsGet}"
+      RetentionInDays: 30
+
+  ExportsGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ExportsGet
+
+  ExportsGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ExportsGet
+      FunctionVersion: !GetAtt ExportsGetVersion.Version
+      Name: !Ref LambdaAlias
+
+  ExportsGetIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-exports-get-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ExportsGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /exports/{job_id}"
+      Target: !Sub "integrations/${ExportsGetIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ExportsGetPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ExportsGetAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  JobsGet:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-jobs-get-api
+      CodeUri: src/cloudjian-get-jobs_get/
+      Role: !Ref LambdaRoleArn
+
+  JobsGetLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${JobsGet}"
+      RetentionInDays: 30
+
+  JobsGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref JobsGet
+
+  JobsGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref JobsGet
+      FunctionVersion: !GetAtt JobsGetVersion.Version
+      Name: !Ref LambdaAlias
+
+  JobsGetIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-jobs-get-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  JobsGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /jobs/{job_id}"
+      Target: !Sub "integrations/${JobsGetIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  JobsGetPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref JobsGetAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  ProfileGet:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-profile-get-api
+      CodeUri: src/cloudjian-get-profile_get/
+      Role: !Ref LambdaRoleArn
+
+  ProfileGetLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProfileGet}"
+      RetentionInDays: 30
+
+  ProfileGetVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfileGet
+
+  ProfileGetAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfileGet
+      FunctionVersion: !GetAtt ProfileGetVersion.Version
+      Name: !Ref LambdaAlias
+
+  ProfileGetIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-profile-get-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ProfileGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /profile"
+      Target: !Sub "integrations/${ProfileGetIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ProfileGetPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProfileGetAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  ProfileUpdate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-profile-update-api
+      CodeUri: src/cloudjian-put-profile_update/
+      Role: !Ref LambdaRoleArn
+
+  ProfileUpdateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProfileUpdate}"
+      RetentionInDays: 30
+
+  ProfileUpdateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfileUpdate
+
+  ProfileUpdateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfileUpdate
+      FunctionVersion: !GetAtt ProfileUpdateVersion.Version
+      Name: !Ref LambdaAlias
+
+  ProfileUpdateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-profile-update-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ProfileUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "PUT /profile"
+      Target: !Sub "integrations/${ProfileUpdateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ProfileUpdatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProfileUpdateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  ProfilePassword:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-profile-password-api
+      CodeUri: src/cloudjian-post-profile_password/
+      Role: !Ref LambdaRoleArn
+
+  ProfilePasswordLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProfilePassword}"
+      RetentionInDays: 30
+
+  ProfilePasswordVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfilePassword
+
+  ProfilePasswordAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfilePassword
+      FunctionVersion: !GetAtt ProfilePasswordVersion.Version
+      Name: !Ref LambdaAlias
+
+  ProfilePasswordIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-profile-password-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ProfilePasswordRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /profile/password"
+      Target: !Sub "integrations/${ProfilePasswordIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ProfilePasswordPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProfilePasswordAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  JobsRun:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-jobs-run-api
+      CodeUri: src/cloudjian-jobs_run/
+      Role: !Ref LambdaRoleArn
+      MemorySize: 1024
+      Timeout: 900
+
+  JobsRunLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${JobsRun}"
+      RetentionInDays: 30
+
+  JobsRunVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref JobsRun
+
+  JobsRunAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref JobsRun
+      FunctionVersion: !GetAtt JobsRunVersion.Version
+      Name: !Ref LambdaAlias
+
+  Maintenance:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-maintenance-api
+      CodeUri: src/cloudjian-maintenance/
+      Role: !Ref MaintenanceRoleArn
+      MemorySize: 1024
+      Timeout: 900
+
+  MaintenanceLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${Maintenance}"
+      RetentionInDays: 30
+
+  MaintenanceVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref Maintenance
+
+  MaintenanceAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref Maintenance
+      FunctionVersion: !GetAtt MaintenanceVersion.Version
+      Name: !Ref LambdaAlias
 
 Outputs:
-  SampleFunctionName:
-    Value: !Ref SampleFunction
-  SampleFunctionVersion:
-    Value: !Ref SampleFunction.Version
+  CommonLayerVersion:
+    Value: !Ref CommonLayer
+  LibLayerVersion:
+    Value: !Ref LibLayer

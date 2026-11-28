@@ -1,0 +1,248 @@
+"""从路由表生成 template.yaml 与 routes.json。
+
+路由与函数清单以 docs/backend/共同设计/02-Lambda与API-Gateway映射.md 为准。
+改路由时先改这里，再运行：python scripts/generate_template.py
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# (文件夹, 函数名, RouteKey, 授权, job types)
+ROUTES = [
+    ("cloudjian-get-notes_list", "cloudjian-notes-list-api", "GET /notes", "JWT", []),
+    ("cloudjian-post-notes_create", "cloudjian-notes-create-api", "POST /notes", "JWT", []),
+    ("cloudjian-get-notes_get", "cloudjian-notes-get-api", "GET /notes/{note_id}", "JWT", []),
+    ("cloudjian-put-notes_save", "cloudjian-notes-save-api", "PUT /notes/{note_id}", "JWT", []),
+    ("cloudjian-delete-notes_delete", "cloudjian-notes-delete-api", "DELETE /notes/{note_id}", "JWT", []),
+    ("cloudjian-get-trash_list", "cloudjian-trash-list-api", "GET /trash", "JWT", []),
+    ("cloudjian-post-trash_purge", "cloudjian-trash-purge-api", "POST /trash/purge", "JWT", ["purge_note", "purge_notes", "purge_dir", "purge_all"]),
+    ("cloudjian-post-notes_visibility", "cloudjian-notes-visibility-api", "POST /notes/{note_id}/visibility", "JWT", ["visibility_migrate"]),
+    ("cloudjian-get-public_note_get", "cloudjian-public-note-get-api", "GET /public/notes/{public_token}", "NONE", []),
+    ("cloudjian-get-versions_list", "cloudjian-versions-list-api", "GET /notes/{note_id}/versions", "JWT", []),
+    ("cloudjian-get-versions_get", "cloudjian-versions-get-api", "GET /notes/{note_id}/versions/{ts}", "JWT", []),
+    ("cloudjian-post-versions_restore", "cloudjian-versions-restore-api", "POST /notes/{note_id}/versions/{ts}/restore", "JWT", []),
+    ("cloudjian-delete-versions_delete", "cloudjian-versions-delete-api", "DELETE /notes/{note_id}/versions/{ts}", "JWT", []),
+    ("cloudjian-get-search_query", "cloudjian-search-query-api", "GET /search", "JWT", []),
+    ("cloudjian-get-dirs_list", "cloudjian-dirs-list-api", "GET /dirs", "JWT", []),
+    ("cloudjian-post-dirs_create", "cloudjian-dirs-create-api", "POST /dirs", "JWT", []),
+    ("cloudjian-patch-dirs_update", "cloudjian-dirs-update-api", "PATCH /dirs", "JWT", []),
+    ("cloudjian-delete-dirs_delete", "cloudjian-dirs-delete-api", "DELETE /dirs", "JWT", ["trash_dir"]),
+    ("cloudjian-post-dirs_move", "cloudjian-dirs-move-api", "POST /dirs/move", "JWT", ["move_dir"]),
+    ("cloudjian-post-dirs_restore", "cloudjian-dirs-restore-api", "POST /dirs/restore", "JWT", ["restore_dir"]),
+    ("cloudjian-get-share_candidates", "cloudjian-share-candidates-api", "GET /share-candidates", "JWT", []),
+    ("cloudjian-get-shares_list", "cloudjian-shares-list-api", "GET /shares", "JWT", []),
+    ("cloudjian-post-shares_create", "cloudjian-shares-create-api", "POST /shares", "JWT", []),
+    ("cloudjian-delete-shares_revoke", "cloudjian-shares-revoke-api", "DELETE /shares/{share_id}", "JWT", []),
+    ("cloudjian-post-assets_presign", "cloudjian-assets-presign-api", "POST /assets/presign", "JWT", []),
+    ("cloudjian-post-assets_register", "cloudjian-assets-register-api", "POST /assets/register", "JWT", []),
+    ("cloudjian-get-assets_url", "cloudjian-assets-url-api", "GET /assets/{asset_id}/url", "JWT", []),
+    ("cloudjian-post-assets_batch_url", "cloudjian-assets-batch-url-api", "POST /assets/urls", "JWT", []),
+    ("cloudjian-get-assets_list", "cloudjian-assets-list-api", "GET /assets", "JWT", []),
+    ("cloudjian-delete-assets_delete", "cloudjian-assets-delete-api", "DELETE /assets/{asset_id}", "JWT", []),
+    ("cloudjian-get-admin_users_list", "cloudjian-admin-users-list-api", "GET /admin/users", "JWT", []),
+    ("cloudjian-post-admin_users_create", "cloudjian-admin-users-create-api", "POST /admin/users", "JWT", []),
+    ("cloudjian-patch-admin_users_update", "cloudjian-admin-users-update-api", "PATCH /admin/users/{sub}", "JWT", []),
+    ("cloudjian-delete-admin_users_delete", "cloudjian-admin-users-delete-api", "DELETE /admin/users/{sub}", "JWT", ["delete_user"]),
+    ("cloudjian-post-admin_users_reset", "cloudjian-admin-users-reset-api", "POST /admin/users/{sub}/reset", "JWT", []),
+    ("cloudjian-get-admin_config_get", "cloudjian-admin-config-get-api", "GET /admin/team-config", "JWT", []),
+    ("cloudjian-put-admin_config_update", "cloudjian-admin-config-update-api", "PUT /admin/team-config", "JWT", []),
+    ("cloudjian-post-admin_index_rebuild", "cloudjian-admin-index-rebuild-api", "POST /admin/index-rebuild", "JWT", ["rebuild_index"]),
+    ("cloudjian-post-exports_create", "cloudjian-exports-create-api", "POST /exports", "JWT", ["export_dir"]),
+    ("cloudjian-get-exports_get", "cloudjian-exports-get-api", "GET /exports/{job_id}", "JWT", []),
+    ("cloudjian-get-jobs_get", "cloudjian-jobs-get-api", "GET /jobs/{job_id}", "JWT", []),
+    ("cloudjian-get-profile_get", "cloudjian-profile-get-api", "GET /profile", "JWT", []),
+    ("cloudjian-put-profile_update", "cloudjian-profile-update-api", "PUT /profile", "JWT", []),
+    ("cloudjian-post-profile_password", "cloudjian-profile-password-api", "POST /profile/password", "JWT", []),
+]
+
+WORKERS = [
+    # 账号并发上限过低（部署报 UnreservedConcurrentExecution < 10），先不设保留并发；
+    # 账号配额提到 ≥12 后把 2 加回（见 docs/backend 共同设计 02 §1）
+    ("cloudjian-jobs_run", "cloudjian-jobs-run-api", 1024, 900, None, False),
+    ("cloudjian-maintenance", "cloudjian-maintenance-api", 1024, 900, None, True),
+]
+
+
+def logical_id(function_name: str) -> str:
+    stripped = function_name.removeprefix("cloudjian-").removesuffix("-api")
+    return "".join(part.capitalize() for part in stripped.split("-"))
+
+
+def main() -> None:
+    lines: list[str] = []
+    add = lines.append
+    add('AWSTemplateFormatVersion: "2010-09-09"')
+    add("Transform: AWS::Serverless-2016-10-31")
+    add("Description: >")
+    add("  cloudjian_backend —— 云笺后端 Lambda 工程。")
+    add("  45 个函数（43 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、")
+    add("  调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。")
+    add("")
+    add("Parameters:")
+    params = [
+        ("LambdaRoleArn", "业务函数执行角色，取 SSM /cloudjian/lambda-exec-role-arn"),
+        ("MaintenanceRoleArn", "维护函数专用角色，取 SSM /cloudjian/maintenance-role-arn"),
+        ("DataBucket", "数据桶，取 SSM /cloudjian/bucket"),
+        ("CdnDomain", "CDN 域名，取 SSM /cloudjian/cdn-domain"),
+        ("UserPoolId", "Cognito 用户池，取 SSM /cloudjian/user-pool-id"),
+        ("ClientId", "App Client ID，取 SSM /cloudjian/client-id"),
+        ("ApiId", "已有 HTTP API ID，取 SSM /cloudjian/api-id"),
+        ("JwtAuthorizerId", "JWT 授权器 ID，取 SSM /cloudjian/jwt-authorizer-id"),
+    ]
+    for name, desc in params:
+        add(f"  {name}:")
+        add("    Type: String")
+        add(f"    Description: {desc}")
+    add("  LambdaAlias:")
+    add("    Type: String")
+    add("    Default: live")
+    add("  JobsWorkerFunction:")
+    add("    Type: String")
+    add("    Default: cloudjian-jobs-run-api")
+    add("")
+    add("Globals:")
+    add("  Function:")
+    add("    Runtime: python3.14")
+    add("    Architectures:")
+    add("      - x86_64")
+    add("    MemorySize: 512")
+    add("    Timeout: 25")
+    add("    Handler: lambda_funtion.handler")
+    add("    Layers:")
+    add("      - !Ref CommonLayer")
+    add("      - !Ref LibLayer")
+    add("    Environment:")
+    add("      Variables:")
+    add("        DATA_BUCKET: !Ref DataBucket")
+    add("        CDN_DOMAIN: !Ref CdnDomain")
+    add("        USER_POOL_ID: !Ref UserPoolId")
+    add("        CLIENT_ID: !Ref ClientId")
+    add("        API_ID: !Ref ApiId")
+    add("        LAMBDA_ALIAS: !Ref LambdaAlias")
+    add("        JOBS_WORKER_FUNCTION: !Ref JobsWorkerFunction")
+    add("")
+    add("Resources:")
+    add("  CommonLayer:")
+    add("    Type: AWS::Serverless::LayerVersion")
+    add("    Properties:")
+    add("      LayerName: cloudjian-common")
+    add("      Description: 常量与公共方法")
+    add("      ContentUri: layers/cloudjian-common/")
+    add("      CompatibleRuntimes:")
+    add("        - python3.14")
+    add("      RetentionPolicy: Retain")
+    add("")
+    add("  LibLayer:")
+    add("    Type: AWS::Serverless::LayerVersion")
+    add("    Properties:")
+    add("      LayerName: cloudjian-lib")
+    add("      Description: pyarrow（固定版本，见 layers/cloudjian-lib/requirements.txt）")
+    add("      ContentUri: layers/cloudjian-lib/build/")
+    add("      CompatibleRuntimes:")
+    add("        - python3.14")
+    add("      RetentionPolicy: Retain")
+    add("")
+
+    def function_block(logical: str, folder: str, function: str, role: str, memory: int | None = None, timeout: int | None = None, concurrency: int | None = None) -> None:
+        add(f"  {logical}:")
+        add("    Type: AWS::Serverless::Function")
+        add("    Properties:")
+        add(f"      FunctionName: {function}")
+        add(f"      CodeUri: src/{folder}/")
+        add(f"      Role: !Ref {role}")
+        if memory:
+            add(f"      MemorySize: {memory}")
+        if timeout:
+            add(f"      Timeout: {timeout}")
+        if concurrency:
+            add(f"      ReservedConcurrentExecutions: {concurrency}")
+        add("")
+        add(f"  {logical}LogGroup:")
+        add("    Type: AWS::Logs::LogGroup")
+        add("    Properties:")
+        add(f"      LogGroupName: !Sub \"/aws/lambda/${{{logical}}}\"")
+        add("      RetentionInDays: 30")
+        add("")
+        # 显式 Version + Alias：让 Lambda::Permission 能通过别名 ARN 建立依赖（AutoPublishAlias 生成的别名逻辑 ID 不可引用）
+        add(f"  {logical}Version:")
+        add("    Type: AWS::Lambda::Version")
+        add("    Properties:")
+        add(f"      FunctionName: !Ref {logical}")
+        add("")
+        add(f"  {logical}Alias:")
+        add("    Type: AWS::Lambda::Alias")
+        add("    Properties:")
+        add(f"      FunctionName: !Ref {logical}")
+        add(f"      FunctionVersion: !GetAtt {logical}Version.Version")
+        add("      Name: !Ref LambdaAlias")
+        add("")
+
+    for folder, function, route_key, auth, _jobs in ROUTES:
+        logical = logical_id(function)
+        function_block(logical, folder, function, "LambdaRoleArn")
+        add(f"  {logical}Integration:")
+        add("    Type: AWS::ApiGatewayV2::Integration")
+        add("    Properties:")
+        add("      ApiId: !Ref ApiId")
+        add("      IntegrationType: AWS_PROXY")
+        add(f"      IntegrationUri: !Sub \"arn:${{AWS::Partition}}:lambda:${{AWS::Region}}:${{AWS::AccountId}}:function:{function}:${{LambdaAlias}}\"")
+        add("      PayloadFormatVersion: \"2.0\"")
+        add("      TimeoutInMillis: 30000")
+        add("      IntegrationMethod: POST")
+        add("")
+        add(f"  {logical}Route:")
+        add("    Type: AWS::ApiGatewayV2::Route")
+        add("    Properties:")
+        add("      ApiId: !Ref ApiId")
+        add(f"      RouteKey: \"{route_key}\"")
+        add(f"      Target: !Sub \"integrations/${{{logical}Integration}}\"")
+        add(f"      AuthorizationType: {auth}")
+        if auth == "JWT":
+            add("      AuthorizerId: !Ref JwtAuthorizerId")
+        add("")
+        add(f"  {logical}Permission:")
+        add("    Type: AWS::Lambda::Permission")
+        add("    Properties:")
+        # 用逻辑 ID 引用，建立「先建函数/别名、再建权限」的依赖；只写函数名字符串会并发创建而报 Function not found
+        add(f"      FunctionName: !Ref {logical}Alias")
+        add("      Action: lambda:InvokeFunction")
+        add("      Principal: apigateway.amazonaws.com")
+        add("      SourceArn: !Sub \"arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*\"")
+        add("")
+
+    for folder, function, memory, timeout, concurrency, is_maintenance in WORKERS:
+        logical = logical_id(function)
+        role = "MaintenanceRoleArn" if is_maintenance else "LambdaRoleArn"
+        function_block(logical, folder, function, role, memory, timeout, concurrency)
+
+    add("Outputs:")
+    add("  CommonLayerVersion:")
+    add("    Value: !Ref CommonLayer")
+    add("  LibLayerVersion:")
+    add("    Value: !Ref LibLayer")
+    add("")
+
+    (ROOT / "template.yaml").write_text("\n".join(lines), encoding="utf-8")
+
+    routes = [
+        {
+            "route_key": route_key,
+            "function": function,
+            "folder": folder,
+            "auth": auth,
+            "job_types": jobs,
+            "worker": False,
+        }
+        for folder, function, route_key, auth, jobs in ROUTES
+    ]
+    routes.append({"route_key": None, "function": "cloudjian-jobs-run-api", "folder": "cloudjian-jobs_run", "auth": "NONE", "job_types": [], "worker": True})
+    routes.append({"route_key": None, "function": "cloudjian-maintenance-api", "folder": "cloudjian-maintenance", "auth": "NONE", "job_types": [], "worker": False})
+    (ROOT / "routes.json").write_text(json.dumps({"routes": routes}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

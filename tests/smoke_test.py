@@ -166,6 +166,10 @@ def main() -> None:
         etag = payload["_headers"].get("ETag")
         status, payload = call(profile_update, event(ADMIN, "PUT", body={"page_size": 50}, headers={"if-match": etag}))
         check(status == 200 and payload["body"]["page_size"] == 50, "profile update")
+        status, payload = call(profile_get, event(USER, "GET"))
+        check(status == 200 and payload["body"]["version"] == 0 and payload["body"]["theme"] == "light", "profile defaults when missing")
+        status, payload = call(profile_update, event(USER, "PUT", body={"theme": "dark"}))
+        check(status == 200 and payload["body"]["version"] == 1 and payload["body"]["theme"] == "dark", "profile upsert on first PUT")
 
         status, payload = call(shares_create, event(ADMIN, "POST", body={"target_type": "note", "target_note_id": note_id, "grantee": USER, "level": "read"}))
         check(status == 201, "share create")
@@ -362,6 +366,7 @@ def main() -> None:
         pub_row["visibility"] = "public"
         pub_row["has_public_token"] = True
         common.append_index_row(ADMIN, pub_row)
+        common.write_public_search_upsert(pub_note_id, "公开独有词", [], "公开正文 uniquepub")
         status, payload = call(search_query, event(USER, "GET", query={"q": "独有词"}))
         check(
             status == 200 and payload["body"]["items"] and payload["body"]["items"][0]["origin"] == "public",

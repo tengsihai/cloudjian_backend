@@ -123,6 +123,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         common.note_index_row(owner_uuid, {"note_id": note_id, "slug": used_slug, "category_path": category_path}, frontmatter, len(document.encode("utf-8"))),
     )
     common.write_search_upsert(owner_uuid, note_id, title, tags, content)
+    if visibility == "public":
+        common.write_public_search_upsert(note_id, title, tags, content)
 
     common.attach_log(
         event,

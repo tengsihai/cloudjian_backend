@@ -141,6 +141,13 @@ def main() -> None:
         result = maintenance.handler({"source": "wrong", "task": "daily_reconcile"}, None)
         check(result["ok"] is False, "bad event rejected")
 
+        # 公开索引段合并
+        common.write_public_search_upsert("01M8AAAA000000000000000011", "公开标题", [], "公开正文")
+        common.write_public_search_upsert("01M8AAAA000000000000000012", "公开标题二", [], "公开正文二")
+        result = maintenance.handler({"source": "aws.events", "task": "daily_index_check", "schedule": "DailyIndexCheck"}, None)
+        check(result["summary"].get("public_segments_compacted", 0) >= 2, "public index segments compacted")
+        check(common.list_all(common.public_index_segments_prefix()) == [], "public index segments cleared")
+
     print("all maintenance checks passed")
 
 

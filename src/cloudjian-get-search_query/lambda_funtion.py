@@ -91,9 +91,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if not page_raw.isdigit() or int(page_raw) < 1:
             raise common.ApiError(400, "SEARCH_PARAM_INVALID")
         page = int(page_raw)
-    scope = query.get("scope") or "all"
-    if scope not in ("mine", "all"):
-        raise common.ApiError(400, "SEARCH_PARAM_INVALID")
     size_raw = query.get("page_size")
     if size_raw is None or size_raw == "":
         page_size = _PAGE_SIZE
@@ -106,13 +103,10 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if not terms:
         raise common.ApiError(400, "SEARCH_QUERY_TOO_SHORT")
 
-    # 段写在 owner 自己的前缀下；scope=all 时按共享关系 + 公开链接读各 owner 的 search/
-    grants_by_owner = _shared_grants(user_uuid) if scope == "all" else {}
-    public_links = _public_links() if scope == "all" else {}
-    owners: set[str] = {user_uuid}
-    if scope == "all":
-        owners |= set(grants_by_owner)
-        owners |= {entry["owner_uuid"] for entry in public_links.values()}
+    # 搜索范围固定：本人 + 有效共享（读各 owner 的 search/）+ 全局 public_index（公开）
+    grants_by_owner = _shared_grants(user_uuid)
+    public_links = _public_links()
+    owners: set[str] = {user_uuid} | set(grants_by_owner)
 
     candidates: dict[str, tuple[dict[str, Any], str, str, str | None, dict[str, Any]]] = {}
     scores: dict[str, int] = {}
@@ -157,19 +151,42 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                         "public_token": None,
                     }
                 else:
-                    entry = public_links.get(note_id)
-                    if entry and entry["owner_uuid"] == owner_uuid and row.get("visibility") == "public":
-                        origin = "public"
-                        access = {
-                            "share_id": None,
-                            "level": "read",
-                            "relative_path": None,
-                            "share_root_name": None,
-                            "public_token": entry["token"],
-                        }
-                    else:
-                        continue
+                    # 公开结果只走全局 public_index（见下方独立分支），owner 前缀只读本人 + 共享
+                    continue
             candidates[note_id] = (row, owner_uuid, origin, None if origin == "own" else _owner_name(owner_uuid), access)
+            scores[note_id] = common.search_score(fields)
+
+    # 公开结果：从全局 public_index 命中，再用 publinks 复核 token/owner
+    public_postings, public_segments = common.read_public_search_postings(terms)
+    if public_postings:
+        owner_rows_cache: dict[str, dict[str, dict[str, Any]]] = {}
+        for note_id, fields in public_postings.items():
+            if note_id in candidates:
+                continue
+            entry = public_links.get(note_id)
+            if not entry:
+                continue
+            owner_uuid = entry["owner_uuid"]
+            owner_rows = owner_rows_cache.get(owner_uuid)
+            if owner_rows is None:
+                owner_rows = common.read_index_rows(owner_uuid, missing_ok=True)
+                owner_rows_cache[owner_uuid] = owner_rows
+            row = owner_rows.get(note_id)
+            if not row or row.get("state") != const.TARGET_ACTIVE or row.get("visibility") != "public":
+                continue
+            candidates[note_id] = (
+                row,
+                owner_uuid,
+                "public",
+                _owner_name(owner_uuid),
+                {
+                    "share_id": None,
+                    "level": "read",
+                    "relative_path": None,
+                    "share_root_name": None,
+                    "public_token": entry["token"],
+                },
+            )
             scores[note_id] = common.search_score(fields)
 
     ranked = sorted(
@@ -225,10 +242,11 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     common.attach_log(
         event,
         q_len=len(q),
-        scope=scope,
         page_size=page_size,
         shards=len({common.search_shard(term) for term in terms}),
         segments=segments_scanned,
+        public_shards=len({common.search_shard(term) for term in terms}),
+        public_segments=public_segments,
         items=len(page_items),
         has_more=has_more,
     )

@@ -122,6 +122,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         list(frontmatter.get("tags") or []),
         body,
     )
+    if str(frontmatter.get("visibility") or "private") == "public":
+        common.write_public_search_delete(
+            note_id,
+            str(frontmatter.get("title") or ""),
+            list(frontmatter.get("tags") or []),
+            body,
+        )
 
     try:
         common.delete(str(pointer.get("key") or ""))

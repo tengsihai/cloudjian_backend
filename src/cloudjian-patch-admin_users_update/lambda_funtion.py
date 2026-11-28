@@ -37,8 +37,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "USER_NOT_FOUND")
     old_status = str(target.get("status") or const.USER_STATUS_ACTIVE)
     old_role = str(target.get("role") or "user")
-    if target_uuid == caller["user_uuid"] and new_status == "disabled":
-        raise common.ApiError(400, "USER_PARAM_INVALID")
+    if target_uuid == caller["user_uuid"]:
+        raise common.ApiError(409, "USER_LAST_ADMIN")
 
     demoting = (new_role == "user" and old_role == "admin") or (new_status == "disabled" and old_role == "admin")
     if demoting:

@@ -2,15 +2,9 @@
 
 from __future__ import annotations
 
-import io
-import zipfile
 from typing import Any, Mapping
 
 from cloudjian_common import common, const
-
-_SYNC_MAX_NOTES = 200
-_SYNC_MAX_BYTES = 20 * 1024 * 1024
-
 
 def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root + "/")
@@ -62,38 +56,6 @@ def _prepare_note(owner_uuid: str, note_id: str, zip_mode: bool) -> tuple[str, l
     content = common.replace_asset_placeholders(body, resolver)
     document = common.render_document(frontmatter, content)
     return document, files
-
-
-def _build_zip(owner_uuid: str, notes: list[dict[str, Any]], root_path: str) -> tuple[bytes, int]:
-    buffer = io.BytesIO()
-    total_bytes = 0
-    added: set[str] = set()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for row in notes:
-            note_id = str(row.get("note_id") or "")
-            category = str(row.get("category_path") or "")
-            slug = str(row.get("slug") or note_id)
-            try:
-                document, files = _prepare_note(owner_uuid, note_id, zip_mode=True)
-            except Exception:  # noqa: BLE001
-                continue
-            if root_path:
-                relative = category[len(root_path) + 1 :] if category.startswith(root_path + "/") else category
-            else:
-                relative = category
-            archive_path = f"{relative}/{slug}.md" if relative else f"{slug}.md"
-            archive.writestr(archive_path, document)
-            total_bytes += len(document)
-            for zip_name, storage_key in files:
-                if zip_name in added or not storage_key:
-                    continue
-                obj = common.get_object(storage_key, missing_ok=True)
-                if obj is None:
-                    continue
-                archive.writestr(zip_name, obj["body"])
-                total_bytes += len(obj["body"])
-                added.add(zip_name)
-    return buffer.getvalue(), total_bytes
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -163,32 +125,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if not notes:
         raise common.ApiError(404, "DIR_NOT_FOUND")
     total_bytes = sum(int(row.get("size_bytes") or 0) for row in notes)
-    if len(notes) <= _SYNC_MAX_NOTES and total_bytes <= _SYNC_MAX_BYTES:
-        try:
-            bundle, actual_bytes = _build_zip(user_uuid, notes, category_path)
-            job_id = common.new_ulid()
-            key = common.export_bundle_key(user_uuid, job_id)
-            common.put_bytes(
-                key,
-                bundle,
-                "application/zip",
-                tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D},
-                cache_control="private, no-store",
-            )
-            download_url = common.presign_get(key, const.EXPORT_ZIP_PRESIGN_SEC, "CloudJian-export.zip")
-        except Exception as exc:  # noqa: BLE001
-            raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
-        common.attach_log(event, scope="dir", recursive=recursive, mode="sync", notes=len(notes), bytes=actual_bytes)
-        return common.ok(
-            {
-                "download_url": download_url,
-                "expires_at": common.now_ms() + const.EXPORT_ZIP_PRESIGN_SEC * 1000,
-                "notes": len(notes),
-                "bytes": actual_bytes,
-                "filename": "CloudJian-export.zip",
-            }
-        )
-
     lock_value = common.lock_key("export_dir", category_path)
     if common.find_lock(user_uuid, lock_value):
         raise common.ApiError(409, "JOB_RUNNING")

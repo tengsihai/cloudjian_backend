@@ -55,6 +55,16 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if not target_dir or not common.dir_exists(user_uuid, target_dir):
             raise common.ApiError(404, "DIR_NOT_FOUND")
 
+    if target_type == "dir" and target_dir:
+        conflict = common.dir_job_conflict(user_uuid, target_dir)
+        if conflict:
+            raise common.job_running_error(conflict)
+    elif target_type == "note" and target_note_id:
+        pointer = common.get_note_map(user_uuid, target_note_id) or {}
+        conflict = common.dir_job_conflict(user_uuid, str(pointer.get("category_path") or ""))
+        if conflict:
+            raise common.job_running_error(conflict)
+
     grantee_row = common.registry_row(grantee_uuid)
     if not grantee_row:
         raise common.ApiError(400, "USER_NOT_FOUND")
@@ -110,7 +120,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             common.refresh_share_index(user_uuid)
         except Exception:  # noqa: BLE001
             pass
-        raise common.ApiError(500, "SHARE_INBOX_CONFLICT") from exc
+        raise common.ApiError(500, "INTERNAL_ERROR") from exc
 
     common.log_audit(
         "share.create",

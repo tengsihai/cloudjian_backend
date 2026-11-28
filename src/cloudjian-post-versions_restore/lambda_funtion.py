@@ -108,6 +108,16 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         list(new_fm.get("tags") or []),
         target_body,
     )
+    if str(new_fm.get("visibility") or "private") == "public":
+        common.write_public_search_update(
+            note_id,
+            str(current_fm.get("title") or ""),
+            list(current_fm.get("tags") or []),
+            current_body,
+            str(new_fm.get("title") or ""),
+            list(new_fm.get("tags") or []),
+            target_body,
+        )
 
     common.attach_log(
         event,

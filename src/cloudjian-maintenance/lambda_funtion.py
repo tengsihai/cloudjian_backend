@@ -1,6 +1,6 @@
 """定时维护（cloudjian-maintenance-api，无 HTTP 路由）。
 
-EventBridge 入参：{"source": "aws.events", "task": "...", "schedule": "..."}
+EventBridge Scheduler 入参：{"source": "aws.scheduler", "task": "...", "schedule": "..."}
 """
 
 from __future__ import annotations
@@ -164,10 +164,15 @@ def _daily_reconcile() -> dict[str, Any]:
 SEARCH_COMPACT_THRESHOLD = 50
 
 
-def _compact_search(owner: str) -> int:
+def _compact_index(
+    base_key_fn: Any,
+    segments_prefix: str,
+    compaction_key: str,
+    label: str,
+) -> int:
     """段数超阈值时把增量段回放进 base 分片并清段（幂等，可重试）。"""
 
-    segments = common.list_all(common.search_segments_prefix(owner))
+    segments = common.list_all(segments_prefix)
     if len(segments) < SEARCH_COMPACT_THRESHOLD:
         return 0
     segments.sort(key=lambda item: item["key"])
@@ -190,20 +195,20 @@ def _compact_search(owner: str) -> int:
         shard = common.search_shard(term)
         by_shard.setdefault(shard, []).append({"term": term, "note_id": note_id, "field": field, "tf": tf})
     for shard, rows in by_shard.items():
-        existing = common.read_parquet(common.search_base_key(owner, shard), missing_ok=True)
+        existing = common.read_parquet(base_key_fn(shard), missing_ok=True)
         merged = {(str(r.get("term") or ""), str(r.get("note_id") or ""), str(r.get("field") or "body")): int(r.get("tf") or 1) for r in existing}
         for row in rows:
             merged[(row["term"], row["note_id"], row["field"])] = row["tf"]
         common.write_parquet(
-            common.search_base_key(owner, shard),
+            base_key_fn(shard),
             [{"term": t, "note_id": n, "field": f, "tf": tf} for (t, n, f), tf in merged.items()],
         )
     common.delete_many([item["key"] for item in segments])
     common.put_json(
-        common.search_compaction_key(owner),
+        compaction_key,
         {
             "schema_version": const.SCHEMA_VERSION,
-            "generation": int((common.get_json(common.search_compaction_key(owner), missing_ok=True)[0] or {}).get("generation") or 0) + 1,
+            "generation": int((common.get_json(compaction_key, missing_ok=True)[0] or {}).get("generation") or 0) + 1,
             "base_built_at": common.now_ms(),
             "segment_cutoff_ulid": segments[-1]["key"].rsplit("/", 1)[-1][:-8],
             "note_count": len({note_id for _t, note_id, _f in state}),
@@ -213,13 +218,31 @@ def _compact_search(owner: str) -> int:
     return len(segments)
 
 
-def _search_term_diffs(owner: str, expected: dict[str, set[str]]) -> list[str]:
+def _compact_search(owner: str) -> int:
+    return _compact_index(
+        lambda shard: common.search_base_key(owner, shard),
+        common.search_segments_prefix(owner),
+        common.search_compaction_key(owner),
+        f"users/{owner[:8]}",
+    )
+
+
+def _compact_public_index() -> int:
+    return _compact_index(
+        common.public_index_base_key,
+        common.public_index_segments_prefix(),
+        common.public_index_compaction_key(),
+        "public_index",
+    )
+
+
+def _term_diffs(expected: dict[str, set[str]], base_key_fn: Any, segments_prefix: str, label: str) -> list[str]:
     """抽查段/base 与正文分词是否一致：正文有而索引没有 = missing，反之 = stale。"""
 
     if not expected:
         return []
     actual: dict[str, set[str]] = {}
-    for item in common.list_all(common.search_segments_prefix(owner)):
+    for item in common.list_all(segments_prefix):
         if not item["key"].endswith(".parquet"):
             continue
         for row in common.read_parquet(item["key"], missing_ok=True):
@@ -229,7 +252,7 @@ def _search_term_diffs(owner: str, expected: dict[str, set[str]]) -> list[str]:
                 actual.setdefault(note_id, set()).add(term)
     # 读全部 64 个 base 分片：stale term 的分片无法由 expected 推出，只能全扫
     for shard in range(common.SEARCH_BASE_SHARDS):
-        for row in common.read_parquet(common.search_base_key(owner, shard), missing_ok=True):
+        for row in common.read_parquet(base_key_fn(shard), missing_ok=True):
             note_id = str(row.get("note_id") or "")
             term = str(row.get("term") or "")
             if note_id in expected and term:
@@ -240,8 +263,17 @@ def _search_term_diffs(owner: str, expected: dict[str, set[str]]) -> list[str]:
         missing = len(terms - have)
         stale = len(have - terms)
         if missing or stale:
-            out.append(f"users/{owner[:8]}/search/{note_id[-5:]} missing={missing} stale={stale}")
+            out.append(f"{label}/{note_id[-5:]} missing={missing} stale={stale}")
     return out
+
+
+def _search_term_diffs(owner: str, expected: dict[str, set[str]]) -> list[str]:
+    return _term_diffs(
+        expected,
+        lambda shard: common.search_base_key(owner, shard),
+        common.search_segments_prefix(owner),
+        f"users/{owner[:8]}/search",
+    )
 
 
 def _daily_index_check() -> dict[str, Any]:
@@ -249,6 +281,12 @@ def _daily_index_check() -> dict[str, Any]:
     diffs: list[str] = []
     term_diffs: list[str] = []
     compacted = 0
+    public_compacted = 0
+    public_expected: dict[str, set[str]] = {}
+    try:
+        public_compacted = _compact_public_index()
+    except Exception as exc:  # noqa: BLE001 - 合并失败下一轮重试
+        diffs.append(f"public_index ({type(exc).__name__})")
     for prefix in common.list_common_prefixes(const.USERS):
         owner = prefix[len(const.USERS) :].rstrip("/")
         if not owner or owner.startswith("_"):
@@ -285,7 +323,10 @@ def _daily_index_check() -> dict[str, Any]:
                     diffs.append(f"users/{owner[:8]}/notes/{note_id[-5:]}")
                 tags = " ".join(str(tag) for tag in (frontmatter.get("tags") or []))
                 title_text = str(frontmatter.get("title") or "")
-                expected_terms[note_id] = set(common.tokenize(title_text + " " + tags + " " + body, unique=True))
+                terms = set(common.tokenize(title_text + " " + tags + " " + body, unique=True))
+                expected_terms[note_id] = terms
+                if str(frontmatter.get("visibility") or "private") == "public":
+                    public_expected[note_id] = terms
             elif row.get("state") == const.TARGET_TRASHED:
                 if common.head(common.trash_key(owner, note_id)) is None:
                     diffs.append(f"users/{owner[:8]}/trash")
@@ -293,12 +334,23 @@ def _daily_index_check() -> dict[str, Any]:
             term_diffs.extend(_search_term_diffs(owner, expected_terms))
         except Exception as exc:  # noqa: BLE001
             term_diffs.append(f"users/{owner[:8]}/search-terms ({type(exc).__name__})")
+    try:
+        public_diffs = _term_diffs(
+            public_expected,
+            common.public_index_base_key,
+            common.public_index_segments_prefix(),
+            "public_index",
+        )
+    except Exception as exc:  # noqa: BLE001
+        public_diffs = [f"public_index/terms ({type(exc).__name__})"]
+    term_diffs.extend(public_diffs)
     diffs.extend(term_diffs)
     return {
         "sampled": sampled,
         "diffs": len(diffs),
         "samples": diffs[:20],
         "search_segments_compacted": compacted,
+        "public_segments_compacted": public_compacted,
         "search_term_diffs": len(term_diffs),
         "repaired": False,
     }
@@ -360,7 +412,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     source = str((event or {}).get("source") or "")
     task = str((event or {}).get("task") or "")
     schedule = str((event or {}).get("schedule") or "")
-    if source != "aws.events" or task not in TASKS:
+    if source not in ("aws.scheduler", "aws.events") or task not in TASKS:
         print(json.dumps({"level": "ERROR", "route_key": "EVENT maintenance", "status": "rejected", "reason": "bad_event"}, ensure_ascii=False))
         return {"ok": False}
 

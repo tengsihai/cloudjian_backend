@@ -121,6 +121,32 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         list(new_frontmatter.get("tags") or []),
         content,
     )
+    old_visibility = str(frontmatter.get("visibility") or "private")
+    new_visibility = str(new_frontmatter.get("visibility") or "private")
+    if old_visibility == "public" and new_visibility == "public":
+        common.write_public_search_update(
+            note_id,
+            str(frontmatter.get("title") or ""),
+            list(frontmatter.get("tags") or []),
+            _old_body,
+            str(new_frontmatter.get("title") or ""),
+            list(new_frontmatter.get("tags") or []),
+            content,
+        )
+    elif old_visibility == "public":
+        common.write_public_search_delete(
+            note_id,
+            str(frontmatter.get("title") or ""),
+            list(frontmatter.get("tags") or []),
+            _old_body,
+        )
+    elif new_visibility == "public":
+        common.write_public_search_upsert(
+            note_id,
+            str(new_frontmatter.get("title") or ""),
+            list(new_frontmatter.get("tags") or []),
+            content,
+        )
 
     common.attach_log(
         event,

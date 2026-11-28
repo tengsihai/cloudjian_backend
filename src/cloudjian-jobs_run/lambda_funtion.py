@@ -304,6 +304,13 @@ def _trash_one_note(owner: str, key: str) -> None:
         list(frontmatter.get("tags") or []),
         body,
     )
+    if str(frontmatter.get("visibility") or "private") == "public":
+        common.write_public_search_delete(
+            note_id,
+            str(frontmatter.get("title") or ""),
+            list(frontmatter.get("tags") or []),
+            body,
+        )
     common.delete(key)
 
 
@@ -399,6 +406,13 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
             list(restored_fm.get("tags") or []),
             body,
         )
+        if str(restored_fm.get("visibility") or "private") == "public":
+            common.write_public_search_upsert(
+                note_id,
+                str(restored_fm.get("title") or ""),
+                list(restored_fm.get("tags") or []),
+                body,
+            )
         common.delete(common.trash_key(owner, note_id))
 
     if kind == "note":
@@ -565,6 +579,20 @@ def _job_visibility(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[in
         failed.append(note_id)
         return processed + 1, failed, True, {"visibility": target_visibility}
     _update_index(owner, note_id, new_fm, pointer, const.TARGET_ACTIVE, size_bytes=len(body.encode("utf-8")))
+    if target_visibility == "public":
+        common.write_public_search_upsert(
+            note_id,
+            str(new_fm.get("title") or ""),
+            list(new_fm.get("tags") or []),
+            body,
+        )
+    else:
+        common.write_public_search_delete(
+            note_id,
+            str(frontmatter.get("title") or ""),
+            list(frontmatter.get("tags") or []),
+            body,
+        )
     processed += 1
     return processed, failed, True, {"visibility": target_visibility, "etag": new_etag}
 
@@ -617,6 +645,13 @@ def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
                 list(purge_fm.get("tags") or []),
                 body_text,
             )
+            if str(purge_fm.get("visibility") or "private") == "public":
+                common.write_public_search_delete(
+                    note_id,
+                    str(purge_fm.get("title") or ""),
+                    list(purge_fm.get("tags") or []),
+                    body_text,
+                )
         except Exception:  # noqa: BLE001
             body_text = ""
     refs = refs_doc.setdefault("refs", {})
@@ -640,6 +675,48 @@ def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
     common.delete(common.note_map_key(owner, note_id))
     common.mark_index_deleted(owner, note_id)
     return freed
+
+
+def _revoke_shares_for_purge(owner: str, job: Mapping[str, Any]) -> int:
+    """撤销指向已彻底删除内容的共享，并刷新收件箱。"""
+
+    scope = job.get("scope") or {}
+    kind = str(scope.get("kind") or "notes")
+    note_ids = {str(value) for value in (scope.get("note_ids") or [])}
+    paths = [str(value) for value in (scope.get("paths") or []) if value]
+    now = common.now_ms()
+    revoked = 0
+    for item in common.list_all(common.shares_prefix(owner)):
+        if not item["key"].endswith(".json"):
+            continue
+        record, _etag = common.get_json(item["key"], missing_ok=True)
+        if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
+            continue
+        should_revoke = False
+        if kind == "all":
+            should_revoke = True
+        elif record.get("target_type") == "note":
+            target_note_id = str(record.get("target_note_id") or "")
+            if target_note_id in note_ids:
+                should_revoke = True
+            elif kind == "dir" and common.get_note_map(owner, target_note_id) is None:
+                should_revoke = True
+        elif record.get("target_type") == "dir" and kind == "dir":
+            target_dir = str(record.get("target_dir") or "")
+            if any(_under(target_dir, path) for path in paths):
+                should_revoke = True
+        if not should_revoke:
+            continue
+        record["status"] = "revoked"
+        record["revoked_at"] = now
+        record["revoked_by"] = owner
+        record["updated_at"] = now
+        common.put_json(item["key"], record)
+        common.mark_inbox_revoked(str(record.get("share_id") or ""), now)
+        revoked += 1
+    if revoked:
+        common.refresh_share_index(owner)
+    return revoked
 
 
 def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
@@ -681,6 +758,7 @@ def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, li
                         dirs.pop(key, None)
                 dirs_doc["dirs"] = dirs
                 common.put_json(common.trash_dirs_key(owner), dirs_doc)
+        result["shares_revoked"] = _revoke_shares_for_purge(owner, job)
     return processed, failed, done, result
 
 
@@ -828,10 +906,25 @@ def _rebuild_reset_user(owner: str) -> None:
     common.put_json(common.trash_dirs_key(owner), {"schema_version": const.SCHEMA_VERSION, "dirs": {}})
 
 
-def _rebuild_scan_batch(owner: str, keys: list[str]) -> tuple[int, dict[str, list[str]], dict[str, Any], list[dict[str, Any]], int]:
+def _reset_public_index() -> None:
+    """全量重建时清空全局公开索引（base 分片、段、水位）。"""
+
+    segments = [item["key"] for item in common.list_all(common.public_index_segments_prefix())]
+    if segments:
+        common.delete_many(segments)
+    base = [item["key"] for item in common.list_all(f"{const.PUBLIC_INDEX}base/")]
+    if base:
+        common.delete_many(base)
+    common.delete(common.public_index_compaction_key())
+
+
+def _rebuild_scan_batch(
+    owner: str, keys: list[str]
+) -> tuple[int, dict[str, list[str]], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int]:
     refs_acc: dict[str, list[str]] = {}
     dirs_acc: dict[str, Any] = {}
     search_rows: list[dict[str, Any]] = []
+    public_rows: list[dict[str, Any]] = []
     scanned = 0
     corrupt = 0
     trash_prefix = common.user_key(owner, const.TRASH)
@@ -879,6 +972,9 @@ def _rebuild_scan_batch(owner: str, keys: list[str]) -> tuple[int, dict[str, lis
             note_ids = refs_acc.setdefault(asset_id, [])
             if note_id not in note_ids:
                 note_ids.append(note_id)
+        visibility = str(frontmatter.get("visibility") or "private")
+        title = str(frontmatter.get("title") or "")
+        tags = [str(tag) for tag in (frontmatter.get("tags") or [])]
         if is_trash:
             original = str(frontmatter.get("original_category") or "")
             if original:
@@ -888,18 +984,14 @@ def _rebuild_scan_batch(owner: str, keys: list[str]) -> tuple[int, dict[str, lis
                     "deleted_at": deleted_at,
                     "purge_after": int(frontmatter.get("purge_after") or (deleted_at + const.RETENTION_MS)),
                 }
+            if visibility == "public":
+                public_rows.extend(common.search_postings_rows(note_id, "delete", title, tags, body))
         else:
-            search_rows.extend(
-                common.search_postings_rows(
-                    note_id,
-                    "upsert",
-                    str(frontmatter.get("title") or ""),
-                    [str(tag) for tag in (frontmatter.get("tags") or [])],
-                    body,
-                )
-            )
+            search_rows.extend(common.search_postings_rows(note_id, "upsert", title, tags, body))
+            if visibility == "public":
+                public_rows.extend(common.search_postings_rows(note_id, "upsert", title, tags, body))
         scanned += 1
-    return scanned, refs_acc, dirs_acc, search_rows, corrupt
+    return scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt
 
 
 def _rebuild_flush_batch(
@@ -975,6 +1067,8 @@ def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple
     if not cursor.get("counted"):
         total = sum(len(_rebuild_note_keys(uuid)) for uuid in users)
         common.update_job(owner, job, total=total)
+        if str(scope.get("kind") or "all") == "all":
+            _reset_public_index()
         cursor = {**cursor, "counted": True}
         result_extra["total"] = total
 
@@ -993,8 +1087,10 @@ def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple
             key_cursor = None
             continue
         batch = keys[: BATCH - processed]
-        scanned, refs_acc, dirs_acc, search_rows, corrupt = _rebuild_scan_batch(uuid, batch)
+        scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt = _rebuild_scan_batch(uuid, batch)
         _rebuild_flush_batch(uuid, refs_acc, dirs_acc, search_rows)
+        if public_rows:
+            common.write_public_search_segment(public_rows)
         processed += len(batch)
         scanned_this_call += scanned
         corrupt_this_call += corrupt
@@ -1031,11 +1127,11 @@ def _job_lock_value(job: Mapping[str, Any], owner: str) -> str | None:
     if job_type == "trash_dir":
         return common.lock_key("trash_dir", str((scope.get("paths") or [""])[0] or ""))
     if job_type == "restore_dir":
-        return "restore"
+        return "trash_ops"
     if job_type == "visibility_migrate":
         return common.lock_key("visibility_migrate", str((scope.get("note_ids") or [""])[0] or ""))
     if job_type in const.PURGE_JOB_TYPES:
-        return "purge"
+        return "trash_ops"
     if job_type == "delete_user":
         return common.lock_key("delete_user", owner)
     if job_type == "export_dir":

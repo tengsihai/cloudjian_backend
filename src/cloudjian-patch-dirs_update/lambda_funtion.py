@@ -19,6 +19,10 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if not path:
         raise common.ApiError(400, "DIR_PATH_INVALID")
 
+    conflict = common.dir_job_conflict(user_uuid, path)
+    if conflict:
+        raise common.job_running_error(conflict)
+
     meta, _etag = common.dir_meta(user_uuid, path)
     if meta is None:
         owner, _share = common.find_dir_share_owner(user_uuid, path, need_edit=True)

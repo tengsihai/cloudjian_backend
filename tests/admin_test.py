@@ -165,7 +165,7 @@ def main() -> None:
         check(common.registry_row(new_uuid)["must_change_password"] is True, "must change password flag")
 
         status, payload = call(users_update, event(ADMIN, "PATCH", params={"sub": ADMIN}, body={"status": "disabled"}))
-        check(status == 400, "cannot disable self")
+        check(status == 409, "cannot modify self")
 
         status, payload = call(users_list, event(ADMIN, "GET", query={"status": "disabled"}))
         check(status == 200 and payload["body"]["items"][0]["user_uuid"] == new_uuid, "filter by status")

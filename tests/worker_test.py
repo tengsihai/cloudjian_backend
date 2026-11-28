@@ -187,8 +187,29 @@ def main() -> None:
         check(note[1].get("visibility") == "public" and token, "note public")
         status, payload = call(public_note_get, event(None, "GET", params={"public_token": token}))
         check(status == 200 and payload["body"]["title"] == "公开", "public note read")
+        public_postings, _scanned = common.read_public_search_postings(common.tokenize("公开", unique=True))
+        check(public_note_id in public_postings, "public index written by visibility job")
 
-        # ---- purge_note ----
+        # ---- purge_note（先共享，验证 purge 会撤销共享）----
+        shared_id = common.new_ulid()
+        common.put_json(
+            common.share_key(ADMIN, shared_id),
+            {
+                "schema_version": 1, "share_id": shared_id, "owner_uuid": ADMIN, "owner_name": "admin",
+                "grantee_uuid": USER, "grantee_name": "u2", "target_type": "note",
+                "target_note_id": public_note_id, "target_dir": None, "level": "read",
+                "status": "active", "created_at": common.now_ms(), "updated_at": common.now_ms(),
+                "revoked_at": None, "revoked_by": None,
+            },
+            if_none_match=True,
+        )
+        common.refresh_share_index(ADMIN)
+        common.upsert_share_inbox({
+            "share_id": shared_id, "owner_uuid": ADMIN, "owner_name": "admin", "grantee_uuid": USER,
+            "grantee_name": "u2", "target_type": "note", "target_note_id": public_note_id,
+            "target_dir": None, "level": "read", "status": "active",
+            "created_at": common.now_ms(), "updated_at": common.now_ms(), "revoked_at": None,
+        })
         status, payload = call(notes_delete, event(ADMIN, "DELETE", params={"note_id": public_note_id}))
         check(status == 200, "delete public note")
         status, payload = call(purge, event(ADMIN, "POST", body={"scope": "note", "note_ids": [public_note_id]}))
@@ -198,9 +219,10 @@ def main() -> None:
         check(common.get_job(ADMIN, purge_job)["status"] == "done", "purge_note job done")
         check(common.get_note_map(ADMIN, public_note_id) is None, "note_map removed")
         check(common.get_object(common.trash_key(ADMIN, public_note_id), missing_ok=True) is None, "trash snapshot removed")
+        revoked_share, _etag = common.get_json(common.share_key(ADMIN, shared_id), missing_ok=True)
+        check(isinstance(revoked_share, dict) and revoked_share.get("status") == "revoked", "purge revokes shares")
 
         # ---- export_dir ----
-        exports_create._SYNC_MAX_NOTES = 0
         status, payload = call(exports_create, event(ADMIN, "POST", body={"category_path": "归档", "recursive": True}))
         check(status == 202, "trigger export_dir")
         export_job = payload["body"]["job_id"]

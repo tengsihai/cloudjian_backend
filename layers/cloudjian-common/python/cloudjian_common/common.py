@@ -723,6 +723,29 @@ def publish_owner_key(user_uuid: str) -> str:
     return f"{const.PUBLINK_OWNERS}{user_uuid}.json"
 
 
+def revoke_publink(owner_uuid: str, token: str, now: int | None = None) -> None:
+    """同步撤销公开 token：旧 /p/{token} 立即 404，并更新 owner 索引。"""
+
+    if not token:
+        return
+    now = now or now_ms()
+    record, _etag = get_json(publish_key(token), missing_ok=True)
+    if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
+        record["status"] = "revoked"
+        record["revoked_at"] = now
+        put_json(publish_key(token), record, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    owner_doc, _etag = get_json(publish_owner_key(owner_uuid), missing_ok=True)
+    if isinstance(owner_doc, dict):
+        changed = False
+        for entry in owner_doc.get("tokens") or []:
+            if isinstance(entry, dict) and entry.get("token") == token:
+                entry["status"] = "revoked"
+                changed = True
+        if changed:
+            owner_doc["updated_at"] = now
+            put_json(publish_owner_key(owner_uuid), owner_doc)
+
+
 def export_single_key(user_uuid: str, note_id: str, ts: str) -> str:
     return f"{const.EXPORTS}{user_uuid}/{note_id}-{ts}.md"
 
@@ -753,9 +776,9 @@ def team_config_key() -> str:
 
 def lock_key(job_type: str, scope: str | None = None) -> str:
     if job_type == "purge_note" or job_type == "purge_notes" or job_type == "purge_dir" or job_type == "purge_all":
-        return "purge"
+        return "trash_ops"
     if job_type == "restore_dir":
-        return "restore"
+        return "trash_ops"
     if job_type == "delete_user":
         return f"delete_user:{scope or ''}"
     if job_type == "visibility_migrate":
@@ -1962,7 +1985,7 @@ def note_job_conflict(owner_uuid: str, note_id: str) -> dict[str, Any] | None:
     found = find_lock(owner_uuid, lock_key("visibility_migrate", note_id))
     if found:
         return found
-    purge = find_lock(owner_uuid, "purge")
+    purge = find_lock(owner_uuid, "trash_ops")
     if purge:
         job = purge.get("job") or {}
         note_ids = ((job.get("scope") or {}).get("note_ids") or [])
@@ -2285,7 +2308,11 @@ def write_search_segment(user_uuid: str, rows: Sequence[Mapping[str, Any]]) -> N
     if not rows:
         return
     try:
-        write_parquet(search_segment_key(user_uuid), list(rows))
+        write_parquet(
+            search_segment_key(user_uuid),
+            list(rows),
+            tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D},
+        )
     except Exception as exc:  # noqa: BLE001 - 搜索索引可重建，失败不阻断写接口
         print(json.dumps({"level": "WARN", "event": "search_segment_write_failed", "reason": type(exc).__name__}, ensure_ascii=False))
 
@@ -2381,3 +2408,93 @@ def read_search_postings(
 
 def search_score(fields: Mapping[tuple[str, str], int]) -> int:
     return sum(SEARCH_FIELD_WEIGHTS.get(field, 1) for _term, field in fields)
+
+
+# ---------------------------------------------------------------------------
+# 全局公开索引 public_index/（只收 visibility=public 的笔记倒排）
+# ---------------------------------------------------------------------------
+
+
+def public_index_base_key(shard: int) -> str:
+    return f"{const.PUBLIC_INDEX}base/{shard:02d}.parquet"
+
+
+def public_index_segments_prefix() -> str:
+    return f"{const.PUBLIC_INDEX}segments/"
+
+
+def public_index_segment_key() -> str:
+    return f"{const.PUBLIC_INDEX}segments/{new_ulid()}.parquet"
+
+
+def public_index_compaction_key() -> str:
+    return f"{const.PUBLIC_INDEX}compaction.json"
+
+
+def write_public_search_segment(rows: Sequence[Mapping[str, Any]]) -> None:
+    if not rows:
+        return
+    try:
+        write_parquet(public_index_segment_key(), list(rows), tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D})
+    except Exception as exc:  # noqa: BLE001 - 公开索引可重建，失败不阻断写接口
+        print(json.dumps({"level": "WARN", "event": "public_index_write_failed", "reason": type(exc).__name__}, ensure_ascii=False))
+
+
+def write_public_search_upsert(note_id: str, title: str, tags: Sequence[str], body: str) -> None:
+    write_public_search_segment(_postings_rows(note_id, "upsert", title, tags, body))
+
+
+def write_public_search_delete(note_id: str, title: str, tags: Sequence[str], body: str) -> None:
+    write_public_search_segment(_postings_rows(note_id, "delete", title, tags, body))
+
+
+def write_public_search_update(
+    note_id: str,
+    old_title: str,
+    old_tags: Sequence[str],
+    old_body: str,
+    new_title: str,
+    new_tags: Sequence[str],
+    new_body: str,
+) -> None:
+    old_keys = {(row["term"], row["field"]) for row in _postings_rows(note_id, "upsert", old_title, old_tags, old_body)}
+    new_rows = _postings_rows(note_id, "upsert", new_title, new_tags, new_body)
+    new_keys = {(row["term"], row["field"]) for row in new_rows}
+    delete_rows = [
+        {"term": term, "note_id": note_id, "field": field, "tf": 0, "op": "delete", "snippet": None}
+        for term, field in sorted(old_keys - new_keys)
+    ]
+    write_public_search_segment(delete_rows + new_rows)
+
+
+def _apply_posting(postings: dict[str, dict[tuple[str, str], int]], row: Mapping[str, Any], wanted: set[str]) -> None:
+    term = str(row.get("term") or "")
+    if term not in wanted:
+        return
+    note_id = str(row.get("note_id") or "")
+    if not note_id:
+        return
+    field = str(row.get("field") or "body")
+    if str(row.get("op") or "upsert") == "delete":
+        postings.get(note_id, {}).pop((term, field), None)
+    else:
+        postings.setdefault(note_id, {})[(term, field)] = int(row.get("tf") or 1)
+
+
+def read_public_search_postings(terms: Sequence[str]) -> tuple[dict[str, dict[tuple[str, str], int]], int]:
+    """读 public_index base 分片 + 增量段；返回 ({note_id: {(term, field): tf}}, 扫描段数)。"""
+
+    wanted = set(terms)
+    postings: dict[str, dict[tuple[str, str], int]] = {}
+    if not wanted:
+        return postings, 0
+    for shard in sorted({search_shard(term) for term in wanted}):
+        for row in read_parquet(public_index_base_key(shard), missing_ok=True):
+            _apply_posting(postings, row, wanted)
+    segments = list_all(public_index_segments_prefix())
+    segments.sort(key=lambda item: item["key"])
+    segments = segments[-SEARCH_SEGMENT_LIMIT:]
+    for item in segments:
+        for row in read_parquet(item["key"], missing_ok=True):
+            _apply_posting(postings, row, wanted)
+    return postings, len(segments)

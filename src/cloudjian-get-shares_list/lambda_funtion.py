@@ -41,7 +41,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         try:
             inbox = common.read_share_inbox(user_uuid)
         except Exception as exc:  # noqa: BLE001
-            raise common.ApiError(500, "SHARE_INBOX_CONFLICT") from exc
+            raise common.ApiError(500, "INTERNAL_ERROR") from exc
         for row in inbox:
             owner = str(row.get("owner_uuid") or "")
             share_id = str(row.get("share_id") or "")

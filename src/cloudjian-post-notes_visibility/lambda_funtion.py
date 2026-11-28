@@ -38,6 +38,11 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if force_private:
             raise common.ApiError(400, "NOTE_VISIBILITY_FORBIDDEN")
 
+    if visibility == "private":
+        token = frontmatter.get("public_token")
+        if token:
+            common.revoke_publink(owner_uuid, str(token))
+
     lock_value = common.lock_key("visibility_migrate", note_id)
     existing = common.find_lock(owner_uuid, lock_value)
     if existing:

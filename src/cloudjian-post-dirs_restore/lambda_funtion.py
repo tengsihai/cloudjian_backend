@@ -70,15 +70,14 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         scope_payload["paths"] = [category_path]
         total = max(len(notes_under), 1)
 
-    if common.find_lock(user_uuid, "restore"):
-        raise common.ApiError(409, "JOB_RUNNING")
-    if common.find_lock(user_uuid, "purge"):
+    trash_lock = common.lock_key("restore_dir")  # 与 purge_* 共用 trash_ops
+    if common.find_lock(user_uuid, trash_lock):
         raise common.ApiError(409, "JOB_RUNNING")
 
     scope_payload["target_path"] = target_path
     job = common.create_job(user_uuid, "restore_dir", scope_payload, total, result={"restored": 0, "failed": 0})
     job_id = str(job["job_id"])
-    busy = common.acquire_lock(user_uuid, "restore", job_id)
+    busy = common.acquire_lock(user_uuid, trash_lock, job_id)
     if busy:
         common.delete_job(user_uuid, job_id)
         raise common.ApiError(409, "JOB_RUNNING")
@@ -86,7 +85,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         common.invoke_job_worker(job_id, "start", user_uuid)
     except Exception as exc:  # noqa: BLE001
         common.delete_job(user_uuid, job_id)
-        common.release_lock(user_uuid, "restore", job_id)
+        common.release_lock(user_uuid, trash_lock, job_id)
         raise common.ApiError(500, "INTERNAL_ERROR") from exc
 
     common.attach_log(event, scope=scope, total=total, retargeted=target_path is not None, job_id=job_id)

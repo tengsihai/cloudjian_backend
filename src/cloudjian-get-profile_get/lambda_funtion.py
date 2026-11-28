@@ -11,7 +11,20 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     caller = common.auth_guard(event)
     profile, etag = common.get_profile(caller["user_uuid"])
     if profile is None:
-        raise common.ApiError(404, "PROFILE_NOT_FOUND")
+        defaults = common.profile_defaults()
+        defaults["version"] = 0
+        common.attach_log(event, version=0, defaulted=True)
+        return common.ok(
+            {
+                "ui_lang": defaults["ui_lang"],
+                "tz": defaults["tz"],
+                "theme": defaults["theme"],
+                "editor_mode": defaults["editor_mode"],
+                "list_sort": defaults["list_sort"],
+                "page_size": defaults["page_size"],
+                "version": 0,
+            }
+        )
     common.attach_log(event, version=profile.get("version"))
     return common.ok(
         {

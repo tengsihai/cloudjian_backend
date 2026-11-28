@@ -56,7 +56,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     profile, etag = common.get_profile(user_uuid)
     if profile is None:
-        raise common.ApiError(404, "PROFILE_NOT_FOUND")
+        profile = dict(common.profile_defaults())
+        profile["version"] = 0
+        etag = None
     if_match = common.header(event, "If-Match")
     if if_match and etag and if_match.strip() != str(etag).strip():
         raise common.ApiError(412, "PROFILE_CONFLICT")
@@ -67,7 +69,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     updated["version"] = int(profile.get("version") or 0) + 1
     updated["updated_at"] = common.now_ms()
     try:
-        new_etag = common.put_json(common.profile_key(user_uuid), updated, if_match=etag)
+        new_etag = common.put_json(
+            common.profile_key(user_uuid),
+            updated,
+            if_match=etag,
+            if_none_match=etag is None,
+        )
     except common.S3Conflict as exc:
         raise common.ApiError(412, "PROFILE_CONFLICT") from exc
 

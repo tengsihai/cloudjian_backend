@@ -131,6 +131,12 @@ def main() -> None:
 
         status, payload = call(
             notes_create,
+            event(ADMIN, "POST", body={"title": "无目录", "category_path": "尚未创建", "content": "x"}),
+        )
+        check(status == 404 and payload.get("error_message") == "目录不存在", "create note in missing own dir 404")
+
+        status, payload = call(
+            notes_create,
             event(ADMIN, "POST", body={"title": "项目复盘", "category_path": "工作", "content": "# 复盘\n\n结论：先做最小闭环。", "tags": ["复盘"]}),
         )
         check(status == 201, "create note")

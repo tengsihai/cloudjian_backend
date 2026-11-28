@@ -20,6 +20,7 @@
 
 ## 目录
 
+
 ```
 cloudjian_backend/
 ├── layers/
@@ -31,6 +32,37 @@ cloudjian_backend/
 ├── scripts/generate_template.py                    # 路由表 → template.yaml + routes.json
 ├── scripts/build_layers.sh                         # 构建两个 Layer
 └── tests/                                          # 本地冒烟测试（moto）
+
+
+首次使用需在仓库 Settings → Environments 建 `release`，加变量：
+
+| 变量 | 值 |
+| --- | --- |
+| `AWS_ROLE_ARN` | `arn:aws:iam::790354569983:role/cloudjian-gha-backend-role` |
+
+角色的信任策略只认 `repo:tengsihai/cloudjian_backend:environment:release`，
+所以 job 必须声明 `environment: release`，否则 OIDC 换不到凭证。
+
+## 部署契约（从 SSM 读，不写死）
+
+`deploy.yml` 每次从 `/cloudjian/*` 读出来传给 SAM 参数：
+
+| SSM 参数 | SAM 参数 | 用途 |
+| --- | --- | --- |
+| `/cloudjian/bucket` | `DataBucket` | 数据桶，也是 SAM 产物桶（`deploy/sam` 前缀） |
+| `/cloudjian/cdn-domain` | `CdnDomain` | CDN 域名 |
+| `/cloudjian/user-pool-id` | `UserPoolId` | Cognito 用户池 |
+| `/cloudjian/client-id` | `ClientId` | Cognito 客户端 |
+| `/cloudjian/api-id` | `ApiId` | 已有 HTTP API（网关基础配置在 infra） |
+| `/cloudjian/lambda-exec-role-arn` | `LambdaRoleArn` | 函数执行角色 |
+| `/cloudjian/maintenance-role-arn` | `MaintenanceRoleArn` | `cloudjian-maintenance-api` 专用角色（只读元数据 + 只写收件箱） |
+| `/cloudjian/jwt-authorizer-id` | `JwtAuthorizerId` | JWT 授权器 ID |
+| `/cloudjian/lambda-alias` | `LambdaAlias` | 别名，固定 `live` |
+
+函数运行时可见的环境变量**全集只有 7 个**（`DATA_BUCKET`、`CDN_DOMAIN`、`USER_POOL_ID`、
+`CLIENT_ID`、`API_ID`、`LAMBDA_ALIAS`、`JOBS_WORKER_FUNCTION`），`AWS_REGION` 由运行时提供。
+必填、不设默认值、冷启动不读 SSM。
+
 ```
 
 ## 函数清单

@@ -181,6 +181,16 @@ def main() -> None:
         status, payload = call(config_get, event(ADMIN, "GET"))
         check(payload["body"]["default_note_visibility"] == "public", "team config updated value")
 
+        # 对象缺失时 PUT 首次创建（version=1），不再 404（文档 37 §3 步骤③）
+        common.delete(const.TEAM_CONFIG)
+        status, payload = call(
+            config_update,
+            event(ADMIN, "PUT", body={"default_note_visibility": "private", "force_private": False}),
+        )
+        check(status == 200 and payload["body"]["version"] == 1, "team config created when missing")
+        status, payload = call(config_get, event(ADMIN, "GET"))
+        check(status == 200 and payload["body"]["version"] == 1, "team config readable after create")
+
         status, payload = call(users_list, event(new_uuid, "GET"))
         check(status == 403, "non-admin forbidden")
 

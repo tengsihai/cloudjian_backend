@@ -46,6 +46,7 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
             {
                 "path": dir_path,
                 "name": _basename(dir_path),
+                "title": None,
                 "type": "dir",
                 "note_id": None,
                 "updated_at": dir_paths[dir_path],
@@ -69,6 +70,8 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
             {
                 "path": note_path,
                 "name": f"{slug}.md",
+                # 树节点显示标题；path / name 仍是文件名，标题改名不改变路径
+                "title": str(row.get("title") or ""),
                 "type": "note",
                 "note_id": row.get("note_id"),
                 "updated_at": row.get("updated_at"),
@@ -76,7 +79,8 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
             }
         )
 
-    items.sort(key=lambda item: (str(item["name"]).casefold(), item["type"], item["path"]))
+    # 按显示名排序：笔记用 title，目录用 name（title 为 null）
+    items.sort(key=lambda item: (str(item.get("title") or item["name"]).casefold(), item["type"], item["path"]))
     return items
 
 
@@ -153,6 +157,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     "owner_name": owner_name,
                     "level": level,
                     "name": root_name,
+                    "title": None,
                     "type": "dir",
                     "note_id": None,
                     "updated_at": record.get("updated_at"),
@@ -183,13 +188,14 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     "owner_name": owner_name,
                     "level": level,
                     "name": f"{slug}.md",
+                    "title": str(frontmatter.get("title") or ""),
                     "type": "note",
                     "note_id": note_id,
                     "updated_at": frontmatter.get("updated_at"),
                     "has_children": False,
                 }
             )
-    items.sort(key=lambda item: (str(item["name"]).casefold(), item["type"], item["path"]))
+    items.sort(key=lambda item: (str(item.get("title") or item["name"]).casefold(), item["type"], item["path"]))
     return items
 
 

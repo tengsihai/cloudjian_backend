@@ -65,6 +65,7 @@ jobs:
           get() { aws ssm get-parameter --name "$1" --query Parameter.Value --output text; }
           {
             echo "BUCKET=$(get /cloudjian/bucket)"
+            echo "ARTIFACTS_BUCKET=$(get /cloudjian/artifacts-bucket)"
             echo "CDN_DOMAIN=$(get /cloudjian/cdn-domain)"
             echo "USER_POOL_ID=$(get /cloudjian/user-pool-id)"
             echo "CLIENT_ID=$(get /cloudjian/client-id)"
@@ -89,7 +90,7 @@ jobs:
           sam deploy \
             --stack-name "${STACK_NAME}" \
             --region "${AWS_REGION}" \
-            --s3-bucket "${BUCKET}" \
+            --s3-bucket "${ARTIFACTS_BUCKET}" \
             --s3-prefix deploy/sam \
             --capabilities CAPABILITY_IAM \
             --no-confirm-changeset \

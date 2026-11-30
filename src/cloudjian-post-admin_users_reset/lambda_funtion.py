@@ -44,7 +44,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             UserPoolId=common.user_pool_id(),
             Username=username,
             Password=str(new_password),
-            Permanent=False,
+            Permanent=True,
         )
         cognito.admin_user_global_sign_out(UserPoolId=common.user_pool_id(), Username=username)
     except Exception as exc:  # noqa: BLE001

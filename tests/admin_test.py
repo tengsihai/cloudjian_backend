@@ -42,8 +42,8 @@ def load(name: str):
     return module
 
 
-def event(sub: str, method: str = "GET", path: str = "/", params: dict | None = None, query: dict | None = None, body=None, headers: dict | None = None):
-    now = int(time.time())
+def event(sub: str, method: str = "GET", path: str = "/", params: dict | None = None, query: dict | None = None, body=None, headers: dict | None = None, iat: int | None = None):
+    now = int(time.time()) if iat is None else iat
     raw_query = "&".join(f"{k}={v}" for k, v in (query or {}).items())
     return {
         "requestContext": {
@@ -84,6 +84,7 @@ def main() -> None:
             def __init__(self):
                 self.created: list[str] = []
                 self.disabled: set[str] = set()
+                self.passwords: list[tuple[str, bool | None]] = []
 
             def admin_create_user(self, **kwargs):
                 import uuid
@@ -110,6 +111,7 @@ def main() -> None:
                 return {}
 
             def admin_set_user_password(self, **kwargs):
+                self.passwords.append((kwargs["Username"], kwargs.get("Permanent")))
                 return {}
 
             def admin_user_global_sign_out(self, **kwargs):
@@ -138,6 +140,7 @@ def main() -> None:
         users_list = load("cloudjian-get-admin_users_list")
         users_update = load("cloudjian-patch-admin_users_update")
         users_reset = load("cloudjian-post-admin_users_reset")
+        profile_password = load("cloudjian-post-profile_password")
         config_get = load("cloudjian-get-admin_config_get")
         config_update = load("cloudjian-put-admin_config_update")
 
@@ -150,6 +153,27 @@ def main() -> None:
         check(common.registry_row(new_uuid)["status"] == "active", "registry row added")
         check(common.head(common.index_key(new_uuid)) is not None, "empty index seeded at create")
         check(common.read_index_rows(new_uuid) == {}, "empty index has zero rows")
+        check(fake_cognito.passwords[-1] == ("newuser", True), "create sets permanent password")
+
+        # 首登强制改密由注册表驱动：未改密前业务接口 428，改密接口放行
+        status, payload = call(users_list, event(new_uuid, "GET"))
+        check(status == 428, "pending password change blocked")
+
+        status, payload = call(
+            profile_password,
+            event(
+                new_uuid,
+                "POST",
+                path="/profile/password",
+                body={"previous_password": "InitPass1", "proposed_password": "NewPass1x"},
+                headers={"authorization": "Bearer token"},
+            ),
+        )
+        check(status == 200, "first-login change password")
+        check(common.registry_row(new_uuid)["must_change_password"] is False, "flag cleared after change")
+
+        status, payload = call(users_list, event(new_uuid, "GET", iat=int(time.time()) + 60))
+        check(status == 403, "non-admin forbidden")
 
         status, payload = call(users_list, event(ADMIN, "GET", query={"page": "1"}))
         check(status == 200 and payload["body"]["items"], "admin user list")
@@ -163,6 +187,7 @@ def main() -> None:
         status, payload = call(users_reset, event(ADMIN, "POST", params={"sub": new_uuid, "user_uuid": new_uuid}, body={}))
         check(status == 200 and payload["body"]["new_password"], "reset user password")
         check(common.registry_row(new_uuid)["must_change_password"] is True, "must change password flag")
+        check(fake_cognito.passwords[-1] == ("newuser", True), "reset writes permanent password")
 
         status, payload = call(users_update, event(ADMIN, "PATCH", params={"sub": ADMIN}, body={"status": "disabled"}))
         check(status == 409, "cannot modify self")
@@ -191,8 +216,10 @@ def main() -> None:
         status, payload = call(config_get, event(ADMIN, "GET"))
         check(status == 200 and payload["body"]["version"] == 1, "team config readable after create")
 
-        status, payload = call(users_list, event(new_uuid, "GET"))
-        check(status == 403, "non-admin forbidden")
+        status, payload = call(users_update, event(ADMIN, "PATCH", params={"sub": new_uuid}, body={"status": "active"}))
+        check(status == 200, "re-enable user")
+        status, payload = call(users_list, event(new_uuid, "GET", iat=int(time.time()) + 60))
+        check(status == 428, "reset re-arms password change")
 
         # ---- 索引重建触发（admin only + 全局锁互斥）----
         rebuild = load("cloudjian-post-admin_index_rebuild")
@@ -208,6 +235,11 @@ def main() -> None:
         status, payload = call(users_create, event(ADMIN, "POST", body={"username": "plain", "initial_password": "Passw0rd", "role": "user"}))
         check(status == 201, "create plain user")
         plain_uuid = payload["body"]["user_uuid"]
+        rows = common.read_registry()
+        for row in rows:
+            if row.get("user_uuid") == plain_uuid:
+                row["must_change_password"] = False
+        common.write_registry(rows)
         status, payload = call(rebuild, event(plain_uuid, "POST", body={}))
         check(status == 403, "rebuild admin only")
 

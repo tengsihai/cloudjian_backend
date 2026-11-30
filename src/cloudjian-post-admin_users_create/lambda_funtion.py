@@ -56,6 +56,22 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             raise common.ApiError(409, "USER_EXISTS") from exc
         raise common.ApiError(500, "COGNITO_ERROR") from exc
 
+    # 开号即设永久密码：首登强制改密由注册表 must_change_password 驱动，
+    # 不再依赖 Cognito NEW_PASSWORD_REQUIRED 挑战（见共同文档 02 §3.3）。
+    try:
+        cognito.admin_set_user_password(
+            UserPoolId=common.user_pool_id(),
+            Username=username,
+            Password=initial_password,
+            Permanent=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - 回滚 Cognito
+        try:
+            cognito.admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)
+        except Exception:  # noqa: BLE001
+            pass
+        raise common.ApiError(500, "COGNITO_ERROR") from exc
+
     user = created.get("User") or {}
     attributes = {item.get("Name"): item.get("Value") for item in (user.get("Attributes") or [])}
     user_uuid = str(attributes.get("sub") or "")

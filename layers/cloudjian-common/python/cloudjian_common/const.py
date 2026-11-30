@@ -174,6 +174,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "AUTH_TOKEN_STALE": (401, "会话无效或已过期，请重新登录"),
     "ACCOUNT_DISABLED": (403, "账号已禁用"),
     "AUTH_FORBIDDEN": (403, "无权执行此操作"),
+    "PASSWORD_CHANGE_REQUIRED": (428, "请先修改密码"),
     # 笔记
     "NOTE_QUERY_INVALID": (400, "查询参数不合法"),
     "NOTE_PATH_INVALID": (400, "参数不合法"),

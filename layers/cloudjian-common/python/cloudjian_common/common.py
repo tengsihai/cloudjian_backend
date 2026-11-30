@@ -1221,7 +1221,11 @@ def write_empty_index(user_uuid: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def auth_guard(event: Mapping[str, Any], require_admin: bool = False) -> dict[str, Any]:
+def auth_guard(
+    event: Mapping[str, Any],
+    require_admin: bool = False,
+    allow_password_change_pending: bool = False,
+) -> dict[str, Any]:
     value = claims(event)
     token_use = str(value.get("token_use") or "")
     if token_use != "access":
@@ -1243,6 +1247,8 @@ def auth_guard(event: Mapping[str, Any], require_admin: bool = False) -> dict[st
     changed_at = row.get("password_changed_at")
     if changed_at and iat_ms and iat_ms < int(changed_at):
         raise ApiError(401, "AUTH_TOKEN_STALE")
+    if row.get("must_change_password") and not allow_password_change_pending:
+        raise ApiError(428, "PASSWORD_CHANGE_REQUIRED")
     if require_admin and str(row.get("role") or "") != "admin":
         raise ApiError(403, "AUTH_FORBIDDEN")
     caller = {

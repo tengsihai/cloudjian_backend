@@ -16,7 +16,7 @@ def _access_token(event: Mapping[str, Any]) -> str:
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
-    caller = common.auth_guard(event)
+    caller = common.auth_guard(event, allow_password_change_pending=True)
     user_uuid = caller["user_uuid"]
     body = common.parse_json_body(event)
     previous_password = body.get("previous_password")

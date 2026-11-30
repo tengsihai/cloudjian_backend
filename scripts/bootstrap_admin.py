@@ -8,7 +8,8 @@
     python scripts/bootstrap_admin.py --username admin
     python scripts/bootstrap_admin.py --username admin --password '指定的临时密码'
 
-密码不传则生成 16 位强随机临时密码；首次登录会走 Cognito NEW_PASSWORD_REQUIRED。
+密码不传则生成 16 位强随机密码；首次登录会在应用内强制改密（注册表
+`must_change_password=true`），不再走 Cognito NEW_PASSWORD_REQUIRED 挑战。
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ def main() -> int:
         return 1
 
     cognito = boto3.client("cognito-idp", region_name=region)
+    created_new = False
     try:
         created = cognito.admin_create_user(
             UserPoolId=pool_id,
@@ -78,11 +80,19 @@ def main() -> int:
             UserAttributes=[],
         )
         user = created["User"]
+        created_new = True
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code") or "")
         if code != "UsernameExistsException":
             raise
         user = cognito.admin_get_user(UserPoolId=pool_id, Username=args.username)
+
+    # 新建时把临时密码改为永久密码：强制改密由注册表驱动，不依赖 Cognito 挑战。
+    # 已存在的用户不动其密码，避免重复执行时覆盖管理员已改过的口令。
+    if created_new:
+        cognito.admin_set_user_password(
+            UserPoolId=pool_id, Username=args.username, Password=password, Permanent=True
+        )
 
     attrs = {item["Name"]: item["Value"] for item in user.get("Attributes", [])}
     user_uuid = attrs.get("sub")

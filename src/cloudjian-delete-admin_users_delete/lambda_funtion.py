@@ -12,7 +12,7 @@ def _revoke_all_shares(target_uuid: str) -> int:
     revoked = 0
     # 该用户发出的共享
     for item in common.list_all(common.shares_prefix(target_uuid)):
-        if not (item["key"].endswith(".msgpack") or item["key"].endswith(".json")):
+        if not item["key"].endswith(".msgpack"):
             continue
         record, _etag = common.get_doc(item["key"], missing_ok=True)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:

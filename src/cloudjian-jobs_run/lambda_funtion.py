@@ -687,7 +687,7 @@ def _revoke_shares_for_purge(owner: str, job: Mapping[str, Any]) -> int:
     now = common.now_ms()
     revoked = 0
     for item in common.list_all(common.shares_prefix(owner)):
-        if not (item["key"].endswith(".msgpack") or item["key"].endswith(".json")):
+        if not item["key"].endswith(".msgpack"):
             continue
         record, _etag = common.get_doc(item["key"], missing_ok=True)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:

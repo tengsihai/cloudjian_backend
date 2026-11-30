@@ -121,7 +121,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
         share_id = str(share.get("share_id") or "")
         if not owner_uuid or not share_id:
             continue
-        record, _ = common.get_json(common.share_key(owner_uuid, share_id), missing_ok=True)
+        record, _ = common.get_doc(common.share_key(owner_uuid, share_id), missing_ok=True)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
             continue
         owner_name = str(record.get("owner_name") or "") or None
@@ -209,7 +209,7 @@ def _shared_subtree(user_uuid: str, path: str, depth: int, share_id: str) -> lis
             owner_uuid = str(share.get("owner_uuid") or "")
             break
     if owner_uuid:
-        candidate, _ = common.get_json(common.share_key(owner_uuid, share_id), missing_ok=True)
+        candidate, _ = common.get_doc(common.share_key(owner_uuid, share_id), missing_ok=True)
         if isinstance(candidate, dict) and candidate.get("status") == const.TARGET_ACTIVE:
             record = candidate
     if (

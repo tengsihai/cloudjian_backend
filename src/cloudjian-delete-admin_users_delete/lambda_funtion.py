@@ -12,9 +12,9 @@ def _revoke_all_shares(target_uuid: str) -> int:
     revoked = 0
     # 该用户发出的共享
     for item in common.list_all(common.shares_prefix(target_uuid)):
-        if not item["key"].endswith(".json"):
+        if not (item["key"].endswith(".msgpack") or item["key"].endswith(".json")):
             continue
-        record, _etag = common.get_json(item["key"], missing_ok=True)
+        record, _etag = common.get_doc(item["key"], missing_ok=True)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
             continue
         record["status"] = "revoked"
@@ -22,7 +22,7 @@ def _revoke_all_shares(target_uuid: str) -> int:
         record["revoked_by"] = target_uuid
         record["updated_at"] = now
         try:
-            common.put_json(item["key"], record)
+            common.put_doc(item["key"], record)
             common.mark_inbox_revoked(str(record.get("share_id") or ""), now)
             revoked += 1
         except Exception:  # noqa: BLE001
@@ -38,14 +38,14 @@ def _revoke_all_shares(target_uuid: str) -> int:
             continue
         owner = str(row.get("owner_uuid") or "")
         share_id = str(row.get("share_id") or "")
-        record, _etag = common.get_json(common.share_key(owner, share_id), missing_ok=True) if owner and share_id else (None, None)
+        record, _etag = common.get_doc(common.share_key(owner, share_id), missing_ok=True) if owner and share_id else (None, None)
         if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
             record["status"] = "revoked"
             record["revoked_at"] = now
             record["revoked_by"] = target_uuid
             record["updated_at"] = now
             try:
-                common.put_json(common.share_key(owner, share_id), record)
+                common.put_doc(common.share_key(owner, share_id), record)
                 common.refresh_share_index(owner)
                 revoked += 1
             except Exception:  # noqa: BLE001

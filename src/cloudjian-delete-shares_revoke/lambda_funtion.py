@@ -12,7 +12,7 @@ def _find_owner_of_share(share_id: str) -> str | None:
         owner = prefix[len(const.USERS) :].rstrip("/")
         if not owner or owner.startswith("_"):
             continue
-        if common.head(common.share_key(owner, share_id)) is not None:
+        if common.exists_doc(common.share_key(owner, share_id)):
             return owner
     return None
 
@@ -25,7 +25,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(400, "SHARE_ID_INVALID")
     share_id = share_id.upper()
 
-    record, _etag = common.get_json(common.share_key(user_uuid, share_id), missing_ok=True)
+    record, _etag = common.get_doc(common.share_key(user_uuid, share_id), missing_ok=True)
     if not isinstance(record, dict):
         owner = _find_owner_of_share(share_id)
         if owner and owner != user_uuid:
@@ -43,7 +43,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     updated["revoked_at"] = now
     updated["revoked_by"] = user_uuid
     updated["updated_at"] = now
-    common.put_json(common.share_key(user_uuid, share_id), updated)
+    common.put_doc(common.share_key(user_uuid, share_id), updated)
 
     inbox_clean = True
     try:

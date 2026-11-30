@@ -8,7 +8,7 @@ from cloudjian_common import common, const
 
 
 def _existing_share(owner_uuid: str, grantee_uuid: str, target_type: str, target_note_id: str | None, target_dir: str | None) -> str | None:
-    index, _ = common.get_json(common.shares_index_key(owner_uuid), missing_ok=True)
+    index, _ = common.get_doc(common.shares_index_key(owner_uuid), missing_ok=True)
     items = index.get("items") if isinstance(index, dict) else []
     for item in items or []:
         if not isinstance(item, dict) or item.get("status") != const.TARGET_ACTIVE:
@@ -94,7 +94,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "revoked_at": None,
         "revoked_by": None,
     }
-    common.put_json(common.share_key(user_uuid, share_id), record, if_none_match=True)
+    common.put_doc(common.share_key(user_uuid, share_id), record, if_none_match=True)
     common.refresh_share_index(user_uuid)
 
     inbox_row = {
@@ -115,7 +115,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     try:
         common.upsert_share_inbox(inbox_row)
     except Exception as exc:  # noqa: BLE001 - 收件箱失败回滚共享对象与索引
-        common.delete(common.share_key(user_uuid, share_id))
+        common.delete_doc(common.share_key(user_uuid, share_id))
         try:
             common.refresh_share_index(user_uuid)
         except Exception:  # noqa: BLE001

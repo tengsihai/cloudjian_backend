@@ -3,3 +3,4 @@
 # 注意：PyPI 的 PyICU 只有 sdist、没有任何 wheel（见 docs/backend/共同设计/04-Layer设计），
 # 按方案 A 不再引入；标题排序降级为大小写不敏感的码点序。
 pyarrow==22.0.0
+msgpack==1.2.4

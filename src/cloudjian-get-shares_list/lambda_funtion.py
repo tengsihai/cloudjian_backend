@@ -47,19 +47,19 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             share_id = str(row.get("share_id") or "")
             if not owner or not share_id:
                 continue
-            record, _ = common.get_json(common.share_key(owner, share_id), missing_ok=True)
+            record, _ = common.get_doc(common.share_key(owner, share_id), missing_ok=True)
             if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
                 record = dict(record)
                 record["owner_name"] = record.get("owner_name") or row.get("owner_name")
                 records.append(record)
     else:
-        index, _ = common.get_json(common.shares_index_key(user_uuid), missing_ok=True)
+        index, _ = common.get_doc(common.shares_index_key(user_uuid), missing_ok=True)
         items = index.get("items") if isinstance(index, dict) else []
         for item in items or []:
             if not isinstance(item, dict):
                 continue
             share_id = str(item.get("share_id") or "")
-            record, _ = common.get_json(common.share_key(user_uuid, share_id), missing_ok=True)
+            record, _ = common.get_doc(common.share_key(user_uuid, share_id), missing_ok=True)
             if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
                 records.append(record)
 

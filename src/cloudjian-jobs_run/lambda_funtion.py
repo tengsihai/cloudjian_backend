@@ -687,9 +687,9 @@ def _revoke_shares_for_purge(owner: str, job: Mapping[str, Any]) -> int:
     now = common.now_ms()
     revoked = 0
     for item in common.list_all(common.shares_prefix(owner)):
-        if not item["key"].endswith(".json"):
+        if not (item["key"].endswith(".msgpack") or item["key"].endswith(".json")):
             continue
-        record, _etag = common.get_json(item["key"], missing_ok=True)
+        record, _etag = common.get_doc(item["key"], missing_ok=True)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
             continue
         should_revoke = False
@@ -711,7 +711,7 @@ def _revoke_shares_for_purge(owner: str, job: Mapping[str, Any]) -> int:
         record["revoked_at"] = now
         record["revoked_by"] = owner
         record["updated_at"] = now
-        common.put_json(item["key"], record)
+        common.put_doc(item["key"], record)
         common.mark_inbox_revoked(str(record.get("share_id") or ""), now)
         revoked += 1
     if revoked:
@@ -898,7 +898,7 @@ def _rebuild_note_keys(owner: str) -> list[str]:
 def _rebuild_reset_user(owner: str) -> None:
     """scan 起点：清掉权威重扫的临时产物（delta/journals/refs/dirs）。"""
 
-    common.delete(common.index_delta_key(owner))
+    common.delete_doc(common.index_delta_key(owner))
     journals = [item["key"] for item in common.list_all(common.user_key(owner, const.INDEX_JOURNALS))]
     if journals:
         common.delete_many(journals)
@@ -1020,12 +1020,12 @@ def _rebuild_flush_batch(
 def _rebuild_finalize_user(owner: str) -> None:
     """delta 合入全量（旧全量损坏按空表处理——重扫结果就是权威）。"""
 
-    delta, _etag = common.get_json(common.index_delta_key(owner), missing_ok=True)
+    delta, _etag = common.get_doc(common.index_delta_key(owner), missing_ok=True)
     rows = delta.get("rows") if isinstance(delta, dict) else None
     if not isinstance(rows, dict):
         rows = {}
-    common.write_parquet(common.index_key(owner), list(rows.values()), schema=common.index_schema())
-    common.delete(common.index_delta_key(owner))
+    common.write_msgpack_rows(common.index_key(owner), list(rows.values()))
+    common.delete_doc(common.index_delta_key(owner))
     journals = [item["key"] for item in common.list_all(common.user_key(owner, const.INDEX_JOURNALS))]
     if journals:
         common.delete_many(journals)
@@ -1114,7 +1114,7 @@ def _find_job_owner(job_id: str) -> str | None:
         owner = prefix[len(const.USERS) :].rstrip("/")
         if not owner or owner.startswith("_"):
             continue
-        if common.head(common.job_key(owner, job_id)) is not None:
+        if common.exists_doc(common.job_key(owner, job_id)):
             return owner
     return None
 
@@ -1151,7 +1151,7 @@ def _finalize(owner: str, job: dict[str, Any], failed_keys: list[str], result: d
     updated["result"] = result or None
     updated["completed_at"] = now
     updated["updated_at"] = now
-    common.put_json(common.job_key(owner, str(job["job_id"])), updated, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    common.put_doc(common.job_key(owner, str(job["job_id"])), updated, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
     lock_value = _job_lock_value(job, owner)
     if lock_value:
         common.release_lock(owner, lock_value, str(job["job_id"]))
@@ -1203,7 +1203,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         updated["status"] = const.JOB_STATUS_FAILED
         updated["error"] = {"code": "JOB_FAILED", "message": "任务执行失败", "failed_keys": []}
         updated["updated_at"] = common.now_ms()
-        common.put_json(common.job_key(owner, job_id), updated, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+        common.put_doc(common.job_key(owner, job_id), updated, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
         lock_value = _job_lock_value(job, owner)
         if lock_value:
             common.release_lock(owner, lock_value, job_id)
@@ -1230,7 +1230,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         updated["result"] = result
     if failed:
         updated["error"] = {"code": "JOB_PARTIAL", "message": "部分对象处理失败", "failed_keys": all_failed[:MAX_FAILED_KEYS]}
-    common.put_json(common.job_key(owner, job_id), updated, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    common.put_doc(common.job_key(owner, job_id), updated, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
 
     if not done:
         try:

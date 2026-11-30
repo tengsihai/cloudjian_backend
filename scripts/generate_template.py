@@ -66,6 +66,13 @@ WORKERS = [
     ("cloudjian-maintenance", "cloudjian-maintenance-api", 1024, 900, None, True),
 ]
 
+# 路由函数的个别覆盖：memory 与写在模板里的原因注释。
+# 只改 template.yaml 会被下次生成覆盖，改这里才留得住。
+ROUTE_OVERRIDES: dict[str, tuple[int, str | None]] = {
+    # 目录树首次加载要 import pyarrow 读索引；1024MB 换双倍 CPU，冷启动约减半
+    "cloudjian-dirs-list-api": (1024, "目录树首次加载要 import pyarrow 读索引；1024MB 换双倍 CPU，冷启动约减半"),
+}
+
 
 def logical_id(function_name: str) -> str:
     stripped = function_name.removeprefix("cloudjian-").removesuffix("-api")
@@ -100,6 +107,10 @@ def main() -> None:
     add("  LambdaAlias:")
     add("    Type: String")
     add("    Default: live")
+    add("  CodeVersion:")
+    add("    Type: String")
+    add("    Default: local")
+    add("    Description: 发布标识（CI 传 commit sha）；进 Lambda::Version 的 Description，驱动版本与别名跟随每次发布")
     add("  JobsWorkerFunction:")
     add("    Type: String")
     add("    Default: cloudjian-jobs-run-api")
@@ -147,13 +158,15 @@ def main() -> None:
     add("      RetentionPolicy: Retain")
     add("")
 
-    def function_block(logical: str, folder: str, function: str, role: str, memory: int | None = None, timeout: int | None = None, concurrency: int | None = None) -> None:
+    def function_block(logical: str, folder: str, function: str, role: str, memory: int | None = None, timeout: int | None = None, concurrency: int | None = None, comment: str | None = None) -> None:
         add(f"  {logical}:")
         add("    Type: AWS::Serverless::Function")
         add("    Properties:")
         add(f"      FunctionName: {function}")
         add(f"      CodeUri: src/{folder}/")
         add(f"      Role: !Ref {role}")
+        if comment:
+            add(f"      # {comment}")
         if memory:
             add(f"      MemorySize: {memory}")
         if timeout:
@@ -167,11 +180,15 @@ def main() -> None:
         add(f"      LogGroupName: !Sub \"/aws/lambda/${{{logical}}}\"")
         add("      RetentionInDays: 30")
         add("")
-        # 显式 Version + Alias：让 Lambda::Permission 能通过别名 ARN 建立依赖（AutoPublishAlias 生成的别名逻辑 ID 不可引用）
+        # 显式 Version + Alias：让 Lambda::Permission 能通过别名 ARN 建立依赖（AutoPublishAlias 生成的别名逻辑 ID 不可引用）。
+        # Version 的属性里只有 Description 能随发布变化（SAM 函数不暴露 CodeSha256 属性）：
+        # 放 CodeVersion + 层 ARN，缺了它 CFN 认为 Version 没变，别名 live 会一直停在
+        # 首个版本，后续发布只更新 $LATEST（线上实际跑旧代码）。
         add(f"  {logical}Version:")
         add("    Type: AWS::Lambda::Version")
         add("    Properties:")
         add(f"      FunctionName: !Ref {logical}")
+        add('      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"')
         add("")
         add(f"  {logical}Alias:")
         add("    Type: AWS::Lambda::Alias")
@@ -183,7 +200,8 @@ def main() -> None:
 
     for folder, function, route_key, auth, _jobs in ROUTES:
         logical = logical_id(function)
-        function_block(logical, folder, function, "LambdaRoleArn")
+        memory, comment = ROUTE_OVERRIDES.get(function, (None, None))
+        function_block(logical, folder, function, "LambdaRoleArn", memory=memory, comment=comment)
         add(f"  {logical}Integration:")
         add("    Type: AWS::ApiGatewayV2::Integration")
         add("    Properties:")

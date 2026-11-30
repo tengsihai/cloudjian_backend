@@ -103,7 +103,8 @@ jobs:
               "ClientId=${CLIENT_ID}" \
               "ApiId=${API_ID}" \
               "JwtAuthorizerId=${JWT_AUTHORIZER_ID}" \
-              "LambdaAlias=${LAMBDA_ALIAS}"
+              "LambdaAlias=${LAMBDA_ALIAS}" \
+              "CodeVersion=${GITHUB_SHA}"
 
       # 发布后校验：函数存在、别名指向具体版本、日志保留 30 天。
       # 真实接口校验（无 token 401、AccessToken 200 …）由后端团队按 02 文档 §7 补在这里。

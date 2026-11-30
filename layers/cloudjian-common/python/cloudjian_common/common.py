@@ -1187,7 +1187,16 @@ def read_parquet(key: str, columns: Sequence[str] | None = None, missing_ok: boo
         raise S3NotFound(key)
     pq = _pq()
     try:
-        table = pq.read_table(io.BytesIO(data), columns=list(columns) if columns else None)
+        if columns:
+            # 旧分片/压缩后的分片可能缺列（如 op / snippet）：与文件 schema 取交集，避免整表读失败
+            parquet = pq.ParquetFile(io.BytesIO(data))
+            available = set(parquet.schema_arrow.names)
+            selected = [name for name in columns if name in available]
+            if not selected:
+                return []
+            table = parquet.read(columns=selected)
+        else:
+            table = pq.read_table(io.BytesIO(data))
     except Exception as exc:  # noqa: BLE001
         raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED") from exc
     return _plain_rows(table.to_pylist())
@@ -2379,6 +2388,9 @@ def log_audit(event: str, actor: str, target: Mapping[str, Any] | str | None, re
 
 SEARCH_FIELD_WEIGHTS = {"title": 3, "tag": 2, "body": 1}
 SEARCH_SEGMENT_LIMIT = 500
+# 查询期列裁剪：倒排分片只取打分与删除所需的列，避免整表读入 snippet 等大字段
+SEARCH_READ_COLUMNS = ("term", "note_id", "field", "op", "tf", "snippet")
+PUBLIC_SEARCH_READ_COLUMNS = ("term", "note_id", "field", "op", "tf")
 SEARCH_BASE_SHARDS = 64
 SEARCH_SNIPPET_LEN = 160
 _CJK_RUN_RE = re.compile(r"[぀-ヿ㐀-鿿豈-﫿가-힯]+")
@@ -2526,7 +2538,7 @@ def read_search_postings(
 
     scanned = 0
     for shard in sorted({search_shard(term) for term in wanted}):
-        rows = read_parquet(search_base_key(user_uuid, shard), missing_ok=True)
+        rows = read_parquet(search_base_key(user_uuid, shard), columns=SEARCH_READ_COLUMNS, missing_ok=True)
         for row in rows:
             term = str(row.get("term") or "")
             if term not in wanted:
@@ -2547,7 +2559,7 @@ def read_search_postings(
     segments = segments[-SEARCH_SEGMENT_LIMIT:]
     for item in segments:
         scanned += 1
-        rows = read_parquet(item["key"], missing_ok=True)
+        rows = read_parquet(item["key"], columns=SEARCH_READ_COLUMNS, missing_ok=True)
         for row in rows:
             term = str(row.get("term") or "")
             if term not in wanted:
@@ -2648,12 +2660,12 @@ def read_public_search_postings(terms: Sequence[str]) -> tuple[dict[str, dict[tu
     if not wanted:
         return postings, 0
     for shard in sorted({search_shard(term) for term in wanted}):
-        for row in read_parquet(public_index_base_key(shard), missing_ok=True):
+        for row in read_parquet(public_index_base_key(shard), columns=PUBLIC_SEARCH_READ_COLUMNS, missing_ok=True):
             _apply_posting(postings, row, wanted)
     segments = list_all(public_index_segments_prefix())
     segments.sort(key=lambda item: item["key"])
     segments = segments[-SEARCH_SEGMENT_LIMIT:]
     for item in segments:
-        for row in read_parquet(item["key"], missing_ok=True):
+        for row in read_parquet(item["key"], columns=PUBLIC_SEARCH_READ_COLUMNS, missing_ok=True):
             _apply_posting(postings, row, wanted)
     return postings, len(segments)

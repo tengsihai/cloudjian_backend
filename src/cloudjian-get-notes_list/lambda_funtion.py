@@ -19,7 +19,7 @@ def _sort_rows(rows: list[dict[str, Any]], sort: str, locale: str) -> list[dict[
 
 
 def _own_share_sets(caller_uuid: str) -> tuple[set[str], set[str]]:
-    index, _ = common.get_json(common.shares_index_key(caller_uuid), missing_ok=True)
+    index, _ = common.get_doc(common.shares_index_key(caller_uuid), missing_ok=True)
     items = index.get("items") if isinstance(index, dict) else None
     note_ids: set[str] = set()
     dirs: set[str] = set()

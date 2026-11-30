@@ -16,7 +16,7 @@ def _resolve_owner(caller_uuid: str, category_path: str, share_id: str | None) -
                 break
         if not owner_uuid:
             raise common.ApiError(403, "NOTE_FORBIDDEN")
-        record, _etag = common.get_json(common.share_key(owner_uuid, share_id), missing_ok=True)
+        record, _etag = common.get_doc(common.share_key(owner_uuid, share_id), missing_ok=True)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
             raise common.ApiError(403, "NOTE_FORBIDDEN")
         root = str(record.get("target_dir") or "")

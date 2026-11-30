@@ -69,11 +69,11 @@ def main() -> None:
                 },
             ]
         )
-        common.write_parquet(common.index_key(ADMIN), [], schema=common.index_schema())
+        common.write_msgpack_rows(common.index_key(ADMIN), [])
 
         # 一条 active 共享 + 一条 revoked 共享
         for share_id, status in (("01M8AAAA000000000000000001", "active"), ("01M8AAAA000000000000000002", "revoked")):
-            common.put_json(
+            common.put_doc(
                 common.share_key(ADMIN, share_id),
                 {
                     "schema_version": 1,

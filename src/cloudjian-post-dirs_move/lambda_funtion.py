@@ -22,7 +22,7 @@ def _notes_under(user_uuid: str, path: str) -> list[dict[str, Any]]:
 
 def _has_external_share(user_uuid: str, path: str, notes: list[dict[str, Any]]) -> bool:
     note_categories = {str(row.get("note_id")): str(row.get("category_path") or "") for row in notes}
-    index, _ = common.get_json(common.shares_index_key(user_uuid), missing_ok=True)
+    index, _ = common.get_doc(common.shares_index_key(user_uuid), missing_ok=True)
     items = index.get("items") if isinstance(index, dict) else []
     for item in items or []:
         if not isinstance(item, dict):

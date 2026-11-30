@@ -66,12 +66,6 @@ WORKERS = [
     ("cloudjian-maintenance", "cloudjian-maintenance-api", 1024, 900, None, True),
 ]
 
-# 路由函数的个别覆盖：memory 与写在模板里的原因注释。
-# 只改 template.yaml 会被下次生成覆盖，改这里才留得住。
-ROUTE_OVERRIDES: dict[str, tuple[int, str | None]] = {
-    # 目录树首次加载要 import pyarrow 读索引；1024MB 换双倍 CPU，冷启动约减半
-    "cloudjian-dirs-list-api": (1024, "目录树首次加载要 import pyarrow 读索引；1024MB 换双倍 CPU，冷启动约减半"),
-}
 
 
 def logical_id(function_name: str) -> str:
@@ -120,7 +114,7 @@ def main() -> None:
     add("    Runtime: python3.14")
     add("    Architectures:")
     add("      - x86_64")
-    add("    MemorySize: 512")
+    add("    MemorySize: 1024")
     add("    Timeout: 25")
     add("    Handler: lambda_funtion.handler")
     add("    Layers:")
@@ -158,15 +152,13 @@ def main() -> None:
     add("      RetentionPolicy: Retain")
     add("")
 
-    def function_block(logical: str, folder: str, function: str, role: str, memory: int | None = None, timeout: int | None = None, concurrency: int | None = None, comment: str | None = None) -> None:
+    def function_block(logical: str, folder: str, function: str, role: str, memory: int | None = None, timeout: int | None = None, concurrency: int | None = None) -> None:
         add(f"  {logical}:")
         add("    Type: AWS::Serverless::Function")
         add("    Properties:")
         add(f"      FunctionName: {function}")
         add(f"      CodeUri: src/{folder}/")
         add(f"      Role: !Ref {role}")
-        if comment:
-            add(f"      # {comment}")
         if memory:
             add(f"      MemorySize: {memory}")
         if timeout:
@@ -200,8 +192,7 @@ def main() -> None:
 
     for folder, function, route_key, auth, _jobs in ROUTES:
         logical = logical_id(function)
-        memory, comment = ROUTE_OVERRIDES.get(function, (None, None))
-        function_block(logical, folder, function, "LambdaRoleArn", memory=memory, comment=comment)
+        function_block(logical, folder, function, "LambdaRoleArn")
         add(f"  {logical}Integration:")
         add("    Type: AWS::ApiGatewayV2::Integration")
         add("    Properties:")

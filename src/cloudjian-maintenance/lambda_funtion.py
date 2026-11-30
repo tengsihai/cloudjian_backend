@@ -122,7 +122,7 @@ def _daily_reconcile() -> dict[str, Any]:
             continue
         users += 1
         for item in common.list_all(common.shares_prefix(owner)):
-            if not (item["key"].endswith(".msgpack") or item["key"].endswith(".json")):
+            if not item["key"].endswith(".msgpack"):
                 continue
             record, _etag = common.get_doc(item["key"], missing_ok=True)
             if not isinstance(record, dict):

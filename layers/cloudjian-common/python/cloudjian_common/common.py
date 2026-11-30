@@ -971,27 +971,11 @@ def put_msgpack(
     )
 
 
-def _legacy_key(key: str) -> str | None:
-    """新键 `.msgpack` 对应的旧 JSON 键（同名 `.json`）；非 msgpack 键返回 None。"""
-    suffix = ".msgpack"
-    return key[: -len(suffix)] + ".json" if key.endswith(suffix) else None
-
-
 def get_doc(key: str, missing_ok: bool = False) -> tuple[Any, str | None] | tuple[None, None]:
-    """单文档对象：按扩展名选编解码；`.msgpack` 缺失时回退同名 `.json`（迁移期）。"""
+    """单文档对象：按扩展名选编解码（`.msgpack` 为 MessagePack，其余 JSON）。"""
     if not key.endswith(".msgpack"):
         return get_json(key, missing_ok=missing_ok)
-    value, etag = get_msgpack(key, missing_ok=True)
-    if value is not None:
-        return value, etag
-    legacy = _legacy_key(key)
-    if legacy:
-        value, etag = get_json(legacy, missing_ok=True)
-        if value is not None:
-            return value, etag
-    if missing_ok:
-        return None, None
-    raise S3NotFound(key)
+    return get_msgpack(key, missing_ok=missing_ok)
 
 
 def put_doc(
@@ -1010,16 +994,10 @@ def put_doc(
 
 def delete_doc(key: str, missing_ok: bool = True) -> None:
     delete(key, missing_ok=missing_ok)
-    legacy = _legacy_key(key)
-    if legacy:
-        delete(legacy, missing_ok=True)
 
 
 def exists_doc(key: str) -> bool:
-    if head(key) is not None:
-        return True
-    legacy = _legacy_key(key)
-    return legacy is not None and head(legacy) is not None
+    return head(key) is not None
 
 
 def read_msgpack_rows(key: str) -> list[dict[str, Any]] | None:
@@ -1262,10 +1240,7 @@ def _registry_schema() -> Any:
 
 
 def read_registry() -> list[dict[str, Any]] | None:
-    rows = read_msgpack_rows(const.REGISTRY)
-    if rows is None:
-        rows = read_parquet(const.LEGACY_REGISTRY, missing_ok=True)
-    return rows or None
+    return read_msgpack_rows(const.REGISTRY) or None
 
 
 def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
@@ -1310,9 +1285,7 @@ def _share_inbox_schema() -> Any:
 
 
 def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -> list[dict[str, Any]]:
-    rows = read_msgpack_rows(const.SHARE_INBOX)
-    if rows is None:
-        rows = read_parquet(const.LEGACY_SHARE_INBOX, missing_ok=True)
+    rows = read_msgpack_rows(const.SHARE_INBOX) or []
     if grantee_uuid is not None:
         rows = [row for row in rows if row.get("grantee_uuid") == grantee_uuid]
     return rows
@@ -1637,7 +1610,7 @@ def _scan_all_shares_for_grantee(grantee_uuid: str) -> list[dict[str, Any]]:
             continue
         for item in list_all(shares_prefix(owner_uuid)):
             key = item["key"]
-            if not (key.endswith(".msgpack") or key.endswith(".json")):
+            if not key.endswith(".msgpack"):
                 continue
             try:
                 value, _ = get_doc(key, missing_ok=True)
@@ -1810,7 +1783,7 @@ def refresh_share_index(owner_uuid: str) -> None:
     items: list[dict[str, Any]] = []
     for item in list_all(shares_prefix(owner_uuid)):
         key = item["key"]
-        if not (key.endswith(".msgpack") or key.endswith(".json")):
+        if not key.endswith(".msgpack"):
             continue
         record, _ = get_doc(key, missing_ok=True)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
@@ -1943,10 +1916,7 @@ def ensure_unique_name(owner_uuid: str, parent_path: str, base_name: str, is_dir
 def read_index_rows(user_uuid: str, columns: Sequence[str] | None = None, missing_ok: bool = False) -> dict[str, dict[str, Any]]:
     full = read_msgpack_rows(index_key(user_uuid))
     if full is None:
-        legacy_key = user_key(user_uuid, const.LEGACY_INDEX)
-        if head(legacy_key) is not None:
-            full = read_parquet(legacy_key, columns=columns, missing_ok=True)
-        elif missing_ok:
+        if missing_ok:
             full = []
         else:
             raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_MISSING")

@@ -100,7 +100,7 @@ def main() -> None:
             ]
         )
         common.put_json(const.TEAM_CONFIG, {"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN})
-        common.write_parquet(common.index_key(ADMIN), [], schema=common.index_schema())
+        common.write_msgpack_rows(common.index_key(ADMIN), [])
         common.put_json(common.profile_key(ADMIN), {"schema_version": 1, "ui_lang": "zh-CN", "tz": "Asia/Tokyo", "theme": "light", "editor_mode": "ir", "list_sort": "updated", "page_size": 20, "version": 1, "updated_at": now})
 
         notes_create = load("cloudjian-post-notes_create")
@@ -128,6 +128,12 @@ def main() -> None:
         check(status == 201 and payload["body"]["path"] == "工作", "create dir")
         status, payload = call(dirs_list, event(ADMIN, "GET", query={"path": ""}))
         check(status == 200 and any(item["name"] == "工作" for item in payload["body"]["items"]), "list dirs")
+
+        status, payload = call(
+            notes_create,
+            event(ADMIN, "POST", body={"title": "无目录", "category_path": "尚未创建", "content": "x"}),
+        )
+        check(status == 404 and payload.get("error_message") == "目录不存在", "create note in missing own dir 404")
 
         status, payload = call(
             notes_create,

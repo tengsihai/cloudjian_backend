@@ -65,6 +65,7 @@ jobs:
           get() { aws ssm get-parameter --name "$1" --query Parameter.Value --output text; }
           {
             echo "BUCKET=$(get /cloudjian/bucket)"
+            echo "ARTIFACTS_BUCKET=$(get /cloudjian/artifacts-bucket)"
             echo "CDN_DOMAIN=$(get /cloudjian/cdn-domain)"
             echo "USER_POOL_ID=$(get /cloudjian/user-pool-id)"
             echo "CLIENT_ID=$(get /cloudjian/client-id)"
@@ -89,7 +90,7 @@ jobs:
           sam deploy \
             --stack-name "${STACK_NAME}" \
             --region "${AWS_REGION}" \
-            --s3-bucket "${BUCKET}" \
+            --s3-bucket "${ARTIFACTS_BUCKET}" \
             --s3-prefix deploy/sam \
             --capabilities CAPABILITY_IAM \
             --no-confirm-changeset \
@@ -103,7 +104,8 @@ jobs:
               "ClientId=${CLIENT_ID}" \
               "ApiId=${API_ID}" \
               "JwtAuthorizerId=${JWT_AUTHORIZER_ID}" \
-              "LambdaAlias=${LAMBDA_ALIAS}"
+              "LambdaAlias=${LAMBDA_ALIAS}" \
+              "CodeVersion=${GITHUB_SHA}"
 
       # 发布后校验：函数存在、别名指向具体版本、日志保留 30 天。
       # 真实接口校验（无 token 401、AccessToken 200 …）由后端团队按 02 文档 §7 补在这里。
@@ -115,15 +117,23 @@ jobs:
             --output text)
           echo "functions: ${FUNCS}"
           for fn in ${FUNCS}; do
-            aws lambda get-alias --function-name "${fn}" --name "${LAMBDA_ALIAS}" \
-              --query 'FunctionVersion' --output text > /dev/null
+            ALIAS_VER=$(aws lambda get-alias --function-name "${fn}" --name "${LAMBDA_ALIAS}" \
+              --query 'FunctionVersion' --output text)
+            # 版本资源只有 Description 随发布变化；若 CFN 没替换版本，别名会停在旧版，
+            # 线上继续跑旧代码。别名必须指向最新已发布版本。
+            LATEST_VER=$(aws lambda list-versions-by-function --function-name "${fn}" \
+              --query "max_by(Versions[?Version!='\$LATEST'], &to_number(Version)).Version" --output text)
+            if [ "${ALIAS_VER}" != "${LATEST_VER}" ]; then
+              echo "::error::${fn} 别名 ${LAMBDA_ALIAS} 指向 v${ALIAS_VER}，最新发布版本是 v${LATEST_VER}：版本资源未替换，线上仍在跑旧代码"
+              exit 1
+            fi
             RET=$(aws logs describe-log-groups --log-group-name-prefix "/aws/lambda/${fn}" \
               --query 'logGroups[0].retentionInDays' --output text)
             if [ "${RET}" != "30" ]; then
               echo "::error::${fn} 日志保留是 ${RET} 天，应为 30"
               exit 1
             fi
-            echo "ok: ${fn} alias=${LAMBDA_ALIAS} retention=30"
+            echo "ok: ${fn} alias=${LAMBDA_ALIAS} v${ALIAS_VER} retention=30"
           done
 
       # 每 key 单一写方：release/backend 只由本仓 CI 写（infra 不创建、不改值）

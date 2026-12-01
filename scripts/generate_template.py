@@ -67,6 +67,7 @@ WORKERS = [
 ]
 
 
+
 def logical_id(function_name: str) -> str:
     stripped = function_name.removeprefix("cloudjian-").removesuffix("-api")
     return "".join(part.capitalize() for part in stripped.split("-"))
@@ -100,6 +101,10 @@ def main() -> None:
     add("  LambdaAlias:")
     add("    Type: String")
     add("    Default: live")
+    add("  CodeVersion:")
+    add("    Type: String")
+    add("    Default: local")
+    add("    Description: 发布标识（CI 传 commit sha）；进 Lambda::Version 的 Description，驱动版本与别名跟随每次发布")
     add("  JobsWorkerFunction:")
     add("    Type: String")
     add("    Default: cloudjian-jobs-run-api")
@@ -109,7 +114,7 @@ def main() -> None:
     add("    Runtime: python3.14")
     add("    Architectures:")
     add("      - x86_64")
-    add("    MemorySize: 512")
+    add("    MemorySize: 1024")
     add("    Timeout: 25")
     add("    Handler: lambda_funtion.handler")
     add("    Layers:")
@@ -167,11 +172,15 @@ def main() -> None:
         add(f"      LogGroupName: !Sub \"/aws/lambda/${{{logical}}}\"")
         add("      RetentionInDays: 30")
         add("")
-        # 显式 Version + Alias：让 Lambda::Permission 能通过别名 ARN 建立依赖（AutoPublishAlias 生成的别名逻辑 ID 不可引用）
+        # 显式 Version + Alias：让 Lambda::Permission 能通过别名 ARN 建立依赖（AutoPublishAlias 生成的别名逻辑 ID 不可引用）。
+        # Version 的属性里只有 Description 能随发布变化（SAM 函数不暴露 CodeSha256 属性）：
+        # 放 CodeVersion + 层 ARN，缺了它 CFN 认为 Version 没变，别名 live 会一直停在
+        # 首个版本，后续发布只更新 $LATEST（线上实际跑旧代码）。
         add(f"  {logical}Version:")
         add("    Type: AWS::Lambda::Version")
         add("    Properties:")
         add(f"      FunctionName: !Ref {logical}")
+        add('      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"')
         add("")
         add(f"  {logical}Alias:")
         add("    Type: AWS::Lambda::Alias")

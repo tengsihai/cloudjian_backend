@@ -16,7 +16,7 @@ def _resolve_owner(caller_uuid: str, category_path: str, share_id: str | None) -
                 break
         if not owner_uuid:
             raise common.ApiError(403, "NOTE_FORBIDDEN")
-        record, _etag = common.get_json(common.share_key(owner_uuid, share_id), missing_ok=True)
+        record, _etag = common.get_doc(common.share_key(owner_uuid, share_id), missing_ok=True)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
             raise common.ApiError(403, "NOTE_FORBIDDEN")
         root = str(record.get("target_dir") or "")
@@ -29,10 +29,14 @@ def _resolve_owner(caller_uuid: str, category_path: str, share_id: str | None) -
         ):
             raise common.ApiError(403, "NOTE_FORBIDDEN")
         return owner_uuid
-    # 不带 share_id 时只允许写自己的目录：不按路径反推共享 owner
+    # 不带 share_id 时只允许写自己的目录：不按路径反推共享 owner。
+    # 路径落在共享目录内却没带 share_id → 403；自己的目录不存在 → 404，交给后续统一检查。
     if not category_path or common.dir_exists(caller_uuid, category_path):
         return caller_uuid
-    raise common.ApiError(403, "NOTE_FORBIDDEN")
+    shared_owner, _share_id = common.find_dir_share_owner(caller_uuid, category_path, need_edit=False)
+    if shared_owner:
+        raise common.ApiError(403, "NOTE_FORBIDDEN")
+    raise common.ApiError(404, "DIR_NOT_FOUND")
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:

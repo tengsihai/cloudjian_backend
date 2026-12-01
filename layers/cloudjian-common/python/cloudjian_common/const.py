@@ -57,8 +57,8 @@ DEFAULT_SLUG = "未命名笔记"
 # 对象 key 前缀（相对 users/{user_uuid}/）
 # ---------------------------------------------------------------------------
 USERS = "users/"
-REGISTRY = "users/_registry.parquet"
-SHARE_INBOX = "users/_share_inbox.parquet"
+REGISTRY = "users/_registry.msgpack"
+SHARE_INBOX = "users/_share_inbox.msgpack"
 TEAM_CONFIG = "users/_team_config.json"
 WEB = "web/"
 PUBLINKS = "publinks/"
@@ -73,17 +73,17 @@ TRASH = "trash/"
 TRASH_DIRS = "trash/_dirs.json"
 VERSIONS = "versions/"
 SHARES = "shares/"
-SHARES_INDEX = "shares/_index.json"
+SHARES_INDEX = "shares/_index.msgpack"
 ASSETS = "assets/"
 ASSETS_PUBLIC = "assets/public/"
 ASSETS_PRIVATE = "assets/private/"
 ASSETS_BY_ASSET = "assets/by_asset/"
-ASSETS_REFS = "assets/_refs.json"
+ASSETS_REFS = "assets/_refs.msgpack"
 ASSETS_TRASH = "assets/_trash/"
 JOBS = "jobs/"
 LOCKS = "jobs/_locks/"
-INDEX = "index.parquet"
-INDEX_DELTA = "index.delta.json"
+INDEX = "index.msgpack"
+INDEX_DELTA = "index.delta.msgpack"
 INDEX_JOURNALS = "index.journals/"
 SEARCH = "search/"
 SEARCH_BASE = "search/base/"
@@ -174,6 +174,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "AUTH_TOKEN_STALE": (401, "会话无效或已过期，请重新登录"),
     "ACCOUNT_DISABLED": (403, "账号已禁用"),
     "AUTH_FORBIDDEN": (403, "无权执行此操作"),
+    "PASSWORD_CHANGE_REQUIRED": (428, "请先修改密码"),
     # 笔记
     "NOTE_QUERY_INVALID": (400, "查询参数不合法"),
     "NOTE_PATH_INVALID": (400, "参数不合法"),

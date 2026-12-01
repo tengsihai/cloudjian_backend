@@ -107,8 +107,8 @@ def main() -> None:
             ]
         )
         common.put_json(const.TEAM_CONFIG, {"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN})
-        common.write_parquet(common.index_key(ADMIN), [], schema=common.index_schema())
-        common.write_parquet(common.index_key(USER), [], schema=common.index_schema())
+        common.write_msgpack_rows(common.index_key(ADMIN), [])
+        common.write_msgpack_rows(common.index_key(USER), [])
 
         captured: list[tuple[str, str, str]] = []
 
@@ -192,7 +192,7 @@ def main() -> None:
 
         # ---- purge_note（先共享，验证 purge 会撤销共享）----
         shared_id = common.new_ulid()
-        common.put_json(
+        common.put_doc(
             common.share_key(ADMIN, shared_id),
             {
                 "schema_version": 1, "share_id": shared_id, "owner_uuid": ADMIN, "owner_name": "admin",
@@ -219,7 +219,7 @@ def main() -> None:
         check(common.get_job(ADMIN, purge_job)["status"] == "done", "purge_note job done")
         check(common.get_note_map(ADMIN, public_note_id) is None, "note_map removed")
         check(common.get_object(common.trash_key(ADMIN, public_note_id), missing_ok=True) is None, "trash snapshot removed")
-        revoked_share, _etag = common.get_json(common.share_key(ADMIN, shared_id), missing_ok=True)
+        revoked_share, _etag = common.get_doc(common.share_key(ADMIN, shared_id), missing_ok=True)
         check(isinstance(revoked_share, dict) and revoked_share.get("status") == "revoked", "purge revokes shares")
 
         # ---- export_dir ----

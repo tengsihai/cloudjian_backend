@@ -122,9 +122,9 @@ def _daily_reconcile() -> dict[str, Any]:
             continue
         users += 1
         for item in common.list_all(common.shares_prefix(owner)):
-            if not item["key"].endswith(".json"):
+            if not item["key"].endswith(".msgpack"):
                 continue
-            record, _etag = common.get_json(item["key"], missing_ok=True)
+            record, _etag = common.get_doc(item["key"], missing_ok=True)
             if not isinstance(record, dict):
                 continue
             shares_indexed += 1
@@ -148,10 +148,7 @@ def _daily_reconcile() -> dict[str, Any]:
                     "revoked_at": record.get("revoked_at"),
                 }
             )
-    temp_key = const.SHARE_INBOX + ".tmp"
-    common.write_parquet(temp_key, rows, schema=common._share_inbox_schema())
-    common.copy_object(temp_key, const.SHARE_INBOX)
-    common.delete(temp_key)
+    common.write_share_inbox(rows)
     return {
         "users": users,
         "shares_indexed": shares_indexed,

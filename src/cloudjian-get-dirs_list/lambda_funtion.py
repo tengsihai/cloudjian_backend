@@ -19,8 +19,7 @@ def _basename(path: str) -> str:
 def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any]]:
     """按 owner 数据推导树（与 mine 同一套逻辑，可作用于任意 owner）。"""
 
-    metas = common.list_dir_metas(user_uuid)
-    dir_paths = {str(meta.get("path")) for meta in metas if meta.get("path")}
+    dir_paths = common.list_dir_meta_paths(user_uuid)
     rows = common.read_index_rows(user_uuid, missing_ok=True)
     note_rows = [row for row in rows.values() if row.get("state") == const.TARGET_ACTIVE]
 
@@ -37,8 +36,7 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
         return any(str(row.get("category_path") or "").startswith(target + "/") for row in note_rows)
 
     items: list[dict[str, Any]] = []
-    for meta in metas:
-        dir_path = str(meta.get("path") or "")
+    for dir_path in sorted(dir_paths):
         relative = _relative(dir_path, path)
         if relative is None or relative == "":
             continue
@@ -48,9 +46,10 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
             {
                 "path": dir_path,
                 "name": _basename(dir_path),
+                "title": None,
                 "type": "dir",
                 "note_id": None,
-                "updated_at": meta.get("updated_at"),
+                "updated_at": dir_paths[dir_path],
                 "has_children": _has_children(dir_path),
             }
         )
@@ -71,6 +70,8 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
             {
                 "path": note_path,
                 "name": f"{slug}.md",
+                # 树节点显示标题；path / name 仍是文件名，标题改名不改变路径
+                "title": str(row.get("title") or ""),
                 "type": "note",
                 "note_id": row.get("note_id"),
                 "updated_at": row.get("updated_at"),
@@ -78,7 +79,8 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
             }
         )
 
-    items.sort(key=lambda item: (str(item["name"]).casefold(), item["type"], item["path"]))
+    # 按显示名排序：笔记用 title，目录用 name（title 为 null）
+    items.sort(key=lambda item: (str(item.get("title") or item["name"]).casefold(), item["type"], item["path"]))
     return items
 
 
@@ -119,7 +121,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
         share_id = str(share.get("share_id") or "")
         if not owner_uuid or not share_id:
             continue
-        record, _ = common.get_json(common.share_key(owner_uuid, share_id), missing_ok=True)
+        record, _ = common.get_doc(common.share_key(owner_uuid, share_id), missing_ok=True)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
             continue
         owner_name = str(record.get("owner_name") or "") or None
@@ -142,8 +144,8 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     deeper = True
                     break
             if not deeper:
-                for meta in common.list_dir_metas(owner_uuid):
-                    if str(meta.get("path") or "").startswith(target_dir + "/"):
+                for dir_path in common.list_dir_meta_paths(owner_uuid):
+                    if dir_path.startswith(target_dir + "/"):
                         deeper = True
                         break
             items.append(
@@ -155,6 +157,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     "owner_name": owner_name,
                     "level": level,
                     "name": root_name,
+                    "title": None,
                     "type": "dir",
                     "note_id": None,
                     "updated_at": record.get("updated_at"),
@@ -185,13 +188,14 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     "owner_name": owner_name,
                     "level": level,
                     "name": f"{slug}.md",
+                    "title": str(frontmatter.get("title") or ""),
                     "type": "note",
                     "note_id": note_id,
                     "updated_at": frontmatter.get("updated_at"),
                     "has_children": False,
                 }
             )
-    items.sort(key=lambda item: (str(item["name"]).casefold(), item["type"], item["path"]))
+    items.sort(key=lambda item: (str(item.get("title") or item["name"]).casefold(), item["type"], item["path"]))
     return items
 
 
@@ -205,7 +209,7 @@ def _shared_subtree(user_uuid: str, path: str, depth: int, share_id: str) -> lis
             owner_uuid = str(share.get("owner_uuid") or "")
             break
     if owner_uuid:
-        candidate, _ = common.get_json(common.share_key(owner_uuid, share_id), missing_ok=True)
+        candidate, _ = common.get_doc(common.share_key(owner_uuid, share_id), missing_ok=True)
         if isinstance(candidate, dict) and candidate.get("status") == const.TARGET_ACTIVE:
             record = candidate
     if (

@@ -24,7 +24,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             candidate = prefix[len(const.USERS) :].rstrip("/")
             if not candidate or candidate.startswith("_"):
                 continue
-            if common.head(common.job_key(candidate, job_id)) is not None:
+            if common.exists_doc(common.job_key(candidate, job_id)):
                 found_owner = candidate
                 break
         if not found_owner:

@@ -647,7 +647,7 @@ def version_key(user_uuid: str, note_id: str, ts: str) -> str:
 
 
 def share_key(user_uuid: str, share_id: str) -> str:
-    return user_key(user_uuid, f"{const.SHARES}{share_id}.json")
+    return user_key(user_uuid, f"{const.SHARES}{share_id}.msgpack")
 
 
 def shares_prefix(user_uuid: str) -> str:
@@ -663,7 +663,7 @@ def profile_key(user_uuid: str) -> str:
 
 
 def job_key(user_uuid: str, job_id: str) -> str:
-    return user_key(user_uuid, f"{const.JOBS}{job_id}.json")
+    return user_key(user_uuid, f"{const.JOBS}{job_id}.msgpack")
 
 
 def jobs_prefix(user_uuid: str) -> str:
@@ -683,7 +683,7 @@ def index_delta_key(user_uuid: str) -> str:
 
 
 def index_journal_key(user_uuid: str) -> str:
-    return user_key(user_uuid, f"{const.INDEX_JOURNALS}{new_ulid()}.json")
+    return user_key(user_uuid, f"{const.INDEX_JOURNALS}{new_ulid()}.msgpack")
 
 
 def search_base_prefix(user_uuid: str) -> str:
@@ -921,6 +921,111 @@ def put_json(
     return put_bytes(key, data, const.JSON_CONTENT_TYPE, if_match, if_none_match, tags, cache_control, metadata)
 
 
+MSGPACK_CONTENT_TYPE = "application/msgpack"
+
+
+def _msgpack():
+    import msgpack  # type: ignore
+
+    return msgpack
+
+
+def pack_msgpack(value: Any) -> bytes:
+    return _msgpack().packb(value, use_bin_type=True)
+
+
+def unpack_msgpack(data: bytes) -> Any:
+    try:
+        return _msgpack().unpackb(data, raw=False, strict_map_key=False)
+    except Exception as exc:  # noqa: BLE001
+        raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED") from exc
+
+
+def get_msgpack(key: str, missing_ok: bool = False) -> tuple[Any, str | None] | tuple[None, None]:
+    obj = get_object(key, missing_ok=True)
+    if obj is None:
+        if missing_ok:
+            return None, None
+        raise S3NotFound(key)
+    return unpack_msgpack(obj["body"]), obj["etag"]
+
+
+def put_msgpack(
+    key: str,
+    value: Any,
+    if_match: str | None = None,
+    if_none_match: bool = False,
+    tags: Mapping[str, str] | None = None,
+    cache_control: str | None = None,
+    metadata: Mapping[str, str] | None = None,
+) -> str | None:
+    return put_bytes(
+        key,
+        pack_msgpack(value),
+        MSGPACK_CONTENT_TYPE,
+        if_match=if_match,
+        if_none_match=if_none_match,
+        tags=tags,
+        cache_control=cache_control,
+        metadata=metadata,
+    )
+
+
+def get_doc(key: str, missing_ok: bool = False) -> tuple[Any, str | None] | tuple[None, None]:
+    """单文档对象：按扩展名选编解码（`.msgpack` 为 MessagePack，其余 JSON）。"""
+    if not key.endswith(".msgpack"):
+        return get_json(key, missing_ok=missing_ok)
+    return get_msgpack(key, missing_ok=missing_ok)
+
+
+def put_doc(
+    key: str,
+    value: Any,
+    if_match: str | None = None,
+    if_none_match: bool = False,
+    tags: Mapping[str, str] | None = None,
+    cache_control: str | None = None,
+    metadata: Mapping[str, str] | None = None,
+) -> str | None:
+    if not key.endswith(".msgpack"):
+        return put_json(key, value, if_match, if_none_match, tags, cache_control, metadata)
+    return put_msgpack(key, value, if_match, if_none_match, tags, cache_control, metadata)
+
+
+def delete_doc(key: str, missing_ok: bool = True) -> None:
+    delete(key, missing_ok=missing_ok)
+
+
+def exists_doc(key: str) -> bool:
+    return head(key) is not None
+
+
+def read_msgpack_rows(key: str) -> list[dict[str, Any]] | None:
+    value, _ = get_msgpack(key, missing_ok=True)
+    if value is None:
+        return None
+    rows = value.get("rows") if isinstance(value, dict) else value
+    if not isinstance(rows, list):
+        raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED")
+    return [_plain(dict(row)) for row in rows if isinstance(row, Mapping)]
+
+
+def write_msgpack_rows(
+    key: str,
+    rows: Sequence[Mapping[str, Any]],
+    tags: Mapping[str, str] | None = None,
+    if_match: str | None = None,
+    if_none_match: bool = False,
+) -> str | None:
+    return put_msgpack(
+        key,
+        {"schema_version": const.SCHEMA_VERSION, "rows": [dict(row) for row in rows]},
+        if_match=if_match,
+        if_none_match=if_none_match,
+        tags=tags,
+    )
+
+
 def delete(key: str, missing_ok: bool = True) -> None:
     try:
         s3().delete_object(Bucket=bucket(), Key=key)
@@ -1060,7 +1165,16 @@ def read_parquet(key: str, columns: Sequence[str] | None = None, missing_ok: boo
         raise S3NotFound(key)
     pq = _pq()
     try:
-        table = pq.read_table(io.BytesIO(data), columns=list(columns) if columns else None)
+        if columns:
+            # 旧分片/压缩后的分片可能缺列（如 op / snippet）：与文件 schema 取交集，避免整表读失败
+            parquet = pq.ParquetFile(io.BytesIO(data))
+            available = set(parquet.schema_arrow.names)
+            selected = [name for name in columns if name in available]
+            if not selected:
+                return []
+            table = parquet.read(columns=selected)
+        else:
+            table = pq.read_table(io.BytesIO(data))
     except Exception as exc:  # noqa: BLE001
         raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED") from exc
     return _plain_rows(table.to_pylist())
@@ -1126,11 +1240,11 @@ def _registry_schema() -> Any:
 
 
 def read_registry() -> list[dict[str, Any]] | None:
-    return read_parquet(const.REGISTRY, missing_ok=True) or None
+    return read_msgpack_rows(const.REGISTRY) or None
 
 
 def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
-    write_parquet(const.REGISTRY, rows, schema=_registry_schema())
+    write_msgpack_rows(const.REGISTRY, rows)
 
 
 def registry_row(user_uuid: str) -> dict[str, Any] | None:
@@ -1171,14 +1285,14 @@ def _share_inbox_schema() -> Any:
 
 
 def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -> list[dict[str, Any]]:
-    rows = read_parquet(const.SHARE_INBOX, missing_ok=True)
+    rows = read_msgpack_rows(const.SHARE_INBOX) or []
     if grantee_uuid is not None:
         rows = [row for row in rows if row.get("grantee_uuid") == grantee_uuid]
     return rows
 
 
 def write_share_inbox(rows: Sequence[Mapping[str, Any]]) -> None:
-    write_parquet(const.SHARE_INBOX, rows, schema=_share_inbox_schema())
+    write_msgpack_rows(const.SHARE_INBOX, rows)
 
 
 def index_schema() -> Any:
@@ -1213,7 +1327,7 @@ def write_empty_index(user_uuid: str) -> None:
     列表读路径不惰性创建，缺文件即 INDEX_MISSING（01-笔记列表 §4.3）；
     需求 03「开号：目录和空索引就绪」要求建号时先落空表，之后写路径只追加 delta。
     """
-    write_parquet(index_key(user_uuid), [], schema=index_schema())
+    write_msgpack_rows(index_key(user_uuid), [])
 
 
 # ---------------------------------------------------------------------------
@@ -1221,7 +1335,11 @@ def write_empty_index(user_uuid: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def auth_guard(event: Mapping[str, Any], require_admin: bool = False) -> dict[str, Any]:
+def auth_guard(
+    event: Mapping[str, Any],
+    require_admin: bool = False,
+    allow_password_change_pending: bool = False,
+) -> dict[str, Any]:
     value = claims(event)
     token_use = str(value.get("token_use") or "")
     if token_use != "access":
@@ -1243,6 +1361,8 @@ def auth_guard(event: Mapping[str, Any], require_admin: bool = False) -> dict[st
     changed_at = row.get("password_changed_at")
     if changed_at and iat_ms and iat_ms < int(changed_at):
         raise ApiError(401, "AUTH_TOKEN_STALE")
+    if row.get("must_change_password") and not allow_password_change_pending:
+        raise ApiError(428, "PASSWORD_CHANGE_REQUIRED")
     if require_admin and str(row.get("role") or "") != "admin":
         raise ApiError(403, "AUTH_FORBIDDEN")
     caller = {
@@ -1490,10 +1610,10 @@ def _scan_all_shares_for_grantee(grantee_uuid: str) -> list[dict[str, Any]]:
             continue
         for item in list_all(shares_prefix(owner_uuid)):
             key = item["key"]
-            if not key.endswith(".json"):
+            if not key.endswith(".msgpack"):
                 continue
             try:
-                value, _ = get_json(key, missing_ok=True)
+                value, _ = get_doc(key, missing_ok=True)
             except ApiError:
                 continue
             if isinstance(value, dict) and value.get("grantee_uuid") == grantee_uuid:
@@ -1534,7 +1654,7 @@ def share_access_detail(
     target_type: str | None = None
     target_dir: str | None = None
     revoked = False
-    index, _ = get_json(shares_index_key(owner_uuid), missing_ok=True)
+    index, _ = get_doc(shares_index_key(owner_uuid), missing_ok=True)
     items = (index or {}).get("items") if isinstance(index, dict) else None
     if isinstance(items, list):
         for item in items:
@@ -1552,7 +1672,7 @@ def share_access_detail(
             if not matched:
                 continue
             sid = str(item.get("share_id") or "")
-            record, _ = get_json(share_key(owner_uuid, sid), missing_ok=True) if sid else (None, None)
+            record, _ = get_doc(share_key(owner_uuid, sid), missing_ok=True) if sid else (None, None)
             if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
                 candidate = str(item.get("level") or record.get("level") or "read")
                 if candidate == "edit" or level is None:
@@ -1652,7 +1772,7 @@ def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool =
             continue
         owner = str(row.get("owner_uuid") or "")
         share = str(row.get("share_id") or "")
-        record, _ = get_json(share_key(owner, share), missing_ok=True) if owner and share else (None, None)
+        record, _ = get_doc(share_key(owner, share), missing_ok=True) if owner and share else (None, None)
         if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
             best_owner, best_share = owner, share
             break
@@ -1663,9 +1783,9 @@ def refresh_share_index(owner_uuid: str) -> None:
     items: list[dict[str, Any]] = []
     for item in list_all(shares_prefix(owner_uuid)):
         key = item["key"]
-        if not key.endswith(".json"):
+        if not key.endswith(".msgpack"):
             continue
-        record, _ = get_json(key, missing_ok=True)
+        record, _ = get_doc(key, missing_ok=True)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
             continue
         items.append(
@@ -1679,7 +1799,7 @@ def refresh_share_index(owner_uuid: str) -> None:
                 "status": const.TARGET_ACTIVE,
             }
         )
-    put_json(
+    put_doc(
         shares_index_key(owner_uuid),
         {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "items": items},
     )
@@ -1743,6 +1863,24 @@ def list_dir_metas(owner_uuid: str, category_path: str = "") -> list[dict[str, A
     return result
 
 
+def list_dir_meta_paths(owner_uuid: str, category_path: str = "") -> dict[str, int]:
+    """只列 `.dir_meta.json` 的路径与最后修改时间，不逐个 GET。"""
+    prefix = notes_prefix(owner_uuid, category_path)
+    base_len = len(user_key(owner_uuid, const.NOTES))
+    suffix = "/" + const.DIR_META
+    paths: dict[str, int] = {}
+    for item in list_all(prefix):
+        key = item["key"]
+        if not key.endswith(suffix):
+            continue
+        path = key[base_len : -len(suffix)]
+        if not path:
+            continue
+        modified = item.get("last_modified")
+        paths[path] = int(modified.timestamp() * 1000) if modified else 0
+    return paths
+
+
 def write_dir_meta(owner_uuid: str, category_path: str, meta: Mapping[str, Any], if_none_match: bool = False) -> str | None:
     return put_json(dir_meta_key(owner_uuid, category_path), dict(meta), if_none_match=if_none_match)
 
@@ -1776,20 +1914,20 @@ def ensure_unique_name(owner_uuid: str, parent_path: str, base_name: str, is_dir
 
 
 def read_index_rows(user_uuid: str, columns: Sequence[str] | None = None, missing_ok: bool = False) -> dict[str, dict[str, Any]]:
-    full = read_parquet(index_key(user_uuid), columns=columns, missing_ok=True)
-    if not full and head(index_key(user_uuid)) is None:
+    full = read_msgpack_rows(index_key(user_uuid))
+    if full is None:
         if missing_ok:
             full = []
         else:
             raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_MISSING")
     rows = {str(row.get("note_id")): row for row in full if row.get("note_id")}
-    delta_obj, _ = get_json(index_delta_key(user_uuid), missing_ok=True)
+    delta_obj, _ = get_doc(index_delta_key(user_uuid), missing_ok=True)
     if delta_obj is None:
         return rows
     if not isinstance(delta_obj, dict) or not isinstance(delta_obj.get("rows"), dict):
         journals = list_all(user_key(user_uuid, const.INDEX_JOURNALS))
         for item in journals:
-            value, _ = get_json(item["key"], missing_ok=True)
+            value, _ = get_doc(item["key"], missing_ok=True)
             if isinstance(value, dict):
                 journal_row = value.get("row") if isinstance(value.get("row"), dict) else value
                 note_id = str(journal_row.get("note_id") or "")
@@ -1818,7 +1956,7 @@ def append_index_row(user_uuid: str, row: Mapping[str, Any]) -> None:
     if not note_id:
         return
     for _ in range(2):
-        delta, etag = get_json(key, missing_ok=True)
+        delta, etag = get_doc(key, missing_ok=True)
         if not isinstance(delta, dict) or not isinstance(delta.get("rows"), dict):
             delta = {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "rows": {}}
             etag = None
@@ -1826,16 +1964,16 @@ def append_index_row(user_uuid: str, row: Mapping[str, Any]) -> None:
         delta["updated_at"] = now_ms()
         delta["schema_version"] = const.SCHEMA_VERSION
         try:
-            put_json(key, delta, if_match=etag, if_none_match=etag is None)
+            put_doc(key, delta, if_match=etag, if_none_match=etag is None)
             return
         except S3Conflict:
-            put_json(
+            put_doc(
                 index_journal_key(user_uuid),
                 {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "row": dict(row)},
                 if_none_match=True,
             )
             return
-    put_json(
+    put_doc(
         index_journal_key(user_uuid),
         {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "row": dict(row)},
         if_none_match=True,
@@ -1872,12 +2010,12 @@ def create_job(owner_uuid: str, job_type: str, scope: Mapping[str, Any], total: 
         "expires_at": created + const.JOB_EXPIRES_MS,
         "completed_at": None,
     }
-    put_json(job_key(owner_uuid, job_id), job, if_none_match=True, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    put_doc(job_key(owner_uuid, job_id), job, if_none_match=True, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
     return job
 
 
 def get_job(owner_uuid: str, job_id: str) -> dict[str, Any] | None:
-    value, _ = get_json(job_key(owner_uuid, job_id), missing_ok=True)
+    value, _ = get_doc(job_key(owner_uuid, job_id), missing_ok=True)
     return value if isinstance(value, dict) else None
 
 
@@ -1887,12 +2025,12 @@ def update_job(owner_uuid: str, job: Mapping[str, Any], **fields: Any) -> dict[s
         current = dict(job)
     current.update(fields)
     current["updated_at"] = now_ms()
-    put_json(job_key(owner_uuid, str(current.get("job_id"))), current, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    put_doc(job_key(owner_uuid, str(current.get("job_id"))), current, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
     return current
 
 
 def delete_job(owner_uuid: str, job_id: str) -> None:
-    delete(job_key(owner_uuid, job_id))
+    delete_doc(job_key(owner_uuid, job_id))
 
 
 def invoke_job_worker(job_id: str, reason: str = "start", owner_uuid: str | None = None) -> None:
@@ -2070,14 +2208,14 @@ def save_version_snapshot(owner_uuid: str, note_id: str, document_text: str, now
 
 
 def read_refs(owner_uuid: str) -> dict[str, Any]:
-    value, _ = get_json(refs_key(owner_uuid), missing_ok=True)
+    value, _ = get_doc(refs_key(owner_uuid), missing_ok=True)
     if isinstance(value, dict) and isinstance(value.get("refs"), dict):
         return value
     return {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "refs": {}}
 
 
 def write_refs(owner_uuid: str, refs: Mapping[str, Any]) -> None:
-    put_json(refs_key(owner_uuid), dict(refs))
+    put_doc(refs_key(owner_uuid), dict(refs))
 
 
 def ref_note_ids(owner_uuid: str, asset_id: str, refs: Mapping[str, Any] | None = None) -> list[str]:
@@ -2220,6 +2358,9 @@ def log_audit(event: str, actor: str, target: Mapping[str, Any] | str | None, re
 
 SEARCH_FIELD_WEIGHTS = {"title": 3, "tag": 2, "body": 1}
 SEARCH_SEGMENT_LIMIT = 500
+# 查询期列裁剪：倒排分片只取打分与删除所需的列，避免整表读入 snippet 等大字段
+SEARCH_READ_COLUMNS = ("term", "note_id", "field", "op", "tf", "snippet")
+PUBLIC_SEARCH_READ_COLUMNS = ("term", "note_id", "field", "op", "tf")
 SEARCH_BASE_SHARDS = 64
 SEARCH_SNIPPET_LEN = 160
 _CJK_RUN_RE = re.compile(r"[぀-ヿ㐀-鿿豈-﫿가-힯]+")
@@ -2367,7 +2508,7 @@ def read_search_postings(
 
     scanned = 0
     for shard in sorted({search_shard(term) for term in wanted}):
-        rows = read_parquet(search_base_key(user_uuid, shard), missing_ok=True)
+        rows = read_parquet(search_base_key(user_uuid, shard), columns=SEARCH_READ_COLUMNS, missing_ok=True)
         for row in rows:
             term = str(row.get("term") or "")
             if term not in wanted:
@@ -2388,7 +2529,7 @@ def read_search_postings(
     segments = segments[-SEARCH_SEGMENT_LIMIT:]
     for item in segments:
         scanned += 1
-        rows = read_parquet(item["key"], missing_ok=True)
+        rows = read_parquet(item["key"], columns=SEARCH_READ_COLUMNS, missing_ok=True)
         for row in rows:
             term = str(row.get("term") or "")
             if term not in wanted:
@@ -2489,12 +2630,12 @@ def read_public_search_postings(terms: Sequence[str]) -> tuple[dict[str, dict[tu
     if not wanted:
         return postings, 0
     for shard in sorted({search_shard(term) for term in wanted}):
-        for row in read_parquet(public_index_base_key(shard), missing_ok=True):
+        for row in read_parquet(public_index_base_key(shard), columns=PUBLIC_SEARCH_READ_COLUMNS, missing_ok=True):
             _apply_posting(postings, row, wanted)
     segments = list_all(public_index_segments_prefix())
     segments.sort(key=lambda item: item["key"])
     segments = segments[-SEARCH_SEGMENT_LIMIT:]
     for item in segments:
-        for row in read_parquet(item["key"], missing_ok=True):
+        for row in read_parquet(item["key"], columns=PUBLIC_SEARCH_READ_COLUMNS, missing_ok=True):
             _apply_posting(postings, row, wanted)
     return postings, len(segments)

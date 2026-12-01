@@ -33,6 +33,10 @@ Parameters:
   LambdaAlias:
     Type: String
     Default: live
+  CodeVersion:
+    Type: String
+    Default: local
+    Description: 发布标识（CI 传 commit sha）；进 Lambda::Version 的 Description，驱动版本与别名跟随每次发布
   JobsWorkerFunction:
     Type: String
     Default: cloudjian-jobs-run-api
@@ -42,7 +46,7 @@ Globals:
     Runtime: python3.14
     Architectures:
       - x86_64
-    MemorySize: 512
+    MemorySize: 1024
     Timeout: 25
     Handler: lambda_funtion.handler
     Layers:
@@ -96,6 +100,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref NotesList
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   NotesListAlias:
     Type: AWS::Lambda::Alias
@@ -148,6 +153,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref NotesCreate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   NotesCreateAlias:
     Type: AWS::Lambda::Alias
@@ -200,6 +206,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref NotesGet
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   NotesGetAlias:
     Type: AWS::Lambda::Alias
@@ -252,6 +259,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref NotesSave
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   NotesSaveAlias:
     Type: AWS::Lambda::Alias
@@ -304,6 +312,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref NotesDelete
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   NotesDeleteAlias:
     Type: AWS::Lambda::Alias
@@ -356,6 +365,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref TrashList
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   TrashListAlias:
     Type: AWS::Lambda::Alias
@@ -408,6 +418,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref TrashPurge
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   TrashPurgeAlias:
     Type: AWS::Lambda::Alias
@@ -460,6 +471,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref NotesVisibility
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   NotesVisibilityAlias:
     Type: AWS::Lambda::Alias
@@ -512,6 +524,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref PublicNoteGet
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   PublicNoteGetAlias:
     Type: AWS::Lambda::Alias
@@ -563,6 +576,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref VersionsList
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   VersionsListAlias:
     Type: AWS::Lambda::Alias
@@ -615,6 +629,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref VersionsGet
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   VersionsGetAlias:
     Type: AWS::Lambda::Alias
@@ -667,6 +682,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref VersionsRestore
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   VersionsRestoreAlias:
     Type: AWS::Lambda::Alias
@@ -719,6 +735,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref VersionsDelete
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   VersionsDeleteAlias:
     Type: AWS::Lambda::Alias
@@ -771,6 +788,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref SearchQuery
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   SearchQueryAlias:
     Type: AWS::Lambda::Alias
@@ -823,6 +841,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref DirsList
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   DirsListAlias:
     Type: AWS::Lambda::Alias
@@ -875,6 +894,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref DirsCreate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   DirsCreateAlias:
     Type: AWS::Lambda::Alias
@@ -927,6 +947,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref DirsUpdate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   DirsUpdateAlias:
     Type: AWS::Lambda::Alias
@@ -979,6 +1000,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref DirsDelete
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   DirsDeleteAlias:
     Type: AWS::Lambda::Alias
@@ -1031,6 +1053,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref DirsMove
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   DirsMoveAlias:
     Type: AWS::Lambda::Alias
@@ -1083,6 +1106,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref DirsRestore
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   DirsRestoreAlias:
     Type: AWS::Lambda::Alias
@@ -1135,6 +1159,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref ShareCandidates
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   ShareCandidatesAlias:
     Type: AWS::Lambda::Alias
@@ -1187,6 +1212,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref SharesList
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   SharesListAlias:
     Type: AWS::Lambda::Alias
@@ -1239,6 +1265,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref SharesCreate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   SharesCreateAlias:
     Type: AWS::Lambda::Alias
@@ -1291,6 +1318,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref SharesRevoke
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   SharesRevokeAlias:
     Type: AWS::Lambda::Alias
@@ -1343,6 +1371,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AssetsPresign
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AssetsPresignAlias:
     Type: AWS::Lambda::Alias
@@ -1395,6 +1424,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AssetsRegister
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AssetsRegisterAlias:
     Type: AWS::Lambda::Alias
@@ -1447,6 +1477,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AssetsUrl
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AssetsUrlAlias:
     Type: AWS::Lambda::Alias
@@ -1499,6 +1530,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AssetsBatchUrl
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AssetsBatchUrlAlias:
     Type: AWS::Lambda::Alias
@@ -1551,6 +1583,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AssetsList
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AssetsListAlias:
     Type: AWS::Lambda::Alias
@@ -1603,6 +1636,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AssetsDelete
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AssetsDeleteAlias:
     Type: AWS::Lambda::Alias
@@ -1655,6 +1689,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AdminUsersList
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AdminUsersListAlias:
     Type: AWS::Lambda::Alias
@@ -1707,6 +1742,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AdminUsersCreate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AdminUsersCreateAlias:
     Type: AWS::Lambda::Alias
@@ -1759,6 +1795,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AdminUsersUpdate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AdminUsersUpdateAlias:
     Type: AWS::Lambda::Alias
@@ -1811,6 +1848,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AdminUsersDelete
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AdminUsersDeleteAlias:
     Type: AWS::Lambda::Alias
@@ -1863,6 +1901,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AdminUsersReset
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AdminUsersResetAlias:
     Type: AWS::Lambda::Alias
@@ -1915,6 +1954,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AdminConfigGet
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AdminConfigGetAlias:
     Type: AWS::Lambda::Alias
@@ -1967,6 +2007,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AdminConfigUpdate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AdminConfigUpdateAlias:
     Type: AWS::Lambda::Alias
@@ -2019,6 +2060,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref AdminIndexRebuild
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   AdminIndexRebuildAlias:
     Type: AWS::Lambda::Alias
@@ -2071,6 +2113,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref ExportsCreate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   ExportsCreateAlias:
     Type: AWS::Lambda::Alias
@@ -2123,6 +2166,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref ExportsGet
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   ExportsGetAlias:
     Type: AWS::Lambda::Alias
@@ -2175,6 +2219,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref JobsGet
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   JobsGetAlias:
     Type: AWS::Lambda::Alias
@@ -2227,6 +2272,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref ProfileGet
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   ProfileGetAlias:
     Type: AWS::Lambda::Alias
@@ -2279,6 +2325,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref ProfileUpdate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   ProfileUpdateAlias:
     Type: AWS::Lambda::Alias
@@ -2331,6 +2378,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref ProfilePassword
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   ProfilePasswordAlias:
     Type: AWS::Lambda::Alias
@@ -2385,6 +2433,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref JobsRun
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   JobsRunAlias:
     Type: AWS::Lambda::Alias
@@ -2412,6 +2461,7 @@ Resources:
     Type: AWS::Lambda::Version
     Properties:
       FunctionName: !Ref Maintenance
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
   MaintenanceAlias:
     Type: AWS::Lambda::Alias

@@ -1281,19 +1281,22 @@ def client_ip(event: Mapping[str, Any]) -> str | None:
 def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip: str | None = None) -> None:
     """把 AccessToken 的 iat 与来源 IP 记为最近登录。
 
-    只在 iat 比注册表里的 last_login_at 新时写一次：同一会话的后续请求 iat 不变，
-    不会再写；每次登录最多产生一次注册表写入。写失败只记日志，不阻断本次请求。
+    iat 前进时写一次；同一 iat 但注册表里还没有 IP 时补写一次（兼容先上时间、后上 IP 的过渡）。
+    同一会话的后续请求 iat 不变且已有 IP，不再写。写失败只记日志，不阻断本次请求。
     """
     try:
         rows = read_registry() or []
         for item in rows:
             if item.get("user_uuid") != user_uuid:
                 continue
-            if int(item.get("last_login_at") or 0) >= iat_ms:
-                return
-            item["last_login_at"] = iat_ms
-            if ip:
+            last = int(item.get("last_login_at") or 0)
+            if last < iat_ms:
+                item["last_login_at"] = iat_ms
                 item["last_login_ip"] = ip
+            elif last == iat_ms and ip and not item.get("last_login_ip"):
+                item["last_login_ip"] = ip
+            else:
+                return
             write_registry(rows)
             attach_log(event, last_login_at=iat_ms, last_login_ip=ip)
             return
@@ -1403,8 +1406,10 @@ def auth_guard(
         raise ApiError(428, "PASSWORD_CHANGE_REQUIRED")
     if require_admin and str(row.get("role") or "") != "admin":
         raise ApiError(403, "AUTH_FORBIDDEN")
-    if iat_ms and int(row.get("last_login_at") or 0) < iat_ms:
-        record_last_login(event, user_uuid, iat_ms, client_ip(event))
+    ip = client_ip(event)
+    last_login_at = int(row.get("last_login_at") or 0)
+    if iat_ms and (last_login_at < iat_ms or (last_login_at == iat_ms and ip and not row.get("last_login_ip"))):
+        record_last_login(event, user_uuid, iat_ms, ip)
     caller = {
         "user_uuid": user_uuid,
         "role": str(row.get("role") or "user"),

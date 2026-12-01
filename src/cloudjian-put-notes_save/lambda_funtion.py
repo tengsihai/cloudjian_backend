@@ -78,6 +78,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     new_frontmatter["version"] = int(frontmatter.get("version") or 1) + 1
     new_frontmatter["updated_at"] = now
     new_frontmatter["updated_by"] = caller_uuid
+    contributors = [str(uid) for uid in (frontmatter.get("contributors") or []) if isinstance(uid, str)]
+    if owner_uuid not in contributors:
+        contributors.insert(0, owner_uuid)
+    if caller_uuid not in contributors:
+        contributors.append(caller_uuid)
+    new_frontmatter["contributors"] = contributors
     new_frontmatter["content_sha256"] = common.sha256_text(content)
     new_frontmatter["schema_version"] = const.SCHEMA_VERSION
     document = common.render_document(new_frontmatter, content)

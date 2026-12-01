@@ -86,6 +86,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         updated_at=now,
         updated_by=caller_uuid,
         body=content,
+        contributors=[owner_uuid] if owner_uuid == caller_uuid else [owner_uuid, caller_uuid],
     )
     document = common.render_document(frontmatter, content)
 

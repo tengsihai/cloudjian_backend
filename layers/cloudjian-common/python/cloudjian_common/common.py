@@ -1263,8 +1263,23 @@ def registry_by_username(username_lower: str) -> dict[str, Any] | None:
     return None
 
 
-def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int) -> None:
-    """把 AccessToken 的 iat 记为最近登录时间。
+def client_ip(event: Mapping[str, Any]) -> str | None:
+    """取网关看到的来源 IP：payload 2.0 的 requestContext.http.sourceIp，退回 X-Forwarded-For 首段。"""
+    ctx = event.get("requestContext") if isinstance(event, Mapping) else None
+    http = ctx.get("http") if isinstance(ctx, Mapping) else None
+    ip = http.get("sourceIp") if isinstance(http, Mapping) else None
+    if not ip:
+        headers = event.get("headers") if isinstance(event, Mapping) else None
+        if isinstance(headers, Mapping):
+            forwarded = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
+            if forwarded:
+                ip = str(forwarded).split(",")[0].strip()
+    text = str(ip or "").strip()
+    return text[:45] or None
+
+
+def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip: str | None = None) -> None:
+    """把 AccessToken 的 iat 与来源 IP 记为最近登录。
 
     只在 iat 比注册表里的 last_login_at 新时写一次：同一会话的后续请求 iat 不变，
     不会再写；每次登录最多产生一次注册表写入。写失败只记日志，不阻断本次请求。
@@ -1277,8 +1292,10 @@ def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int) -> 
             if int(item.get("last_login_at") or 0) >= iat_ms:
                 return
             item["last_login_at"] = iat_ms
+            if ip:
+                item["last_login_ip"] = ip
             write_registry(rows)
-            attach_log(event, last_login_at=iat_ms)
+            attach_log(event, last_login_at=iat_ms, last_login_ip=ip)
             return
     except Exception as exc:  # 最近登录只是展示信息
         attach_log(event, last_login_error=type(exc).__name__)
@@ -1387,7 +1404,7 @@ def auth_guard(
     if require_admin and str(row.get("role") or "") != "admin":
         raise ApiError(403, "AUTH_FORBIDDEN")
     if iat_ms and int(row.get("last_login_at") or 0) < iat_ms:
-        record_last_login(event, user_uuid, iat_ms)
+        record_last_login(event, user_uuid, iat_ms, client_ip(event))
     caller = {
         "user_uuid": user_uuid,
         "role": str(row.get("role") or "user"),
@@ -1428,6 +1445,7 @@ FRONTMATTER_ORDER = (
     "created_at",
     "updated_at",
     "updated_by",
+    "contributors",
     "content_sha256",
 )
 
@@ -1525,6 +1543,7 @@ def build_frontmatter(
     updated_at: int,
     updated_by: str,
     body: str,
+    contributors: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     return {
         "schema_version": const.SCHEMA_VERSION,
@@ -1540,6 +1559,7 @@ def build_frontmatter(
         "created_at": int(created_at),
         "updated_at": int(updated_at),
         "updated_by": updated_by,
+        "contributors": [str(uid) for uid in (contributors or [updated_by])],
         "content_sha256": sha256_text(body),
     }
 

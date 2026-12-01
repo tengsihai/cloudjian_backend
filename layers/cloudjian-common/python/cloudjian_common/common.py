@@ -1263,6 +1263,27 @@ def registry_by_username(username_lower: str) -> dict[str, Any] | None:
     return None
 
 
+def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int) -> None:
+    """把 AccessToken 的 iat 记为最近登录时间。
+
+    只在 iat 比注册表里的 last_login_at 新时写一次：同一会话的后续请求 iat 不变，
+    不会再写；每次登录最多产生一次注册表写入。写失败只记日志，不阻断本次请求。
+    """
+    try:
+        rows = read_registry() or []
+        for item in rows:
+            if item.get("user_uuid") != user_uuid:
+                continue
+            if int(item.get("last_login_at") or 0) >= iat_ms:
+                return
+            item["last_login_at"] = iat_ms
+            write_registry(rows)
+            attach_log(event, last_login_at=iat_ms)
+            return
+    except Exception as exc:  # 最近登录只是展示信息
+        attach_log(event, last_login_error=type(exc).__name__)
+
+
 def _share_inbox_schema() -> Any:
     pa = _pa()
     return pa.schema(
@@ -1365,6 +1386,8 @@ def auth_guard(
         raise ApiError(428, "PASSWORD_CHANGE_REQUIRED")
     if require_admin and str(row.get("role") or "") != "admin":
         raise ApiError(403, "AUTH_FORBIDDEN")
+    if iat_ms and int(row.get("last_login_at") or 0) < iat_ms:
+        record_last_login(event, user_uuid, iat_ms)
     caller = {
         "user_uuid": user_uuid,
         "role": str(row.get("role") or "user"),

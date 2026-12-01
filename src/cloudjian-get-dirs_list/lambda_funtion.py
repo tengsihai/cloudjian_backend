@@ -1,4 +1,4 @@
-"""GET /dirs —— 目录列表（cloudjian-dirs-list-api）。
+"""GET /dirs —— 笔记本列表（cloudjian-dirs-list-api）。
 
 scope=mine：本人索引推导的树。
 scope=shared：不传 path 回共享根与 note 级共享条目；传 path + share_id 展开 owner 的真实子树。
@@ -79,7 +79,7 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
             }
         )
 
-    # 按显示名排序：笔记用 title，目录用 name（title 为 null）
+    # 按显示名排序：笔记用 title，笔记本用 name（title 为 null）
     items.sort(key=lambda item: (str(item.get("title") or item["name"]).casefold(), item["type"], item["path"]))
     return items
 
@@ -111,7 +111,7 @@ def _mine_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any]]:
 
 
 def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
-    """不传 path：各目录共享根 + note 级共享条目。"""
+    """不传 path：各笔记本共享根 + note 级共享条目。"""
 
     items: list[dict[str, Any]] = []
     for share in common.find_incoming_shares(user_uuid):
@@ -181,7 +181,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
             items.append(
                 {
                     "path": note_path,
-                    # note 级共享没有目录上下文：relative_path 为 null（与目录共享根的 "" 区分）
+                    # note 级共享没有笔记本上下文：relative_path 为 null（与笔记本共享根的 "" 区分）
                     "relative_path": None,
                     "share_root_name": None,
                     "share_id": share_id,

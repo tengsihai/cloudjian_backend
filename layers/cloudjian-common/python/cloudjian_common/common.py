@@ -1366,7 +1366,7 @@ def write_empty_index(user_uuid: str) -> None:
     """开号预置 0 行全量索引。
 
     列表读路径不惰性创建，缺文件即 INDEX_MISSING（01-笔记列表 §4.3）；
-    需求 03「开号：目录和空索引就绪」要求建号时先落空表，之后写路径只追加 delta。
+    需求 03「开号：笔记本和空索引就绪」要求建号时先落空表，之后写路径只追加 delta。
     """
     write_msgpack_rows(index_key(user_uuid), [])
 
@@ -1757,8 +1757,8 @@ def share_access(
 def relative_path_for(category_path: str, detail: Mapping[str, Any]) -> str | None:
     """category_path（owner 绝对路径）→ 相对共享根的一段。
 
-    自己的笔记原样返回；目录共享根下为 ""、子目录为相对段；
-    note 级共享与公开结果没有目录上下文，返回 None（与 "" 区分）。
+    自己的笔记原样返回；笔记本共享根下为 ""、子笔记本为相对段；
+    note 级共享与公开结果没有笔记本上下文，返回 None（与 "" 区分）。
     """
 
     if detail.get("level") == "owner":
@@ -1773,7 +1773,7 @@ def relative_path_for(category_path: str, detail: Mapping[str, Any]) -> str | No
 
 
 def share_root_name_for(detail: Mapping[str, Any]) -> str | None:
-    """共享根目录名（target_dir 最后一段）；note 级共享、公开结果、自己的笔记为 None。"""
+    """共享根层名（target_dir 最后一段）；note 级共享、公开结果、自己的笔记为 None。"""
 
     if detail.get("target_type") == "dir" and detail.get("target_dir"):
         root = str(detail["target_dir"])
@@ -1804,7 +1804,7 @@ def require_note_access(
 
 
 def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool = True) -> tuple[str | None, str | None]:
-    """共享目录写入：返回 (owner_uuid, share_id)。"""
+    """共享笔记本写入：返回 (owner_uuid, share_id)。"""
 
     best_owner: str | None = None
     best_share: str | None = None
@@ -1883,7 +1883,7 @@ def mark_inbox_revoked(share_id: str, revoked_at: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 目录
+# 笔记本
 # ---------------------------------------------------------------------------
 
 

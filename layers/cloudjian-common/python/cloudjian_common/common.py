@@ -2346,6 +2346,7 @@ _PROFILE_DEFAULTS = {
     "editor_mode": "ir",
     "list_sort": "updated",
     "page_size": 20,
+    "avatar": None,
 }
 
 

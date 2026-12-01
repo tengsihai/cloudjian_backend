@@ -62,6 +62,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             "status": effective,
             "created_at": row.get("created_at"),
             "last_login_at": row.get("last_login_at"),
+            "last_login_ip": row.get("last_login_ip"),
         }
         if effective == const.USER_STATUS_DELETING:
             job = common.get_job(str(row.get("user_uuid")), str(row.get("delete_job_id") or "")) if row.get("delete_job_id") else None

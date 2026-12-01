@@ -131,9 +131,9 @@ def main() -> None:
 
         status, payload = call(
             notes_create,
-            event(ADMIN, "POST", body={"title": "无目录", "category_path": "尚未创建", "content": "x"}),
+            event(ADMIN, "POST", body={"title": "无笔记本", "category_path": "尚未创建", "content": "x"}),
         )
-        check(status == 404 and payload.get("error_message") == "目录不存在", "create note in missing own dir 404")
+        check(status == 404 and payload.get("error_message") == "笔记本不存在", "create note in missing own dir 404")
 
         status, payload = call(
             notes_create,
@@ -206,7 +206,7 @@ def main() -> None:
             "shared search hit carries path/share fields",
         )
 
-        # 共享目录内新建笔记：必须带 share_id 定位共享根；不带 → 403
+        # 共享笔记本内新建笔记：必须带 share_id 定位共享根；不带 → 403
         call(dirs_create, event(ADMIN, "POST", body={"path": "", "name": "协作"}))
         status, payload = call(
             shares_create,

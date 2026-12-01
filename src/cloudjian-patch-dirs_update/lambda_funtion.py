@@ -1,4 +1,4 @@
-"""PATCH /dirs —— 修改目录（cloudjian-dirs-update-api）。"""
+"""PATCH /dirs —— 修改笔记本（cloudjian-dirs-update-api）。"""
 
 from __future__ import annotations
 

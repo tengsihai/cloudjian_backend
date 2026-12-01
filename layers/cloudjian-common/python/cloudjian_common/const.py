@@ -206,15 +206,15 @@ ERRORS: dict[str, tuple[int, str]] = {
     # 搜索
     "SEARCH_QUERY_TOO_SHORT": (400, "关键词太短"),
     "SEARCH_PARAM_INVALID": (400, "参数不合法"),
-    # 目录
-    "DIR_PATH_INVALID": (400, "目录路径不合法"),
+    # 笔记本
+    "DIR_PATH_INVALID": (400, "笔记本路径不合法"),
     "DIR_PARAM_INVALID": (400, "参数不合法"),
-    "DIR_NAME_INVALID": (400, "目录名不合法"),
-    "DIR_DESCRIPTION_INVALID": (400, "目录备注不合法"),
-    "DIR_NOT_FOUND": (404, "目录不存在"),
-    "DIR_EXISTS": (409, "目录已存在"),
-    "DIR_FORBIDDEN": (403, "没有该目录的操作权限"),
-    "DIR_MOVE_INTO_SELF": (400, "不能移动到自身子目录"),
+    "DIR_NAME_INVALID": (400, "笔记本名不合法"),
+    "DIR_DESCRIPTION_INVALID": (400, "笔记本备注不合法"),
+    "DIR_NOT_FOUND": (404, "笔记本不存在"),
+    "DIR_EXISTS": (409, "笔记本已存在"),
+    "DIR_FORBIDDEN": (403, "没有该笔记本的操作权限"),
+    "DIR_MOVE_INTO_SELF": (400, "不能移动到自身子笔记本"),
     # 共享
     "SHARE_PARAM_INVALID": (400, "参数不合法"),
     "SHARE_FORBIDDEN": (403, "没有该共享的访问权限"),
@@ -285,7 +285,7 @@ INTERNAL_CODES = ("INDEX_MISSING", "INDEX_DAMAGED", "INDEX_DELTA_LARGE", "CONFIG
 
 # 常用组合文案（04 有声明的路由直接复用）
 MSG_PARAM_INVALID = "参数不合法"
-MSG_DIR_NOT_FOUND = "目录不存在"
+MSG_DIR_NOT_FOUND = "笔记本不存在"
 MSG_NOTE_NOT_FOUND = "笔记不存在或已删除"
 MSG_JOB_RUNNING = "相关任务进行中，请稍后再试"
 MSG_SHARE_FORBIDDEN = "没有该共享的访问权限"

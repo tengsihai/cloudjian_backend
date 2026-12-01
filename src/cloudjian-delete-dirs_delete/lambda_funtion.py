@@ -1,4 +1,4 @@
-"""DELETE /dirs —— 目录整棵进回收站（cloudjian-dirs-delete-api）。"""
+"""DELETE /dirs —— 笔记本整棵进回收站（cloudjian-dirs-delete-api）。"""
 
 from __future__ import annotations
 

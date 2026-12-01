@@ -1,4 +1,4 @@
-"""POST /dirs —— 新建目录（cloudjian-dirs-create-api）。"""
+"""POST /dirs —— 新建笔记本（cloudjian-dirs-create-api）。"""
 
 from __future__ import annotations
 

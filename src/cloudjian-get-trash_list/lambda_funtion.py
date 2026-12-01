@@ -83,7 +83,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 }
             )
 
-    # 为被单独删除的笔记补出父目录节点，保证回收站树可导航
+    # 为被单独删除的笔记补出父笔记本节点，保证回收站树可导航
     known_paths = {str(entry["path"]) for entry in entries}
     synthetic: list[dict[str, Any]] = []
     for entry in list(entries):

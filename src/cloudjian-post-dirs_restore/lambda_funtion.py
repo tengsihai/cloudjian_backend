@@ -1,4 +1,4 @@
-"""POST /dirs/restore —— 从回收站恢复笔记或目录（cloudjian-dirs-restore-api）。"""
+"""POST /dirs/restore —— 从回收站恢复笔记或笔记本（cloudjian-dirs-restore-api）。"""
 
 from __future__ import annotations
 

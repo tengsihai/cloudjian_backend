@@ -1,4 +1,4 @@
-"""POST /dirs/move —— 移动或重命名目录（cloudjian-dirs-move-api）。"""
+"""POST /dirs/move —— 移动或重命名笔记本（cloudjian-dirs-move-api）。"""
 
 from __future__ import annotations
 

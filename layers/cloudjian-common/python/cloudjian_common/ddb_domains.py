@@ -235,6 +235,30 @@ def query_shares_by_grantee(grantee_uuid: str) -> list[dict[str, Any]]:
     return _query_shares("ByGrantee", "gsi_grantee_pk", f"GRANTEE#{grantee_uuid}")
 
 
+def scan_all_shares() -> list[dict[str, Any]]:
+    table = _table_for(const.ENV_SHARES_TABLE)
+    rows: list[dict[str, Any]] = []
+    start: dict[str, Any] | None = None
+    for _ in range(20):
+        kwargs: dict[str, Any] = {
+            "FilterExpression": "#sk = :sk",
+            "ExpressionAttributeNames": {"#sk": "sk"},
+            "ExpressionAttributeValues": {":sk": _META_SK},
+        }
+        if start:
+            kwargs["ExclusiveStartKey"] = start
+        response = table.scan(**kwargs)
+        rows.extend(
+            share_record_from_item(item)
+            for item in (response.get("Items") or [])
+            if isinstance(item, dict)
+        )
+        start = response.get("LastEvaluatedKey")
+        if not start:
+            break
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # 任务与锁 cloudjian-jobs
 # ---------------------------------------------------------------------------

@@ -1361,6 +1361,10 @@ def _share_inbox_schema() -> Any:
 
 
 def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -> list[dict[str, Any]]:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        if grantee_uuid:
+            return ddbx.query_shares_by_grantee(grantee_uuid)
+        return ddbx.scan_all_shares()
     rows = read_msgpack_rows(const.SHARE_INBOX) or []
     if grantee_uuid is not None:
         rows = [row for row in rows if row.get("grantee_uuid") == grantee_uuid]
@@ -1368,6 +1372,8 @@ def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -
 
 
 def write_share_inbox(rows: Sequence[Mapping[str, Any]]) -> None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return
     write_msgpack_rows(const.SHARE_INBOX, rows)
 
 

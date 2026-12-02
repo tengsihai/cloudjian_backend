@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "layers/cloudjian-common/python"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
@@ -36,6 +37,11 @@ os.environ["CLIENT_ID"] = "client"
 os.environ["API_ID"] = "api"
 os.environ["LAMBDA_ALIAS"] = "live"
 os.environ["JOBS_WORKER_FUNCTION"] = "cloudjian-jobs-run-api"
+os.environ["NOTES_TABLE"] = "cloudjian-notes"
+os.environ["DIRS_TABLE"] = "cloudjian-dirs"
+os.environ["SHARES_TABLE"] = "cloudjian-shares"
+os.environ["JOBS_TABLE"] = "cloudjian-jobs"
+os.environ["USERS_TABLE"] = "cloudjian-users"
 
 
 def load(name: str):
@@ -82,6 +88,9 @@ def main() -> None:
         boto3.client("s3", region_name="ap-northeast-1").create_bucket(
             Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "ap-northeast-1"}
         )
+        from ddb_tables import create_all_tables
+
+        create_all_tables()
         now = common.now_ms()
         common.write_registry(
             [

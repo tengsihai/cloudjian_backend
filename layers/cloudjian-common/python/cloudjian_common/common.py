@@ -244,9 +244,8 @@ def region() -> str:
 
 
 def storage_mode() -> str:
-    """s3 / dual / ddb；未配置或非法值按 s3 处理，保证默认行为不变。"""
-    value = os.environ.get(const.ENV_STORAGE_MODE) or const.STORAGE_MODE_S3
-    return value if value in const.STORAGE_MODES else const.STORAGE_MODE_S3
+    """迁移完成：元数据固定走 DynamoDB，不再读 STORAGE_MODE。"""
+    return const.STORAGE_MODE_DDB
 
 
 def s3() -> Any:

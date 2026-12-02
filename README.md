@@ -63,11 +63,10 @@ cloudjian_backend/
 | `/cloudjian/dynamodb-shares-table` | `SharesTable` | 共享表 |
 | `/cloudjian/dynamodb-jobs-table` | `JobsTable` | 任务与锁表 |
 | `/cloudjian/dynamodb-users-table` | `UsersTable` | 用户/偏好/团队配置表 |
-| `/cloudjian/storage-mode` | `StorageMode` | 存储读写开关 `s3` / `dual` / `ddb` |
 
-函数运行时可见的环境变量**全集只有 13 个**（`DATA_BUCKET`、`CDN_DOMAIN`、`USER_POOL_ID`、
+函数运行时可见的环境变量**全集只有 12 个**（`DATA_BUCKET`、`CDN_DOMAIN`、`USER_POOL_ID`、
 `CLIENT_ID`、`API_ID`、`LAMBDA_ALIAS`、`JOBS_WORKER_FUNCTION`、`NOTES_TABLE`、`DIRS_TABLE`、
-`SHARES_TABLE`、`JOBS_TABLE`、`USERS_TABLE`、`STORAGE_MODE`），`AWS_REGION` 由运行时提供。
+`SHARES_TABLE`、`JOBS_TABLE`、`USERS_TABLE`），`AWS_REGION` 由运行时提供。
 必填、不设默认值、冷启动不读 SSM。
 
 ```
@@ -128,26 +127,10 @@ SSM 契约（`docs/infra/05-SSM参数总线.md`）：
 | `/cloudjian/dynamodb-shares-table` | `SharesTable` |
 | `/cloudjian/dynamodb-jobs-table` | `JobsTable` |
 | `/cloudjian/dynamodb-users-table` | `UsersTable` |
-| `/cloudjian/storage-mode` | `StorageMode` |
 
-函数运行时环境变量全集只有 13 个：`DATA_BUCKET`、`CDN_DOMAIN`、`USER_POOL_ID`、`CLIENT_ID`、`API_ID`、`LAMBDA_ALIAS`、`JOBS_WORKER_FUNCTION`、`NOTES_TABLE`、`DIRS_TABLE`、`SHARES_TABLE`、`JOBS_TABLE`、`USERS_TABLE`、`STORAGE_MODE`。
+函数运行时环境变量全集只有 12 个：`DATA_BUCKET`、`CDN_DOMAIN`、`USER_POOL_ID`、`CLIENT_ID`、`API_ID`、`LAMBDA_ALIAS`、`JOBS_WORKER_FUNCTION`、`NOTES_TABLE`、`DIRS_TABLE`、`SHARES_TABLE`、`JOBS_TABLE`、`USERS_TABLE`。
+元数据固定走 DynamoDB；笔记正文、图片、搜索、导出仍在 S3。
 必填项不设默认值，缺失即初始化失败；密钥类信息走执行角色。
-
-### 笔记 DynamoDB 迁移开关
-
-`STORAGE_MODE` 控制 notes 的索引读写：
-
-| 值 | 读 | 写 |
-|-|-|-|
-| `s3`（默认） | S3 `index.msgpack` / `note_map` | S3 |
-| `dual` | S3 | S3 + DynamoDB `cloudjian-notes` |
-| `ddb` | DynamoDB | DynamoDB（正文仍写 S3） |
-
-回填脚本：
-- `python scripts/backfill_notes_ddb.py`（notes → `cloudjian-notes`）
-- `python scripts/backfill_metadata_ddb.py`（dirs/shares/users/jobs → 其余 4 张表）
-
-两者都幂等，支持 `--dry-run`；先跑 dry-run 核对数量。
 
 ## 新增一个接口
 

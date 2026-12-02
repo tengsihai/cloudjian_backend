@@ -139,11 +139,6 @@ ENV_SHARES_TABLE = "SHARES_TABLE"
 ENV_JOBS_TABLE = "JOBS_TABLE"
 ENV_USERS_TABLE = "USERS_TABLE"
 
-# 存储读写开关：s3（现状）/ dual（双写，读 S3）/ ddb（读 DynamoDB）
-STORAGE_MODE_S3 = "s3"
-STORAGE_MODE_DUAL = "dual"
-STORAGE_MODE_DDB = "ddb"
-
 # ---------------------------------------------------------------------------
 # 枚举
 # ---------------------------------------------------------------------------

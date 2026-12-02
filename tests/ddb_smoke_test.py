@@ -92,7 +92,6 @@ def _row(note_id: str, title: str, category: str, updated: int) -> dict:
 def main() -> None:
     os.environ["AWS_REGION"] = "ap-northeast-1"
     os.environ["NOTES_TABLE"] = TABLE
-    os.environ["STORAGE_MODE"] = "ddb"
     with mock_aws():
         _create_table()
         common.append_index_row("u-me", _row("01JA", "旧笔记", "工作", 1000))

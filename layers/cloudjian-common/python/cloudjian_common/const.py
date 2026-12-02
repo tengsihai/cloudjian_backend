@@ -133,6 +133,14 @@ ENV_CLIENT_ID = "CLIENT_ID"
 ENV_API_ID = "API_ID"
 ENV_LAMBDA_ALIAS = "LAMBDA_ALIAS"
 ENV_JOBS_WORKER_FUNCTION = "JOBS_WORKER_FUNCTION"
+ENV_STORAGE_MODE = "STORAGE_MODE"
+ENV_NOTES_TABLE = "NOTES_TABLE"
+
+# 存储读写开关：s3（现状）/ dual（双写，读 S3）/ ddb（读 DynamoDB）
+STORAGE_MODE_S3 = "s3"
+STORAGE_MODE_DUAL = "dual"
+STORAGE_MODE_DDB = "ddb"
+STORAGE_MODES = (STORAGE_MODE_S3, STORAGE_MODE_DUAL, STORAGE_MODE_DDB)
 
 # ---------------------------------------------------------------------------
 # 枚举

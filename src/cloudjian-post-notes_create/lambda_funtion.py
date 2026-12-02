@@ -110,8 +110,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if etag is None:
         raise common.ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code="SLUG_EXHAUSTED")
 
-    common.put_json(
-        common.note_map_key(owner_uuid, note_id),
+    common.put_note_map(
+        owner_uuid,
+        note_id,
         {
             "schema_version": const.SCHEMA_VERSION,
             "note_id": note_id,

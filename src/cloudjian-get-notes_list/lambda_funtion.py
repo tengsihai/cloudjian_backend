@@ -174,31 +174,51 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     note_share_ids, share_dirs = _own_share_sets(caller_uuid)
 
+    has_more = False
     if scope == "shared":
         rows = _shared_rows(caller_uuid, tag)
+        _sort_rows(rows, sort, locale)
+        total = len(rows)
+        start = (page - 1) * page_size
+        page_rows = rows[start : start + page_size]
+        has_more = total > page * page_size
     else:
-        rows = []
-        for row in common.read_index_rows(caller_uuid, missing_ok=True).values():
-            if str(row.get("state") or "") != const.TARGET_ACTIVE:
-                continue
-            row_category = str(row.get("category_path") if row.get("category_path") is not None else "")
-            if not all_flag and row_category != category_path:
-                continue
-            if tag is not None and tag not in (row.get("tags") or []):
-                continue
-            item = dict(row)
-            item["_owner_uuid"] = caller_uuid
-            item["_owner_name"] = None
-            item["_share_id"] = None
-            item["_level"] = "owner"
-            item["_relative_path"] = row_category
-            item["_share_root_name"] = None
-            rows.append(item)
-
-    _sort_rows(rows, sort, locale)
-    total = len(rows)
-    start = (page - 1) * page_size
-    page_rows = rows[start : start + page_size]
+        # 默认 updated 且无标签：DynamoDB Query Limit 分页，第 1 页只读 page_size 条。
+        fast_page = common.list_note_page(
+            caller_uuid, category_path, all_flag, sort, tag, page, page_size
+        )
+        if fast_page is not None:
+            page_rows, has_more, total = fast_page
+            for row in page_rows:
+                row["_owner_uuid"] = caller_uuid
+                row["_owner_name"] = None
+                row["_share_id"] = None
+                row["_level"] = "owner"
+                row["_relative_path"] = str(row.get("category_path") or "")
+                row["_share_root_name"] = None
+        else:
+            rows = []
+            for row in common.read_index_rows(caller_uuid, missing_ok=True).values():
+                if str(row.get("state") or "") != const.TARGET_ACTIVE:
+                    continue
+                row_category = str(row.get("category_path") if row.get("category_path") is not None else "")
+                if not all_flag and row_category != category_path:
+                    continue
+                if tag is not None and tag not in (row.get("tags") or []):
+                    continue
+                item = dict(row)
+                item["_owner_uuid"] = caller_uuid
+                item["_owner_name"] = None
+                item["_share_id"] = None
+                item["_level"] = "owner"
+                item["_relative_path"] = row_category
+                item["_share_root_name"] = None
+                rows.append(item)
+            _sort_rows(rows, sort, locale)
+            total = len(rows)
+            start = (page - 1) * page_size
+            page_rows = rows[start : start + page_size]
+            has_more = total > page * page_size
 
     items = []
     for row in page_rows:
@@ -245,7 +265,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             "items": items,
             "page": page,
             "page_size": page_size,
-            "has_more": total > page * page_size,
+            "has_more": has_more,
         }
     )
 

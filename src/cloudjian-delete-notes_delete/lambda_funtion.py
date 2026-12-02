@@ -100,11 +100,11 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     new_pointer = dict(pointer)
     new_pointer["state"] = const.TARGET_TRASHED
     new_pointer["updated_at"] = now
-    common.put_json(common.note_map_key(owner_uuid, note_id), new_pointer)
+    common.put_note_map(owner_uuid, note_id, new_pointer)
 
     moved, failed = _move_assets(owner_uuid, note_id, body)
 
-    existing_row = common.read_index_rows(owner_uuid, missing_ok=True).get(note_id, {})
+    existing_row = common.get_note_row(owner_uuid, note_id)
     row = common.note_index_row(
         owner_uuid,
         pointer,

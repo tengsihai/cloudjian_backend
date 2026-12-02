@@ -74,6 +74,8 @@ jobs:
             echo "LAMBDA_ROLE_ARN=$(get /cloudjian/lambda-exec-role-arn)"
             echo "MAINTENANCE_ROLE_ARN=$(get /cloudjian/maintenance-role-arn)"
             echo "LAMBDA_ALIAS=$(get /cloudjian/lambda-alias)"
+            echo "NOTES_TABLE=$(get /cloudjian/dynamodb-notes-table)"
+            echo "STORAGE_MODE=$(get /cloudjian/storage-mode)"
           } >> "$GITHUB_ENV"
 
       - name: Build Lambda layers
@@ -105,6 +107,8 @@ jobs:
               "ApiId=${API_ID}" \
               "JwtAuthorizerId=${JWT_AUTHORIZER_ID}" \
               "LambdaAlias=${LAMBDA_ALIAS}" \
+              "NotesTable=${NOTES_TABLE}" \
+              "StorageMode=${STORAGE_MODE}" \
               "CodeVersion=${GITHUB_SHA}"
 
       # 发布后校验：函数存在、别名指向具体版本、日志保留 30 天。

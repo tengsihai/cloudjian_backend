@@ -636,18 +636,6 @@ def version_key(user_uuid: str, note_id: str, ts: str) -> str:
     return user_key(user_uuid, f"{const.VERSIONS}{note_id}/{ts}.md")
 
 
-def share_key(user_uuid: str, share_id: str) -> str:
-    return user_key(user_uuid, f"{const.SHARES}{share_id}.msgpack")
-
-
-def shares_prefix(user_uuid: str) -> str:
-    return user_key(user_uuid, const.SHARES)
-
-
-def shares_index_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.SHARES_INDEX)
-
-
 def profile_key(user_uuid: str) -> str:
     return user_key(user_uuid, const.PROFILE)
 
@@ -662,14 +650,6 @@ def jobs_prefix(user_uuid: str) -> str:
 
 def lock_key_file(user_uuid: str, lock_key: str) -> str:
     return user_key(user_uuid, f"{const.LOCKS}{lock_key}.json")
-
-
-def index_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.INDEX)
-
-
-def index_delta_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.INDEX_DELTA)
 
 
 def search_base_prefix(user_uuid: str) -> str:
@@ -970,36 +950,6 @@ def delete_doc(key: str, missing_ok: bool = True) -> None:
     delete(key, missing_ok=missing_ok)
 
 
-def exists_doc(key: str) -> bool:
-    return head(key) is not None
-
-
-def read_msgpack_rows(key: str) -> list[dict[str, Any]] | None:
-    value, _ = get_msgpack(key, missing_ok=True)
-    if value is None:
-        return None
-    rows = value.get("rows") if isinstance(value, dict) else value
-    if not isinstance(rows, list):
-        raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED")
-    return [_plain(dict(row)) for row in rows if isinstance(row, Mapping)]
-
-
-def write_msgpack_rows(
-    key: str,
-    rows: Sequence[Mapping[str, Any]],
-    tags: Mapping[str, str] | None = None,
-    if_match: str | None = None,
-    if_none_match: bool = False,
-) -> str | None:
-    return put_msgpack(
-        key,
-        {"schema_version": const.SCHEMA_VERSION, "rows": [dict(row) for row in rows]},
-        if_match=if_match,
-        if_none_match=if_none_match,
-        tags=tags,
-    )
-
-
 def delete(key: str, missing_ok: bool = True) -> None:
     try:
         s3().delete_object(Bucket=bucket(), Key=key)
@@ -1266,15 +1216,6 @@ def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -
 
 def write_share_inbox(rows: Sequence[Mapping[str, Any]]) -> None:
     """DDB 模式下共享记录由 write_share_record 落库，不再维护 S3 收件箱。"""
-
-
-def write_empty_index(user_uuid: str) -> None:
-    """开号预置 0 行全量索引。
-
-    列表读路径不惰性创建，缺文件即 INDEX_MISSING（01-笔记列表 §4.3）；
-    需求 03「开号：笔记本和空索引就绪」要求建号时先落空表，之后写路径只追加 delta。
-    """
-    write_msgpack_rows(index_key(user_uuid), [])
 
 
 # ---------------------------------------------------------------------------

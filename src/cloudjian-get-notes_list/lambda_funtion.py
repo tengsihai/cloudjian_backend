@@ -24,17 +24,8 @@ def _excerpt(owner_uuid: str, note_id: str) -> str:
 
 
 def _active_incoming_shares(caller_uuid: str) -> list[dict[str, Any]]:
-    """收件箱行可能在共享撤销后残留，逐条复核 shares/{owner}/{share_id} 真源。"""
-    records: list[dict[str, Any]] = []
-    for row in common.find_incoming_shares(caller_uuid):
-        owner_uuid = str(row.get("owner_uuid") or "")
-        share_id = str(row.get("share_id") or "")
-        if not owner_uuid or not share_id:
-            continue
-        record, _ = common.get_doc(common.share_key(owner_uuid, share_id), missing_ok=True)
-        if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
-            records.append(record)
-    return records
+    """共享表项即真源，只保留 active 记录。"""
+    return [row for row in common.find_incoming_shares(caller_uuid) if row.get("status") == const.TARGET_ACTIVE]
 
 
 def _shared_rows(caller_uuid: str, tag: str | None) -> list[dict[str, Any]]:
@@ -110,18 +101,15 @@ def _sort_rows(rows: list[dict[str, Any]], sort: str, locale: str) -> list[dict[
 
 
 def _own_share_sets(caller_uuid: str) -> tuple[set[str], set[str]]:
-    index, _ = common.get_doc(common.shares_index_key(caller_uuid), missing_ok=True)
-    items = index.get("items") if isinstance(index, dict) else None
     note_ids: set[str] = set()
     dirs: set[str] = set()
-    if isinstance(items, list):
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            if item.get("target_type") == "note" and item.get("target_note_id"):
-                note_ids.add(str(item["target_note_id"]))
-            elif item.get("target_type") == "dir" and item.get("target_dir"):
-                dirs.add(str(item["target_dir"]))
+    for record in common.list_outgoing_shares(caller_uuid):
+        if record.get("status") != const.TARGET_ACTIVE:
+            continue
+        if record.get("target_type") == "note" and record.get("target_note_id"):
+            note_ids.add(str(record["target_note_id"]))
+        elif record.get("target_type") == "dir" and record.get("target_dir"):
+            dirs.add(str(record["target_dir"]))
     return note_ids, dirs
 
 

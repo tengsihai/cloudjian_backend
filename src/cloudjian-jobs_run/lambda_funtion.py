@@ -688,11 +688,8 @@ def _revoke_shares_for_purge(owner: str, job: Mapping[str, Any]) -> int:
     paths = [str(value) for value in (scope.get("paths") or []) if value]
     now = common.now_ms()
     revoked = 0
-    for item in common.list_all(common.shares_prefix(owner)):
-        if not item["key"].endswith(".msgpack"):
-            continue
-        record, _etag = common.get_doc(item["key"], missing_ok=True)
-        if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
+    for record in common.list_outgoing_shares(owner):
+        if record.get("status") != const.TARGET_ACTIVE:
             continue
         should_revoke = False
         if kind == "all":
@@ -709,15 +706,8 @@ def _revoke_shares_for_purge(owner: str, job: Mapping[str, Any]) -> int:
                 should_revoke = True
         if not should_revoke:
             continue
-        record["status"] = "revoked"
-        record["revoked_at"] = now
-        record["revoked_by"] = owner
-        record["updated_at"] = now
-        common.put_doc(item["key"], record)
-        common.mark_inbox_revoked(str(record.get("share_id") or ""), now)
+        common.revoke_share_record(record, owner, now)
         revoked += 1
-    if revoked:
-        common.refresh_share_index(owner)
     return revoked
 
 
@@ -896,13 +886,9 @@ def _rebuild_note_keys(owner: str) -> list[str]:
 
 
 def _rebuild_reset_user(owner: str) -> None:
-    """scan 起点：清掉权威重扫的临时产物（delta/journals/refs/dirs）。"""
+    """scan 起点：清掉 DDB 笔记索引、refs 与回收站目录，等待从 S3 正文重扫。"""
 
-    common.delete_doc(common.index_delta_key(owner))
     common.clear_ddb_notes(owner)
-    journals = [item["key"] for item in common.list_all(common.user_key(owner, const.INDEX_JOURNALS))]
-    if journals:
-        common.delete_many(journals)
     common.write_refs(owner, {"schema_version": const.SCHEMA_VERSION, "updated_at": common.now_ms(), "refs": {}})
     ddbx.delete_trashed_dirs(owner)
 
@@ -1039,20 +1025,10 @@ def _rebuild_flush_batch(
 
 
 def _rebuild_finalize_user(owner: str) -> None:
-    """delta 合入全量（旧全量损坏按空表处理——重扫结果就是权威）。"""
+    """扫描阶段已逐条写入 DDB；这里幂等回写索引并收敛公开链接视图。"""
 
-    delta, _etag = common.get_doc(common.index_delta_key(owner), missing_ok=True)
-    rows = delta.get("rows") if isinstance(delta, dict) else None
-    if not isinstance(rows, dict):
-        rows = {}
-    common.write_msgpack_rows(common.index_key(owner), list(rows.values()))
+    rows = common.read_index_rows(owner)
     common.write_index_rows_to_ddb(rows.values())
-    common.delete_doc(common.index_delta_key(owner))
-    journals = [item["key"] for item in common.list_all(common.user_key(owner, const.INDEX_JOURNALS))]
-    if journals:
-        common.delete_many(journals)
-
-    common.refresh_share_index(owner)
 
     tokens: list[dict[str, Any]] = []
     for item in common.list_all(const.PUBLINKS):

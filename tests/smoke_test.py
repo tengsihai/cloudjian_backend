@@ -109,7 +109,6 @@ def main() -> None:
             ]
         )
         common.put_json(const.TEAM_CONFIG, {"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN})
-        common.write_msgpack_rows(common.index_key(ADMIN), [])
         common.put_json(common.profile_key(ADMIN), {"schema_version": 1, "ui_lang": "zh-CN", "tz": "Asia/Tokyo", "theme": "light", "editor_mode": "ir", "list_sort": "updated", "page_size": 20, "version": 1, "updated_at": now})
 
         notes_create = load("cloudjian-post-notes_create")

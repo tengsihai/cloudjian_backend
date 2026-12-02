@@ -110,21 +110,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "deleted_at": None,
     }
     try:
-        common.write_empty_index(user_uuid)
-    except Exception as exc:  # noqa: BLE001 - 回滚 Cognito
-        try:
-            cognito.admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)
-        except Exception:  # noqa: BLE001
-            pass
-        raise common.ApiError(500, "INTERNAL_ERROR") from exc
-
-    try:
         common.write_registry(list(rows) + [row])
-    except Exception as exc:  # noqa: BLE001 - 回滚索引与 Cognito
-        try:
-            common.delete(common.index_key(user_uuid))
-        except Exception:  # noqa: BLE001
-            pass
+    except Exception as exc:  # noqa: BLE001 - 回滚 Cognito
         try:
             cognito.admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)
         except Exception:  # noqa: BLE001

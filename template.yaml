@@ -30,6 +30,12 @@ Parameters:
   JwtAuthorizerId:
     Type: String
     Description: JWT 授权器 ID，取 SSM /cloudjian/jwt-authorizer-id
+  NotesTable:
+    Type: String
+    Description: 笔记元数据表，取 SSM /cloudjian/dynamodb-notes-table
+  StorageMode:
+    Type: String
+    Description: 存储读写开关 s3/dual/ddb，取 SSM /cloudjian/storage-mode
   LambdaAlias:
     Type: String
     Default: live
@@ -61,6 +67,8 @@ Globals:
         API_ID: !Ref ApiId
         LAMBDA_ALIAS: !Ref LambdaAlias
         JOBS_WORKER_FUNCTION: !Ref JobsWorkerFunction
+        NOTES_TABLE: !Ref NotesTable
+        STORAGE_MODE: !Ref StorageMode
 
 Resources:
   CommonLayer:

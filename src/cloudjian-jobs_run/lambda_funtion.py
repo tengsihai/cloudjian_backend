@@ -226,7 +226,7 @@ def _job_move_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int,
                     pointer = common.get_note_map(owner, note_id) or {}
                     new_pointer = dict(pointer)
                     new_pointer.update({"key": new_key, "category_path": new_category, "state": const.TARGET_ACTIVE, "updated_at": common.now_ms()})
-                    common.put_json(common.note_map_key(owner, note_id), new_pointer)
+                    common.put_note_map(owner, note_id, new_pointer)
                     _update_index(owner, note_id, new_frontmatter, new_pointer, const.TARGET_ACTIVE, size_bytes=len(body.encode("utf-8")))
                     common.delete(key)
             except Exception:  # noqa: BLE001
@@ -294,7 +294,7 @@ def _trash_one_note(owner: str, key: str) -> None:
     new_pointer = dict(pointer)
     new_pointer["state"] = const.TARGET_TRASHED
     new_pointer["updated_at"] = now
-    common.put_json(common.note_map_key(owner, note_id), new_pointer)
+    common.put_note_map(owner, note_id, new_pointer)
     _move_assets_to_trash(owner, note_id, body)
     _update_index(owner, note_id, frontmatter, new_pointer, const.TARGET_TRASHED, trashed_at=now, size_bytes=len(text.encode("utf-8")))
     common.write_search_delete(
@@ -385,8 +385,9 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
         restored_fm["schema_version"] = const.SCHEMA_VERSION
         key = common.note_key(owner, category, slug)
         _write_note(owner, key, restored_fm, body, if_none_match=True)
-        common.put_json(
-            common.note_map_key(owner, note_id),
+        common.put_note_map(
+            owner,
+            note_id,
             {
                 "schema_version": const.SCHEMA_VERSION,
                 "note_id": note_id,
@@ -672,7 +673,7 @@ def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
         refs.pop(asset_id, None)
     for item in common.list_all(common.user_key(owner, f"{const.ASSETS_TRASH}{note_id}/")):
         common.delete(item["key"])
-    common.delete(common.note_map_key(owner, note_id))
+    common.delete_note_map(owner, note_id)
     common.mark_index_deleted(owner, note_id)
     return freed
 
@@ -899,6 +900,7 @@ def _rebuild_reset_user(owner: str) -> None:
     """scan 起点：清掉权威重扫的临时产物（delta/journals/refs/dirs）。"""
 
     common.delete_doc(common.index_delta_key(owner))
+    common.clear_ddb_notes(owner)
     journals = [item["key"] for item in common.list_all(common.user_key(owner, const.INDEX_JOURNALS))]
     if journals:
         common.delete_many(journals)
@@ -947,8 +949,9 @@ def _rebuild_scan_batch(
         category = str(frontmatter.get("category") or "")
         if is_trash:
             category = str(frontmatter.get("original_category") or category)
-        common.put_json(
-            common.note_map_key(owner, note_id),
+        common.put_note_map(
+            owner,
+            note_id,
             {
                 "schema_version": const.SCHEMA_VERSION,
                 "note_id": note_id,
@@ -1025,6 +1028,7 @@ def _rebuild_finalize_user(owner: str) -> None:
     if not isinstance(rows, dict):
         rows = {}
     common.write_msgpack_rows(common.index_key(owner), list(rows.values()))
+    common.write_index_rows_to_ddb(rows.values())
     common.delete_doc(common.index_delta_key(owner))
     journals = [item["key"] for item in common.list_all(common.user_key(owner, const.INDEX_JOURNALS))]
     if journals:

@@ -93,6 +93,8 @@ def main() -> None:
         ("ClientId", "App Client ID，取 SSM /cloudjian/client-id"),
         ("ApiId", "已有 HTTP API ID，取 SSM /cloudjian/api-id"),
         ("JwtAuthorizerId", "JWT 授权器 ID，取 SSM /cloudjian/jwt-authorizer-id"),
+        ("NotesTable", "笔记元数据表，取 SSM /cloudjian/dynamodb-notes-table"),
+        ("StorageMode", "存储读写开关 s3/dual/ddb，取 SSM /cloudjian/storage-mode"),
     ]
     for name, desc in params:
         add(f"  {name}:")
@@ -129,6 +131,8 @@ def main() -> None:
     add("        API_ID: !Ref ApiId")
     add("        LAMBDA_ALIAS: !Ref LambdaAlias")
     add("        JOBS_WORKER_FUNCTION: !Ref JobsWorkerFunction")
+    add("        NOTES_TABLE: !Ref NotesTable")
+    add("        STORAGE_MODE: !Ref StorageMode")
     add("")
     add("Resources:")
     add("  CommonLayer:")

@@ -28,7 +28,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from . import const
+from . import const, ddb
 
 # ---------------------------------------------------------------------------
 # 错误与响应信封
@@ -241,6 +241,12 @@ def jobs_worker_function() -> str:
 
 def region() -> str:
     return os.environ.get("AWS_REGION") or "ap-northeast-1"
+
+
+def storage_mode() -> str:
+    """s3 / dual / ddb；未配置或非法值按 s3 处理，保证默认行为不变。"""
+    value = os.environ.get(const.ENV_STORAGE_MODE) or const.STORAGE_MODE_S3
+    return value if value in const.STORAGE_MODES else const.STORAGE_MODE_S3
 
 
 def s3() -> Any:
@@ -1583,8 +1589,36 @@ def document_from_bytes(data: bytes) -> tuple[dict[str, Any], str]:
 
 
 def get_note_map(owner_uuid: str, note_id: str) -> dict[str, Any] | None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        item = ddb.get_note_item(note_id)
+        return ddb.note_pointer_from_item(item) if item else None
     value, _ = get_json(note_map_key(owner_uuid, note_id), missing_ok=True)
     return value if isinstance(value, dict) else None
+
+
+def put_note_map(
+    owner_uuid: str,
+    note_id: str,
+    pointer: Mapping[str, Any],
+    if_match: str | None = None,
+    if_none_match: bool = False,
+) -> None:
+    """DDB 模式下 note_map 由笔记项承载，不单独写；dual 仍写 S3。"""
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return
+    put_json(
+        note_map_key(owner_uuid, note_id),
+        pointer,
+        if_match=if_match,
+        if_none_match=if_none_match,
+    )
+
+
+def delete_note_map(owner_uuid: str, note_id: str) -> None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        ddb.delete_note_item(note_id)
+        return
+    delete(note_map_key(owner_uuid, note_id))
 
 
 def get_note(owner_uuid: str, note_id: str, missing_ok: bool = True) -> tuple[dict[str, Any], dict[str, Any], str, str, str | None] | None:
@@ -1613,12 +1647,15 @@ def get_trashed_note(owner_uuid: str, note_id: str) -> tuple[dict[str, Any], str
 def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None) -> dict[str, Any]:
     visibility = str(frontmatter.get("visibility") or "private")
     token = frontmatter.get("public_token")
+    category_path = str(frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path", ""))
+    slug = str(frontmatter.get("slug") or pointer.get("slug") or "")
     return {
         "note_id": str(frontmatter.get("note_id") or pointer.get("note_id")),
         "owner_uuid": owner_uuid,
         "title": str(frontmatter.get("title") or const.DEFAULT_SLUG),
-        "slug": str(frontmatter.get("slug") or pointer.get("slug") or ""),
-        "category_path": str(frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path", "")),
+        "slug": slug,
+        "category_path": category_path,
+        "key": str(pointer.get("key") or note_key(owner_uuid, category_path, slug)),
         "tags": list(frontmatter.get("tags") or []),
         "lang": str(frontmatter.get("lang") or "unknown"),
         "visibility": visibility,
@@ -1670,6 +1707,10 @@ def _scan_all_shares_for_grantee(grantee_uuid: str) -> list[dict[str, Any]]:
 
 
 def find_note_owner(caller_uuid: str, note_id: str) -> str | None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        item = ddb.get_note_item(note_id)
+        owner_uuid = str(item.get("owner_uuid") or "") if item else ""
+        return owner_uuid or None
     if head(note_map_key(caller_uuid, note_id)) is not None:
         return caller_uuid
     incoming = find_incoming_shares(caller_uuid)
@@ -1962,6 +2003,13 @@ def ensure_unique_name(owner_uuid: str, parent_path: str, base_name: str, is_dir
 
 
 def read_index_rows(user_uuid: str, columns: Sequence[str] | None = None, missing_ok: bool = False) -> dict[str, dict[str, Any]]:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        rows: dict[str, dict[str, Any]] = {}
+        for item in ddb.query_all_notes(user_uuid):
+            note_id = str(item.get("note_id") or "")
+            if note_id:
+                rows[note_id] = ddb.note_row_from_item(item)
+        return rows
     full = read_msgpack_rows(index_key(user_uuid))
     if full is None:
         if missing_ok:
@@ -1998,7 +2046,7 @@ def read_index_rows(user_uuid: str, columns: Sequence[str] | None = None, missin
     return rows
 
 
-def append_index_row(user_uuid: str, row: Mapping[str, Any]) -> None:
+def _append_index_row_s3(user_uuid: str, row: Mapping[str, Any]) -> None:
     key = index_delta_key(user_uuid)
     note_id = str(row.get("note_id") or "")
     if not note_id:
@@ -2026,6 +2074,80 @@ def append_index_row(user_uuid: str, row: Mapping[str, Any]) -> None:
         {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "row": dict(row)},
         if_none_match=True,
     )
+
+
+def append_index_row(user_uuid: str, row: Mapping[str, Any]) -> None:
+    """s3：写 index delta；dual：S3 + DynamoDB；ddb：只写 DynamoDB。"""
+    mode = storage_mode()
+    if mode == const.STORAGE_MODE_DDB:
+        ddb.put_note_row(row)
+        return
+    _append_index_row_s3(user_uuid, row)
+    if mode == const.STORAGE_MODE_DUAL:
+        ddb.put_note_row(row)
+
+
+def write_index_rows_to_ddb(rows: Iterable[Mapping[str, Any]]) -> None:
+    if storage_mode() not in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        return
+    for row in rows:
+        ddb.put_note_row(row)
+
+
+def clear_ddb_notes(owner_uuid: str) -> None:
+    if storage_mode() not in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        return
+    ddb.delete_notes_for_owner(owner_uuid)
+
+
+def get_note_row(owner_uuid: str, note_id: str) -> dict[str, Any]:
+    """单篇索引行；DynamoDB 模式走 GetItem，避免为一行读整份索引。"""
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        item = ddb.get_note_item(note_id)
+        if not item or str(item.get("owner_uuid") or "") != owner_uuid:
+            return {}
+        return ddb.note_row_from_item(item)
+    return read_index_rows(owner_uuid, missing_ok=True).get(note_id, {})
+
+
+def list_note_page(
+    owner_uuid: str,
+    category_path: str,
+    all_flag: bool,
+    sort: str,
+    tag: str | None,
+    page: int,
+    page_size: int,
+) -> tuple[list[dict[str, Any]], bool, int] | None:
+    """DynamoDB 默认 updated 分页：Query Limit，第 1 页只读 page_size 条。
+
+    其它排序/标签过滤返回 None，由 handler 回退到原有读全量路径。
+    """
+    if storage_mode() != const.STORAGE_MODE_DDB or sort != "updated" or tag is not None:
+        return None
+    target = page * page_size + 1
+    rows: list[dict[str, Any]] = []
+    start: Mapping[str, Any] | None = None
+    for _ in range(50):
+        remaining = target - len(rows)
+        if remaining <= 0:
+            break
+        items, start = ddb.query_notes(
+            owner_uuid,
+            None if all_flag else category_path,
+            remaining,
+            start,
+        )
+        for item in items:
+            if str(item.get("state") or "") != const.TARGET_ACTIVE:
+                continue
+            rows.append(ddb.note_row_from_item(item))
+        if not start:
+            break
+    offset = (page - 1) * page_size
+    page_rows = rows[offset : offset + page_size]
+    has_more = len(rows) > page * page_size
+    return page_rows, has_more, len(rows)
 
 
 def mark_index_deleted(user_uuid: str, note_id: str) -> None:

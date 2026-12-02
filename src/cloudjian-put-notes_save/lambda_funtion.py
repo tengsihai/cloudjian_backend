@@ -107,7 +107,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             latest = common.head(key)
             raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": (latest or {}).get("etag")}) from exc
 
-    existing_row = common.read_index_rows(owner_uuid, missing_ok=True).get(note_id, {})
+    existing_row = common.get_note_row(owner_uuid, note_id)
     row = common.note_index_row(
         owner_uuid,
         pointer,

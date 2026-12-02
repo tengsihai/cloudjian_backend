@@ -150,6 +150,13 @@ def query_trashed_dirs(owner_uuid: str) -> list[dict[str, Any]]:
     return [dir_meta_from_item(item) for item in (response.get("Items") or []) if isinstance(item, dict)]
 
 
+def delete_trashed_dirs(owner_uuid: str) -> int:
+    metas = query_trashed_dirs(owner_uuid)
+    for meta in metas:
+        delete_dir_item(owner_uuid, str(meta.get("path") or ""))
+    return len(metas)
+
+
 # ---------------------------------------------------------------------------
 # 共享 cloudjian-shares
 # ---------------------------------------------------------------------------
@@ -540,6 +547,12 @@ def get_team_config_item(consistent: bool = True) -> dict[str, Any] | None:
     if not isinstance(item, dict):
         return None
     return _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
+
+
+def delete_team_config_item() -> None:
+    _table_for(const.ENV_USERS_TABLE).delete_item(
+        Key={"pk": "TEAM#CONFIG", "sk": _META_SK}
+    )
 
 
 def put_team_config_item(config: Mapping[str, Any], expected_version: int | None = None) -> bool:

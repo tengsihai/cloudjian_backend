@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from cloudjian_common import common, const
+from cloudjian_common import common, const, ddb_domains as ddbx
 
 
 def _under(path: str, root: str) -> bool:
@@ -58,13 +58,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         category_path = common.validate_category_path(body.get("category_path"), code="DIR_PATH_INVALID")
         if not category_path:
             raise common.ApiError(400, "TRASH_RESTORE_SCOPE_INVALID")
-        dirs_doc, _ = common.get_json(common.trash_dirs_key(user_uuid), missing_ok=True)
-        dirs = (dirs_doc or {}).get("dirs") if isinstance(dirs_doc, dict) else {}
         notes = _trash_notes(user_uuid)
         notes_under = [row for row in notes if _under(row["category"], category_path)]
-        known_dir = isinstance(dirs, dict) and any(
-            isinstance(value, dict) and value.get("path") == category_path for value in dirs.values()
-        )
+        known_dir = any(str(value.get("path") or "") == category_path for value in ddbx.query_trashed_dirs(user_uuid))
         if not known_dir and not notes_under:
             raise common.ApiError(404, "DIR_NOT_FOUND")
         scope_payload["paths"] = [category_path]

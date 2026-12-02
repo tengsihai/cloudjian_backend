@@ -104,11 +104,6 @@ def main() -> int:
         UserPoolId=pool_id, Username=args.username, GroupName="admin"
     )
 
-    try:
-        common.s3().head_object(Bucket=bucket, Key=common.index_key(user_uuid))
-    except ClientError:
-        common.write_empty_index(user_uuid)
-
     now = common.now_ms()
     row = {
         "user_uuid": user_uuid,

@@ -4,17 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from cloudjian_common import common, const
-
-
-def _find_owner_of_share(share_id: str) -> str | None:
-    for prefix in common.list_common_prefixes(const.USERS):
-        owner = prefix[len(const.USERS) :].rstrip("/")
-        if not owner or owner.startswith("_"):
-            continue
-        if common.exists_doc(common.share_key(owner, share_id)):
-            return owner
-    return None
+from cloudjian_common import common
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:

@@ -116,8 +116,6 @@ def main() -> None:
             ]
         )
         common.write_team_config({"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN}, expected_version=None)
-        common.write_msgpack_rows(common.index_key(ADMIN), [])
-        common.write_msgpack_rows(common.index_key(USER), [])
 
         captured: list[tuple[str, str, str]] = []
 
@@ -201,8 +199,7 @@ def main() -> None:
 
         # ---- purge_note（先共享，验证 purge 会撤销共享）----
         shared_id = common.new_ulid()
-        common.put_doc(
-            common.share_key(ADMIN, shared_id),
+        common.write_share_record(
             {
                 "schema_version": 1, "share_id": shared_id, "owner_uuid": ADMIN, "owner_name": "admin",
                 "grantee_uuid": USER, "grantee_name": "u2", "target_type": "note",
@@ -210,15 +207,7 @@ def main() -> None:
                 "status": "active", "created_at": common.now_ms(), "updated_at": common.now_ms(),
                 "revoked_at": None, "revoked_by": None,
             },
-            if_none_match=True,
         )
-        common.refresh_share_index(ADMIN)
-        common.upsert_share_inbox({
-            "share_id": shared_id, "owner_uuid": ADMIN, "owner_name": "admin", "grantee_uuid": USER,
-            "grantee_name": "u2", "target_type": "note", "target_note_id": public_note_id,
-            "target_dir": None, "level": "read", "status": "active",
-            "created_at": common.now_ms(), "updated_at": common.now_ms(), "revoked_at": None,
-        })
         status, payload = call(notes_delete, event(ADMIN, "DELETE", params={"note_id": public_note_id}))
         check(status == 200, "delete public note")
         status, payload = call(purge, event(ADMIN, "POST", body={"scope": "note", "note_ids": [public_note_id]}))
@@ -228,7 +217,7 @@ def main() -> None:
         check(common.get_job(ADMIN, purge_job)["status"] == "done", "purge_note job done")
         check(common.get_note_map(ADMIN, public_note_id) is None, "note_map removed")
         check(common.get_object(common.trash_key(ADMIN, public_note_id), missing_ok=True) is None, "trash snapshot removed")
-        revoked_share, _etag = common.get_doc(common.share_key(ADMIN, shared_id), missing_ok=True)
+        revoked_share = common.get_share_record(ADMIN, shared_id)
         check(isinstance(revoked_share, dict) and revoked_share.get("status") == "revoked", "purge revokes shares")
 
         # ---- export_dir ----
@@ -256,9 +245,7 @@ def main() -> None:
 
         # ---- rebuild_index：删全量索引 + note_map 后重建 ----
         rebuild_trigger = load("cloudjian-post-admin_index_rebuild")
-        common.delete(common.index_key(ADMIN))
-        common.delete(common.index_delta_key(ADMIN))
-        common.delete(common.note_map_key(ADMIN, note_id))
+        common.delete_note_map(ADMIN, note_id)
         status, payload = call(rebuild_trigger, event(ADMIN, "POST", body={"user_uuid": ADMIN}))
         check(status == 202, "trigger rebuild_index")
         rb_job = payload["body"]["job_id"]

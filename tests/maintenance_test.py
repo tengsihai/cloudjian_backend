@@ -78,8 +78,6 @@ def main() -> None:
                 },
             ]
         )
-        common.write_msgpack_rows(common.index_key(ADMIN), [])
-
         # 一条 active 共享 + 一条 revoked 共享
         for share_id, status in (("01M8AAAA000000000000000001", "active"), ("01M8AAAA000000000000000002", "revoked")):
             common.write_share_record(

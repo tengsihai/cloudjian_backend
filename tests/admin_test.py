@@ -160,7 +160,6 @@ def main() -> None:
         check(status == 201, "admin create user")
         new_uuid = payload["body"]["user_uuid"]
         check(common.registry_row(new_uuid)["status"] == "active", "registry row added")
-        check(common.head(common.index_key(new_uuid)) is not None, "empty index seeded at create")
         check(common.read_index_rows(new_uuid) == {}, "empty index has zero rows")
         check(fake_cognito.passwords[-1] == ("newuser", True), "create sets permanent password")
 

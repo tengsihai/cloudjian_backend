@@ -16,6 +16,17 @@ def _validate_field(name: str, value: Any) -> Any:
         if value not in _UI_LANG_ALIASES:
             raise common.ApiError(400, "PROFILE_FIELD_INVALID")
         return _UI_LANG_ALIASES[value]
+    if name == "nickname":
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise common.ApiError(400, "PROFILE_FIELD_INVALID")
+        nickname = value.strip()
+        if not nickname:
+            return None
+        if len(nickname) > const.MAX_NICKNAME_LEN or common.has_control(nickname):
+            raise common.ApiError(400, "PROFILE_FIELD_INVALID")
+        return nickname
     if name == "tz":
         if not isinstance(value, str) or not value:
             raise common.ApiError(400, "PROFILE_FIELD_INVALID")
@@ -55,7 +66,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     caller = common.auth_guard(event)
     user_uuid = caller["user_uuid"]
     body = common.parse_json_body(event)
-    allowed = ("ui_lang", "tz", "theme", "editor_mode", "list_sort", "page_size", "avatar")
+    allowed = ("ui_lang", "nickname", "tz", "theme", "editor_mode", "list_sort", "page_size", "avatar")
     updates: dict[str, Any] = {}
     for name in allowed:
         if name in body:
@@ -97,6 +108,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     return common.ok(
         {
             "ui_lang": updated.get("ui_lang"),
+            "nickname": updated.get("nickname"),
             "tz": updated.get("tz"),
             "theme": updated.get("theme"),
             "editor_mode": updated.get("editor_mode"),

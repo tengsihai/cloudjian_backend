@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
   cloudjian_backend —— 云笺后端 Lambda 工程。
-  45 个函数（43 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、
+  49 个函数（47 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、
   调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。
 
 Parameters:
@@ -364,6 +364,112 @@ Resources:
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref NotesDeleteAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  NotesMove:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-notes-move-api
+      CodeUri: src/cloudjian-post-notes_move/
+      Role: !Ref LambdaRoleArn
+
+  NotesMoveLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NotesMove}"
+      RetentionInDays: 30
+
+  NotesMoveVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesMove
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  NotesMoveAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesMove
+      FunctionVersion: !GetAtt NotesMoveVersion.Version
+      Name: !Ref LambdaAlias
+
+  NotesMoveIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-notes-move-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  NotesMoveRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /notes/{note_id}/move"
+      Target: !Sub "integrations/${NotesMoveIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  NotesMovePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref NotesMoveAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  NotesCopy:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-notes-copy-api
+      CodeUri: src/cloudjian-post-notes_copy/
+      Role: !Ref LambdaRoleArn
+
+  NotesCopyLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NotesCopy}"
+      RetentionInDays: 30
+
+  NotesCopyVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref NotesCopy
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  NotesCopyAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref NotesCopy
+      FunctionVersion: !GetAtt NotesCopyVersion.Version
+      Name: !Ref LambdaAlias
+
+  NotesCopyIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-notes-copy-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  NotesCopyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /notes/{note_id}/copy"
+      Target: !Sub "integrations/${NotesCopyIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  NotesCopyPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref NotesCopyAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -2430,6 +2536,59 @@ Resources:
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref ProfilePasswordAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  ProfileAccessLogs:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-profile-access-logs-api
+      CodeUri: src/cloudjian-get-profile_access_logs/
+      Role: !Ref LambdaRoleArn
+
+  ProfileAccessLogsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProfileAccessLogs}"
+      RetentionInDays: 30
+
+  ProfileAccessLogsVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfileAccessLogs
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  ProfileAccessLogsAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfileAccessLogs
+      FunctionVersion: !GetAtt ProfileAccessLogsVersion.Version
+      Name: !Ref LambdaAlias
+
+  ProfileAccessLogsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-profile-access-logs-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ProfileAccessLogsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /profile/access-logs"
+      Target: !Sub "integrations/${ProfileAccessLogsIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ProfileAccessLogsPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProfileAccessLogsAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"

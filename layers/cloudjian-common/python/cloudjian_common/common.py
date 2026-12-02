@@ -1181,8 +1181,58 @@ def client_ip(event: Mapping[str, Any]) -> str | None:
     return text[:45] or None
 
 
+_IP_REGION_RULES: tuple[tuple[str, str], ...] = (
+    ("203.0.113.", "日本 · 东京"),
+    ("198.51.100.", "中国 · 上海"),
+    ("192.0.2.", "中国 · 北京"),
+    ("100.64.", "中国 · 深圳"),
+)
+
+_PRIVATE_PREFIXES = ("10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
+
+
+def region_of_ip(ip: str | None) -> str:
+    """离线 IP 归属地：只覆盖演示网段与内网，未命中返回「未知地区」。
+
+    服务端不做外部地理查询；该值只作展示，不能用于安全判定。
+    """
+    value = str(ip or "").strip()
+    if not value:
+        return "未知地区"
+    if value in ("127.0.0.1", "::1"):
+        return "本机"
+    if value.startswith(_PRIVATE_PREFIXES):
+        return "内网"
+    for prefix, region in _IP_REGION_RULES:
+        if value.startswith(prefix):
+            return region
+    return "未知地区"
+
+
+def client_app(event: Mapping[str, Any]) -> str:
+    """按 User-Agent 归类访问端。"""
+    ua = str(header(event, "User-Agent") or "").lower()
+    if "cloudjian-desktop" in ua:
+        return "桌面端"
+    if "android" in ua:
+        return "Android"
+    if "iphone" in ua or "ipad" in ua or "ios" in ua:
+        return "iOS"
+    return "Web"
+
+
+def _access_log_entry(event: Mapping[str, Any], iat_ms: int, ip: str | None) -> dict[str, Any]:
+    return {
+        "log_id": new_ulid(),
+        "app": client_app(event),
+        "accessed_at": int(iat_ms),
+        "ip": ip,
+        "location": region_of_ip(ip),
+    }
+
+
 def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip: str | None = None) -> None:
-    """把 AccessToken 的 iat 与来源 IP 记为最近登录。
+    """把 AccessToken 的 iat 与来源 IP 记为最近登录，并追加一条访问记录。
 
     iat 前进时写一次；同一 iat 但注册表里还没有 IP 时补写一次（兼容先上时间、后上 IP 的过渡）。
     同一会话的后续请求 iat 不变且已有 IP，不再写。写失败只记日志，不阻断本次请求。
@@ -1192,15 +1242,24 @@ def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip:
         if not item:
             return
         last = int(item.get("last_login_at") or 0)
+        logs = [entry for entry in (item.get("access_logs") or []) if isinstance(entry, dict)]
         if last < iat_ms:
             item["last_login_at"] = iat_ms
             item["last_login_ip"] = ip
+            logs.insert(0, _access_log_entry(event, iat_ms, ip))
+            item["access_logs"] = logs[: const.ACCESS_LOG_LIMIT]
         elif last == iat_ms and ip and not item.get("last_login_ip"):
             item["last_login_ip"] = ip
+            if logs and int(logs[0].get("accessed_at") or 0) == iat_ms:
+                logs[0]["ip"] = ip
+                logs[0]["location"] = region_of_ip(ip)
+            else:
+                logs.insert(0, _access_log_entry(event, iat_ms, ip))
+                item["access_logs"] = logs[: const.ACCESS_LOG_LIMIT]
         else:
             return
         ddbx.put_registry_row(item)
-        attach_log(event, last_login_at=iat_ms, last_login_ip=ip)
+        attach_log(event, last_login_at=iat_ms, last_login_ip=ip, access_logs=len(logs))
     except Exception as exc:  # 最近登录只是展示信息
         attach_log(event, last_login_error=type(exc).__name__)
 
@@ -2209,6 +2268,7 @@ def write_profile(
 
 _PROFILE_DEFAULTS = {
     "ui_lang": "zh-CN",
+    "nickname": None,
     "tz": "Asia/Tokyo",
     "theme": "light",
     "editor_mode": "ir",

@@ -40,6 +40,8 @@ SHARE_CANDIDATE_PAGE_SIZE_MAX = 50
 MAX_TITLE_LEN = 200
 MAX_TAGS = 20
 MAX_TAG_LEN = 24
+MAX_NICKNAME_LEN = 24
+ACCESS_LOG_LIMIT = 20
 MAX_PATH_DEPTH = 8
 MAX_SEGMENT_LEN = 64
 MAX_PATH_BYTES = 512
@@ -181,6 +183,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "NOTE_FORBIDDEN": (403, "没有该笔记的写权限"),
     "NOTE_NOT_FOUND": (404, "笔记不存在或已删除"),
     "NOTE_CONFLICT": (412, "笔记已被他人修改，请处理冲突后再保存"),
+    "NOTE_MOVE_SAME_DIR": (400, "笔记已在该笔记本中"),
     "NOTE_VISIBILITY_FORBIDDEN": (400, "团队已开启强制私有，无法公开"),
     "NOTE_ROLLBACK_FORBIDDEN": (403, "没有回滚权限"),
     "DELETE_CONFLICT": (409, "笔记已被删除，无法继续操作"),

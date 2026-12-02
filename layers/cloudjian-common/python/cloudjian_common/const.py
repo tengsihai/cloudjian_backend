@@ -211,6 +211,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "DIR_EXISTS": (409, "笔记本已存在"),
     "DIR_FORBIDDEN": (403, "没有该笔记本的操作权限"),
     "DIR_MOVE_INTO_SELF": (400, "不能移动到自身子笔记本"),
+    "DIR_NESTING_NOT_ALLOWED": (400, "笔记本不支持嵌套"),
     # 共享
     "SHARE_PARAM_INVALID": (400, "参数不合法"),
     "SHARE_FORBIDDEN": (403, "没有该共享的访问权限"),

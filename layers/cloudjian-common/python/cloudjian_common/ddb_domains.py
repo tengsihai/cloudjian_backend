@@ -542,6 +542,12 @@ def get_team_config_item(consistent: bool = True) -> dict[str, Any] | None:
     return _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
 
 
+def delete_team_config_item() -> None:
+    _table_for(const.ENV_USERS_TABLE).delete_item(
+        Key={"pk": "TEAM#CONFIG", "sk": _META_SK}
+    )
+
+
 def put_team_config_item(config: Mapping[str, Any], expected_version: int | None = None) -> bool:
     kwargs: dict[str, Any] = {"Item": team_config_item_from_doc(config)}
     if expected_version is None:

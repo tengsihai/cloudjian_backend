@@ -167,28 +167,7 @@ def _restore_assets_for_note(user_uuid: str, note_id: str, body: str, visibility
 
 
 def _ensure_dir(user_uuid: str, category_path: str, created_by: str) -> None:
-    if not category_path:
-        return
-    parts = category_path.split("/")
-    for index in range(1, len(parts) + 1):
-        current = "/".join(parts[:index])
-        if common.head(common.dir_meta_key(user_uuid, current)) is not None:
-            continue
-        now = common.now_ms()
-        common.put_json(
-            common.dir_meta_key(user_uuid, current),
-            {
-                "schema_version": const.SCHEMA_VERSION,
-                "path": current,
-                "name": parts[index - 1],
-                _DESC_KEY: None,
-                "created_at": now,
-                "updated_at": now,
-                "created_by": created_by,
-                "shared_with": None,
-            },
-            if_none_match=True,
-        )
+    common.ensure_ancestor_dirs(user_uuid, category_path, created_by)
 
 
 # ---------------------------------------------------------------------------
@@ -1118,7 +1097,7 @@ def _find_job_owner(job_id: str) -> str | None:
         owner = prefix[len(const.USERS) :].rstrip("/")
         if not owner or owner.startswith("_"):
             continue
-        if common.exists_doc(common.job_key(owner, job_id)):
+        if common.get_job(owner, job_id) is not None:
             return owner
     return None
 
@@ -1155,7 +1134,7 @@ def _finalize(owner: str, job: dict[str, Any], failed_keys: list[str], result: d
     updated["result"] = result or None
     updated["completed_at"] = now
     updated["updated_at"] = now
-    common.put_doc(common.job_key(owner, str(job["job_id"])), updated, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    common.write_job(updated)
     lock_value = _job_lock_value(job, owner)
     if lock_value:
         common.release_lock(owner, lock_value, str(job["job_id"]))
@@ -1207,7 +1186,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         updated["status"] = const.JOB_STATUS_FAILED
         updated["error"] = {"code": "JOB_FAILED", "message": "任务执行失败", "failed_keys": []}
         updated["updated_at"] = common.now_ms()
-        common.put_doc(common.job_key(owner, job_id), updated, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+        common.write_job(updated)
         lock_value = _job_lock_value(job, owner)
         if lock_value:
             common.release_lock(owner, lock_value, job_id)
@@ -1234,7 +1213,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         updated["result"] = result
     if failed:
         updated["error"] = {"code": "JOB_PARTIAL", "message": "部分对象处理失败", "failed_keys": all_failed[:MAX_FAILED_KEYS]}
-    common.put_doc(common.job_key(owner, job_id), updated, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    common.write_job(updated)
 
     if not done:
         try:

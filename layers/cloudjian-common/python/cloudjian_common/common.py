@@ -1266,9 +1266,12 @@ def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip:
 
 
 def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -> list[dict[str, Any]]:
-    if grantee_uuid:
-        return ddbx.query_shares_by_grantee(grantee_uuid)
-    return ddbx.scan_all_shares()
+    rows = (
+        ddbx.query_shares_by_grantee(grantee_uuid)
+        if grantee_uuid
+        else ddbx.scan_all_shares()
+    )
+    return [row for row in rows if row.get("status") == const.TARGET_ACTIVE]
 
 
 def write_share_inbox(rows: Sequence[Mapping[str, Any]]) -> None:
@@ -1997,6 +2000,10 @@ def update_job(owner_uuid: str, job: Mapping[str, Any], **fields: Any) -> dict[s
 
 def delete_job(owner_uuid: str, job_id: str) -> None:
     ddbx.delete_job_doc(job_id)
+
+
+def write_job(job: Mapping[str, Any]) -> None:
+    ddbx.put_job_doc(job)
 
 
 def invoke_job_worker(job_id: str, reason: str = "start", owner_uuid: str | None = None) -> None:

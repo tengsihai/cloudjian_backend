@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "layers/cloudjian-common/python"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
@@ -35,6 +36,11 @@ os.environ["USER_POOL_ID"] = "pool"
 os.environ["CLIENT_ID"] = "client"
 os.environ["API_ID"] = "api"
 os.environ["LAMBDA_ALIAS"] = "live"
+os.environ["NOTES_TABLE"] = "cloudjian-notes"
+os.environ["DIRS_TABLE"] = "cloudjian-dirs"
+os.environ["SHARES_TABLE"] = "cloudjian-shares"
+os.environ["JOBS_TABLE"] = "cloudjian-jobs"
+os.environ["USERS_TABLE"] = "cloudjian-users"
 os.environ["JOBS_WORKER_FUNCTION"] = "cloudjian-jobs-run-api"
 
 
@@ -87,6 +93,9 @@ def main() -> None:
         boto3.client("s3", region_name="ap-northeast-1").create_bucket(
             Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "ap-northeast-1"}
         )
+        from ddb_tables import create_all_tables
+
+        create_all_tables()
         pool_id = boto3.client("cognito-idp", region_name="ap-northeast-1").create_user_pool(PoolName="cloudjian")["UserPool"]["Id"]
         os.environ["USER_POOL_ID"] = pool_id
         now = common.now_ms()
@@ -106,7 +115,7 @@ def main() -> None:
                 },
             ]
         )
-        common.put_json(const.TEAM_CONFIG, {"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN})
+        common.write_team_config({"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN}, expected_version=None)
         common.write_msgpack_rows(common.index_key(ADMIN), [])
         common.write_msgpack_rows(common.index_key(USER), [])
 

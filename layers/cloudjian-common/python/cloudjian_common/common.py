@@ -1728,11 +1728,12 @@ def list_dir_metas(owner_uuid: str, category_path: str = "") -> list[dict[str, A
 
 
 def list_dir_meta_paths(owner_uuid: str, category_path: str = "") -> dict[str, int]:
-    """只列本层目录的路径与最后修改时间，不逐个 GET。"""
+    """列出目录子树内所有笔记本的路径与最后修改时间，不逐个 GET。"""
+    prefix = f"{category_path}/" if category_path else ""
     return {
         str(meta.get("path") or ""): int(meta.get("updated_at") or 0)
-        for meta in ddbx.query_child_dirs(owner_uuid, category_path)
-        if meta.get("path")
+        for meta in ddbx.query_active_dirs(owner_uuid)
+        if meta.get("path") and (not prefix or str(meta.get("path")).startswith(prefix))
     }
 
 

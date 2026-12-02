@@ -137,6 +137,16 @@ def main() -> None:
         status, payload = call(dirs_list, event(ADMIN, "GET", query={"path": ""}))
         check(status == 200 and any(item["name"] == "工作" for item in payload["body"]["items"]), "list dirs")
 
+        status, payload = call(dirs_create, event(ADMIN, "POST", body={"path": "工作", "name": "2026"}))
+        check(status == 201 and payload["body"]["path"] == "工作/2026", "create nested dir")
+        status, payload = call(dirs_list, event(ADMIN, "GET", query={"path": "工作"}))
+        check(status == 200 and any(item["name"] == "2026" for item in payload["body"]["items"]), "list nested dirs")
+        status, payload = call(dirs_list, event(ADMIN, "GET", query={"path": ""}))
+        check(
+            status == 200 and any(item["name"] == "工作" and item["has_children"] for item in payload["body"]["items"]),
+            "top-level dir reports children",
+        )
+
         status, payload = call(
             notes_create,
             event(ADMIN, "POST", body={"title": "无笔记本", "category_path": "尚未创建", "content": "x"}),

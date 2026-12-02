@@ -141,6 +141,38 @@ def query_child_dirs(owner_uuid: str, parent_path: str = "") -> list[dict[str, A
     return [dir_meta_from_item(item) for item in (response.get("Items") or []) if isinstance(item, dict)]
 
 
+def query_active_dirs(owner_uuid: str) -> list[dict[str, Any]]:
+    """列出该用户全部有效笔记本（含所有层级）。
+
+    表的主键是 `DIR#{owner}#{path}`，没有 ByOwner GSI，只能 Scan 后按 pk 前缀过滤；
+    规模在百人级、目录表很小，一次 Scan 可接受。
+    """
+    table = _table_for(const.ENV_DIRS_TABLE)
+    rows: list[dict[str, Any]] = []
+    start: dict[str, Any] | None = None
+    for _ in range(20):
+        kwargs: dict[str, Any] = {
+            "FilterExpression": "begins_with(#pk, :prefix) AND #state = :state",
+            "ExpressionAttributeNames": {"#pk": "pk", "#state": "state"},
+            "ExpressionAttributeValues": {
+                ":prefix": f"DIR#{owner_uuid}#",
+                ":state": const.TARGET_ACTIVE,
+            },
+        }
+        if start:
+            kwargs["ExclusiveStartKey"] = start
+        response = table.scan(**kwargs)
+        rows.extend(
+            dir_meta_from_item(item)
+            for item in (response.get("Items") or [])
+            if isinstance(item, dict)
+        )
+        start = response.get("LastEvaluatedKey")
+        if not start:
+            break
+    return rows
+
+
 def query_trashed_dirs(owner_uuid: str) -> list[dict[str, Any]]:
     response = _table_for(const.ENV_DIRS_TABLE).query(
         IndexName="ByTrash",

@@ -28,7 +28,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from . import const, ddb
+from . import const, ddb, ddb_domains as ddbx
 
 # ---------------------------------------------------------------------------
 # 错误与响应信封
@@ -1246,14 +1246,28 @@ def _registry_schema() -> Any:
 
 
 def read_registry() -> list[dict[str, Any]] | None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return ddbx.scan_registry_rows() or None
     return read_msgpack_rows(const.REGISTRY) or None
 
 
 def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
-    write_msgpack_rows(const.REGISTRY, rows)
+    mode = storage_mode()
+    if mode != const.STORAGE_MODE_DDB:
+        write_msgpack_rows(const.REGISTRY, rows)
+    if mode in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        keep = {str(row.get("user_uuid") or "") for row in rows}
+        existing = {str(row.get("user_uuid") or "") for row in ddbx.scan_registry_rows()}
+        for row in rows:
+            ddbx.put_registry_row(row)
+        for user_uuid in existing - keep:
+            if user_uuid:
+                ddbx.delete_registry_item(user_uuid)
 
 
 def registry_row(user_uuid: str) -> dict[str, Any] | None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return ddbx.get_registry_item(user_uuid)
     rows = read_registry() or []
     for row in rows:
         if row.get("user_uuid") == user_uuid:
@@ -1291,6 +1305,21 @@ def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip:
     同一会话的后续请求 iat 不变且已有 IP，不再写。写失败只记日志，不阻断本次请求。
     """
     try:
+        if storage_mode() == const.STORAGE_MODE_DDB:
+            item = ddbx.get_registry_item(user_uuid)
+            if not item:
+                return
+            last = int(item.get("last_login_at") or 0)
+            if last < iat_ms:
+                item["last_login_at"] = iat_ms
+                item["last_login_ip"] = ip
+            elif last == iat_ms and ip and not item.get("last_login_ip"):
+                item["last_login_ip"] = ip
+            else:
+                return
+            ddbx.put_registry_row(item)
+            attach_log(event, last_login_at=iat_ms, last_login_ip=ip)
+            return
         rows = read_registry() or []
         for item in rows:
             if item.get("user_uuid") != user_uuid:
@@ -1672,7 +1701,117 @@ def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Map
     }
 
 
+def list_incoming_shares(grantee_uuid: str) -> list[dict[str, Any]]:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return ddbx.query_shares_by_grantee(grantee_uuid)
+    inbox = read_share_inbox(grantee_uuid)
+    records: list[dict[str, Any]] = []
+    for row in inbox:
+        owner = str(row.get("owner_uuid") or "")
+        share_id = str(row.get("share_id") or "")
+        if not owner or not share_id:
+            continue
+        record, _ = get_doc(share_key(owner, share_id), missing_ok=True)
+        if isinstance(record, dict):
+            record = dict(record)
+            record["owner_name"] = record.get("owner_name") or row.get("owner_name")
+            records.append(record)
+    return records
+
+
+def list_outgoing_shares(owner_uuid: str) -> list[dict[str, Any]]:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return ddbx.query_shares_by_owner(owner_uuid)
+    records: list[dict[str, Any]] = []
+    for item in list_all(shares_prefix(owner_uuid)):
+        key = item["key"]
+        if not key.endswith(".msgpack"):
+            continue
+        record, _ = get_doc(key, missing_ok=True)
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def find_existing_share(
+    owner_uuid: str,
+    grantee_uuid: str,
+    target_type: str,
+    target_note_id: str | None,
+    target_dir: str | None,
+) -> str | None:
+    for record in list_outgoing_shares(owner_uuid):
+        if record.get("status") != const.TARGET_ACTIVE:
+            continue
+        if record.get("grantee_uuid") != grantee_uuid or record.get("target_type") != target_type:
+            continue
+        if target_type == "note" and record.get("target_note_id") == target_note_id:
+            return str(record.get("share_id") or "")
+        if target_type == "dir" and record.get("target_dir") == target_dir:
+            return str(record.get("share_id") or "")
+    return None
+
+
+def get_share_record(owner_uuid: str, share_id: str) -> dict[str, Any] | None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return ddbx.get_share_record(share_id)
+    record, _ = get_doc(share_key(owner_uuid, share_id), missing_ok=True)
+    return record if isinstance(record, dict) else None
+
+
+def find_share(share_id: str) -> dict[str, Any] | None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return ddbx.get_share_record(share_id)
+    for prefix in list_common_prefixes(const.USERS):
+        owner = prefix[len(const.USERS) :].rstrip("/")
+        if not owner or owner.startswith("_"):
+            continue
+        record, _ = get_doc(share_key(owner, share_id), missing_ok=True)
+        if isinstance(record, dict):
+            return record
+    return None
+
+
+def write_share_record(
+    record: Mapping[str, Any],
+    if_none_match: bool = False,
+    ttl: int | None = None,
+) -> None:
+    mode = storage_mode()
+    if mode != const.STORAGE_MODE_DDB:
+        put_doc(
+            share_key(str(record.get("owner_uuid") or ""), str(record.get("share_id") or "")),
+            dict(record),
+            if_none_match=if_none_match,
+        )
+    if mode in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        ddbx.put_share_record(record, ttl)
+
+
+def revoke_share_record(record: Mapping[str, Any], revoked_by: str, now: int) -> dict[str, Any]:
+    updated = dict(record)
+    updated["status"] = "revoked"
+    updated["revoked_at"] = now
+    updated["revoked_by"] = revoked_by
+    updated["updated_at"] = now
+    owner_uuid = str(updated.get("owner_uuid") or "")
+    mode = storage_mode()
+    if mode != const.STORAGE_MODE_DDB:
+        put_doc(
+            share_key(owner_uuid, str(updated.get("share_id") or "")),
+            updated,
+            tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D},
+        )
+        refresh_share_index(owner_uuid)
+        mark_inbox_revoked(str(updated.get("share_id") or ""), now)
+    if mode in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        ddbx.put_share_record(updated, ttl=now + const.RETENTION_MS)
+    return updated
+
+
 def find_incoming_shares(caller_uuid: str) -> list[dict[str, Any]]:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return list_incoming_shares(caller_uuid)
     rows = read_share_inbox(caller_uuid)
     if rows:
         return rows
@@ -1738,6 +1877,42 @@ def share_access_detail(
     """
     if caller_uuid == owner_uuid:
         return {"level": "owner", "share_id": None, "revoked": False, "target_type": None, "target_dir": None}
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        level = None
+        share_id = None
+        target_type = None
+        target_dir = None
+        revoked = False
+        for record in ddbx.query_shares_by_grantee(caller_uuid):
+            if record.get("owner_uuid") != owner_uuid:
+                continue
+            rtype = record.get("target_type")
+            if rtype == "note" and record.get("target_note_id") == note_id:
+                matched = True
+                rdir = None
+            elif rtype == "dir" and record.get("target_dir"):
+                rdir = str(record.get("target_dir"))
+                matched = category_path == rdir or category_path.startswith(rdir + "/")
+            else:
+                continue
+            if not matched:
+                continue
+            if record.get("status") == const.TARGET_ACTIVE:
+                candidate = str(record.get("level") or "read")
+                if candidate == "edit" or level is None:
+                    level = "edit" if candidate == "edit" else "read"
+                    share_id = str(record.get("share_id") or "")
+                    target_type = str(rtype or "") or None
+                    target_dir = rdir
+            else:
+                revoked = True
+        return {
+            "level": level,
+            "share_id": share_id,
+            "revoked": revoked,
+            "target_type": target_type,
+            "target_dir": target_dir,
+        }
     level: str | None = None
     share_id: str | None = None
     target_type: str | None = None
@@ -1847,6 +2022,19 @@ def require_note_access(
 def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool = True) -> tuple[str | None, str | None]:
     """共享笔记本写入：返回 (owner_uuid, share_id)。"""
 
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        for record in ddbx.query_shares_by_grantee(caller_uuid):
+            if record.get("target_type") != "dir" or record.get("status") != const.TARGET_ACTIVE:
+                continue
+            target_dir = str(record.get("target_dir") or "")
+            if not target_dir:
+                continue
+            if not (category_path == target_dir or category_path.startswith(target_dir + "/")):
+                continue
+            if need_edit and record.get("level") != "edit":
+                continue
+            return str(record.get("owner_uuid") or ""), str(record.get("share_id") or "")
+        return None, None
     best_owner: str | None = None
     best_share: str | None = None
     for row in find_incoming_shares(caller_uuid):
@@ -1869,6 +2057,8 @@ def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool =
 
 
 def refresh_share_index(owner_uuid: str) -> None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return
     items: list[dict[str, Any]] = []
     for item in list_all(shares_prefix(owner_uuid)):
         key = item["key"]
@@ -1895,6 +2085,8 @@ def refresh_share_index(owner_uuid: str) -> None:
 
 
 def upsert_share_inbox(row: Mapping[str, Any]) -> None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return
     rows = read_share_inbox()
     target = str(row.get("share_id") or "")
     updated: list[dict[str, Any]] = []
@@ -1911,6 +2103,8 @@ def upsert_share_inbox(row: Mapping[str, Any]) -> None:
 
 
 def mark_inbox_revoked(share_id: str, revoked_at: int) -> None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return
     rows = read_share_inbox()
     changed = False
     for row in rows:
@@ -1931,15 +2125,26 @@ def mark_inbox_revoked(share_id: str, revoked_at: int) -> None:
 def dir_exists(owner_uuid: str, category_path: str) -> bool:
     if not category_path:
         return True
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        item = ddbx.get_dir_item(owner_uuid, category_path)
+        return bool(item and item.get("state") == const.TARGET_ACTIVE)
     return head(dir_meta_key(owner_uuid, category_path)) is not None
 
 
 def dir_meta(owner_uuid: str, category_path: str) -> tuple[dict[str, Any] | None, str | None]:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        item = ddbx.get_dir_item(owner_uuid, category_path)
+        if not item:
+            return None, None
+        meta = ddbx.dir_meta_from_item(item)
+        return meta, str(meta.get("updated_at") or "")
     value, etag = get_json(dir_meta_key(owner_uuid, category_path), missing_ok=True)
     return (value if isinstance(value, dict) else None), etag
 
 
 def list_dir_metas(owner_uuid: str, category_path: str = "") -> list[dict[str, Any]]:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return ddbx.query_child_dirs(owner_uuid, category_path)
     prefix = notes_prefix(owner_uuid, category_path)
     result: list[dict[str, Any]] = []
     for item in list_all(prefix):
@@ -1954,6 +2159,12 @@ def list_dir_metas(owner_uuid: str, category_path: str = "") -> list[dict[str, A
 
 def list_dir_meta_paths(owner_uuid: str, category_path: str = "") -> dict[str, int]:
     """只列 `.dir_meta.json` 的路径与最后修改时间，不逐个 GET。"""
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return {
+            str(meta.get("path") or ""): int(meta.get("updated_at") or 0)
+            for meta in ddbx.query_child_dirs(owner_uuid, category_path)
+            if meta.get("path")
+        }
     prefix = notes_prefix(owner_uuid, category_path)
     base_len = len(user_key(owner_uuid, const.NOTES))
     suffix = "/" + const.DIR_META
@@ -1970,8 +2181,65 @@ def list_dir_meta_paths(owner_uuid: str, category_path: str = "") -> dict[str, i
     return paths
 
 
-def write_dir_meta(owner_uuid: str, category_path: str, meta: Mapping[str, Any], if_none_match: bool = False) -> str | None:
-    return put_json(dir_meta_key(owner_uuid, category_path), dict(meta), if_none_match=if_none_match)
+def write_dir_meta(
+    owner_uuid: str,
+    category_path: str,
+    meta: Mapping[str, Any],
+    if_none_match: bool = False,
+    if_match: str | None = None,
+) -> str | None:
+    mode = storage_mode()
+    new_etag: str | None = None
+    if mode != const.STORAGE_MODE_DDB:
+        new_etag = put_json(
+            dir_meta_key(owner_uuid, category_path),
+            dict(meta),
+            if_none_match=if_none_match,
+            if_match=if_match,
+        )
+    if mode in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        expected = int(if_match) if if_match and str(if_match).isdigit() else None
+        ok = ddbx.put_dir_meta(
+            owner_uuid,
+            meta,
+            if_none_match=if_none_match,
+            expected_updated_at=expected,
+        )
+        if not ok:
+            raise S3Conflict("dir meta conflict")
+        new_etag = str(meta.get("updated_at") or "")
+    return new_etag
+
+
+def delete_dir_meta(owner_uuid: str, category_path: str) -> None:
+    mode = storage_mode()
+    if mode != const.STORAGE_MODE_DDB:
+        delete(dir_meta_key(owner_uuid, category_path))
+    if mode in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        ddbx.delete_dir_item(owner_uuid, category_path)
+
+
+def ensure_ancestor_dirs(owner_uuid: str, category_path: str, created_by: str | None = None) -> None:
+    if storage_mode() not in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB) or not category_path:
+        return
+    now = now_ms()
+    for ancestor in ancestor_paths(category_path):
+        if dir_exists(owner_uuid, ancestor):
+            continue
+        meta = {
+            "schema_version": const.SCHEMA_VERSION,
+            "path": ancestor,
+            "name": ancestor.rsplit("/", 1)[-1],
+            "description": None,
+            "created_at": now,
+            "updated_at": now,
+            "created_by": created_by or owner_uuid,
+            "shared_with": None,
+        }
+        try:
+            write_dir_meta(owner_uuid, ancestor, meta, if_none_match=True)
+        except S3Conflict:
+            pass
 
 
 def ensure_unique_slug(owner_uuid: str, category_path: str, title: str) -> str:
@@ -2180,11 +2448,17 @@ def create_job(owner_uuid: str, job_type: str, scope: Mapping[str, Any], total: 
         "expires_at": created + const.JOB_EXPIRES_MS,
         "completed_at": None,
     }
-    put_doc(job_key(owner_uuid, job_id), job, if_none_match=True, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    mode = storage_mode()
+    if mode != const.STORAGE_MODE_DDB:
+        put_doc(job_key(owner_uuid, job_id), job, if_none_match=True, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    if mode in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        ddbx.put_job_doc(job)
     return job
 
 
 def get_job(owner_uuid: str, job_id: str) -> dict[str, Any] | None:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        return ddbx.get_job_doc(job_id)
     value, _ = get_doc(job_key(owner_uuid, job_id), missing_ok=True)
     return value if isinstance(value, dict) else None
 
@@ -2195,12 +2469,20 @@ def update_job(owner_uuid: str, job: Mapping[str, Any], **fields: Any) -> dict[s
         current = dict(job)
     current.update(fields)
     current["updated_at"] = now_ms()
-    put_doc(job_key(owner_uuid, str(current.get("job_id"))), current, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    mode = storage_mode()
+    if mode != const.STORAGE_MODE_DDB:
+        put_doc(job_key(owner_uuid, str(current.get("job_id"))), current, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    if mode in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        ddbx.put_job_doc(current)
     return current
 
 
 def delete_job(owner_uuid: str, job_id: str) -> None:
-    delete_doc(job_key(owner_uuid, job_id))
+    mode = storage_mode()
+    if mode != const.STORAGE_MODE_DDB:
+        delete_doc(job_key(owner_uuid, job_id))
+    if mode in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        ddbx.delete_job_doc(job_id)
 
 
 def invoke_job_worker(job_id: str, reason: str = "start", owner_uuid: str | None = None) -> None:
@@ -2217,6 +2499,16 @@ def invoke_job_worker(job_id: str, reason: str = "start", owner_uuid: str | None
 
 
 def acquire_lock(owner_uuid: str, lock_key_value: str, job_id: str) -> str | None:
+    if storage_mode() != const.STORAGE_MODE_S3:
+        existing = ddbx.acquire_lock(
+            f"{owner_uuid}:{lock_key_value}",
+            {"job_id": job_id},
+            const.LOCK_TTL_SEC,
+        )
+        if existing is None:
+            return None
+        job = existing.get("job") if isinstance(existing.get("job"), dict) else {}
+        return str(job.get("job_id") or "unknown")
     """成功获取返回 None；已被占用返回现有 job_id。"""
 
     key = lock_key_file(owner_uuid, lock_key_value)
@@ -2250,6 +2542,9 @@ def acquire_lock(owner_uuid: str, lock_key_value: str, job_id: str) -> str | Non
 
 
 def release_lock(owner_uuid: str, lock_key_value: str, job_id: str | None = None) -> None:
+    if storage_mode() != const.STORAGE_MODE_S3:
+        ddbx.release_lock(f"{owner_uuid}:{lock_key_value}", str(job_id or ""))
+        return
     key = lock_key_file(owner_uuid, lock_key_value)
     if job_id:
         existing, _ = get_json(key, missing_ok=True)
@@ -2259,6 +2554,15 @@ def release_lock(owner_uuid: str, lock_key_value: str, job_id: str | None = None
 
 
 def find_lock(owner_uuid: str, lock_key_value: str) -> dict[str, Any] | None:
+    if storage_mode() != const.STORAGE_MODE_S3:
+        lock = ddbx.get_lock(f"{owner_uuid}:{lock_key_value}")
+        if not lock:
+            return None
+        if int(lock.get("expires_at") or 0) <= now_ms():
+            return None
+        job_id = str((lock.get("job") or {}).get("job_id") or "")
+        job = get_job(owner_uuid, job_id) if job_id else None
+        return {"lock": lock, "job": job}
     existing, _ = get_json(lock_key_file(owner_uuid, lock_key_value), missing_ok=True)
     if not isinstance(existing, dict):
         return None
@@ -2441,8 +2745,36 @@ def asset_key_matches(owner_uuid: str, note_id: str, asset_id: str, filename: st
 
 
 def get_team_config(missing_ok: bool = True) -> tuple[dict[str, Any] | None, str | None]:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        config = ddbx.get_team_config_item()
+        etag = str(config.get("version")) if config and config.get("version") is not None else None
+        return config, etag
     value, etag = get_json(const.TEAM_CONFIG, missing_ok=True)
     return (value if isinstance(value, dict) else None), etag
+
+
+def write_team_config(
+    config: Mapping[str, Any],
+    if_match: str | None = None,
+    if_none_match: bool = False,
+    expected_version: int | None = None,
+) -> str | None:
+    mode = storage_mode()
+    new_etag: str | None = None
+    if mode != const.STORAGE_MODE_DDB:
+        new_etag = put_json(
+            team_config_key(),
+            dict(config),
+            if_match=if_match,
+            if_none_match=if_none_match,
+        )
+    if mode in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        ok = ddbx.put_team_config_item(config, expected_version)
+        if not ok:
+            raise S3Conflict("team config version conflict")
+        if config.get("version") is not None:
+            new_etag = str(config.get("version"))
+    return new_etag
 
 
 def default_visibility() -> tuple[str, bool]:
@@ -2457,8 +2789,37 @@ def default_visibility() -> tuple[str, bool]:
 
 
 def get_profile(owner_uuid: str) -> tuple[dict[str, Any] | None, str | None]:
+    if storage_mode() == const.STORAGE_MODE_DDB:
+        profile = ddbx.get_profile_item(owner_uuid)
+        etag = str(profile.get("version")) if profile and profile.get("version") is not None else None
+        return profile, etag
     value, etag = get_json(profile_key(owner_uuid), missing_ok=True)
     return (value if isinstance(value, dict) else None), etag
+
+
+def write_profile(
+    owner_uuid: str,
+    profile: Mapping[str, Any],
+    if_match: str | None = None,
+    if_none_match: bool = False,
+    expected_version: int | None = None,
+) -> str | None:
+    mode = storage_mode()
+    new_etag: str | None = None
+    if mode != const.STORAGE_MODE_DDB:
+        new_etag = put_json(
+            profile_key(owner_uuid),
+            dict(profile),
+            if_match=if_match,
+            if_none_match=if_none_match,
+        )
+    if mode in (const.STORAGE_MODE_DUAL, const.STORAGE_MODE_DDB):
+        ok = ddbx.put_profile_item(owner_uuid, profile, expected_version)
+        if not ok:
+            raise S3Conflict("profile version conflict")
+        if profile.get("version") is not None:
+            new_etag = str(profile.get("version"))
+    return new_etag
 
 
 _PROFILE_DEFAULTS = {

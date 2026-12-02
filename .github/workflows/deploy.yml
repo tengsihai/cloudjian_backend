@@ -75,6 +75,10 @@ jobs:
             echo "MAINTENANCE_ROLE_ARN=$(get /cloudjian/maintenance-role-arn)"
             echo "LAMBDA_ALIAS=$(get /cloudjian/lambda-alias)"
             echo "NOTES_TABLE=$(get /cloudjian/dynamodb-notes-table)"
+            echo "DIRS_TABLE=$(get /cloudjian/dynamodb-dirs-table)"
+            echo "SHARES_TABLE=$(get /cloudjian/dynamodb-shares-table)"
+            echo "JOBS_TABLE=$(get /cloudjian/dynamodb-jobs-table)"
+            echo "USERS_TABLE=$(get /cloudjian/dynamodb-users-table)"
             echo "STORAGE_MODE=$(get /cloudjian/storage-mode)"
           } >> "$GITHUB_ENV"
 
@@ -108,6 +112,10 @@ jobs:
               "JwtAuthorizerId=${JWT_AUTHORIZER_ID}" \
               "LambdaAlias=${LAMBDA_ALIAS}" \
               "NotesTable=${NOTES_TABLE}" \
+              "DirsTable=${DIRS_TABLE}" \
+              "SharesTable=${SHARES_TABLE}" \
+              "JobsTable=${JOBS_TABLE}" \
+              "UsersTable=${USERS_TABLE}" \
               "StorageMode=${STORAGE_MODE}" \
               "CodeVersion=${GITHUB_SHA}"
 

@@ -78,11 +78,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     updated["version"] = int(profile.get("version") or 0) + 1
     updated["updated_at"] = common.now_ms()
     try:
-        new_etag = common.put_json(
-            common.profile_key(user_uuid),
+        new_etag = common.write_profile(
+            user_uuid,
             updated,
             if_match=etag,
             if_none_match=etag is None,
+            expected_version=int(profile.get("version") or 0) if etag is not None else None,
         )
     except common.S3Conflict as exc:
         raise common.ApiError(412, "PROFILE_CONFLICT") from exc

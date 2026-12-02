@@ -25,11 +25,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(400, "SHARE_ID_INVALID")
     share_id = share_id.upper()
 
-    record, _etag = common.get_doc(common.share_key(user_uuid, share_id), missing_ok=True)
+    record = common.find_share(share_id)
     if not isinstance(record, dict):
-        owner = _find_owner_of_share(share_id)
-        if owner and owner != user_uuid:
-            raise common.ApiError(403, "SHARE_FORBIDDEN")
         raise common.ApiError(404, "SHARE_NOT_FOUND")
     if record.get("owner_uuid") != user_uuid:
         raise common.ApiError(403, "SHARE_FORBIDDEN")
@@ -38,22 +35,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         return common.Response(status=204)
 
     now = common.now_ms()
-    updated = dict(record)
-    updated["status"] = "revoked"
-    updated["revoked_at"] = now
-    updated["revoked_by"] = user_uuid
-    updated["updated_at"] = now
-    common.put_doc(common.share_key(user_uuid, share_id), updated)
-
+    common.revoke_share_record(record, user_uuid, now)
     inbox_clean = True
-    try:
-        common.refresh_share_index(user_uuid)
-    except Exception:  # noqa: BLE001 - 读路径会复核对象状态
-        inbox_clean = False
-    try:
-        common.mark_inbox_revoked(share_id, now)
-    except Exception:  # noqa: BLE001
-        inbox_clean = False
 
     target = {
         "share_id": share_id,

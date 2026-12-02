@@ -17,6 +17,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         return common.ok(
             {
                 "ui_lang": defaults["ui_lang"],
+                "nickname": defaults.get("nickname"),
                 "tz": defaults["tz"],
                 "theme": defaults["theme"],
                 "editor_mode": defaults["editor_mode"],
@@ -30,6 +31,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     return common.ok(
         {
             "ui_lang": profile.get("ui_lang"),
+            "nickname": profile.get("nickname"),
             "tz": profile.get("tz"),
             "theme": profile.get("theme"),
             "editor_mode": profile.get("editor_mode"),

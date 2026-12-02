@@ -89,14 +89,23 @@ def _shared_rows(caller_uuid: str, tag: str | None) -> list[dict[str, Any]]:
     return list(found.values())
 
 
-def _sort_rows(rows: list[dict[str, Any]], sort: str, locale: str) -> list[dict[str, Any]]:
+def _sort_rows(
+    rows: list[dict[str, Any]], sort: str, locale: str, direction: str
+) -> list[dict[str, Any]]:
+    reverse = direction == "desc"
     if sort in ("updated", "created"):
         field = "updated_at" if sort == "updated" else "created_at"
-        rows.sort(key=lambda row: (int(row.get(field) or 0), str(row.get("note_id") or "")), reverse=True)
+        rows.sort(
+            key=lambda row: (int(row.get(field) or 0), str(row.get("note_id") or "")),
+            reverse=reverse,
+        )
         return rows
     # 方案 A：PyPI 的 PyICU 无 wheel，排序降级为大小写不敏感的码点序（locale 仅保留参数兼容）
     rows.sort(key=lambda row: str(row.get("note_id") or ""), reverse=True)
-    rows.sort(key=lambda row: (not str(row.get("title") or ""), str(row.get("title") or "").casefold()))
+    rows.sort(
+        key=lambda row: (not str(row.get("title") or ""), str(row.get("title") or "").casefold()),
+        reverse=reverse,
+    )
     return rows
 
 
@@ -148,6 +157,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     sort = query.get("sort") or "updated"
     if sort not in const.SORTS:
         raise common.ApiError(400, "NOTE_QUERY_INVALID")
+    sort_dir = query.get("sort_dir")
+    if sort_dir in (None, ""):
+        direction = "desc" if sort in ("updated", "created") else "asc"
+    elif sort_dir in ("asc", "desc"):
+        direction = sort_dir
+    else:
+        raise common.ApiError(400, "NOTE_QUERY_INVALID")
     locale = query.get("locale") or "zh-CN"
     if locale not in const.LOCALES:
         raise common.ApiError(400, "NOTE_QUERY_INVALID")
@@ -165,15 +181,19 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     has_more = False
     if scope == "shared":
         rows = _shared_rows(caller_uuid, tag)
-        _sort_rows(rows, sort, locale)
+        _sort_rows(rows, sort, locale, direction)
         total = len(rows)
         start = (page - 1) * page_size
         page_rows = rows[start : start + page_size]
         has_more = total > page * page_size
     else:
         # 默认 updated 且无标签：DynamoDB Query Limit 分页，第 1 页只读 page_size 条。
-        fast_page = common.list_note_page(
-            caller_uuid, category_path, all_flag, sort, tag, page, page_size
+        fast_page = (
+            common.list_note_page(
+                caller_uuid, category_path, all_flag, sort, tag, page, page_size
+            )
+            if sort == "updated" and direction == "desc"
+            else None
         )
         if fast_page is not None:
             page_rows, has_more, total = fast_page
@@ -202,7 +222,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 item["_relative_path"] = row_category
                 item["_share_root_name"] = None
                 rows.append(item)
-            _sort_rows(rows, sort, locale)
+            _sort_rows(rows, sort, locale, direction)
             total = len(rows)
             start = (page - 1) * page_size
             page_rows = rows[start : start + page_size]
@@ -221,6 +241,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             "slug": row.get("slug"),
             "category_path": row_category,
             "tags": row.get("tags") or [],
+            "created_at": row.get("created_at"),
             "updated_at": row.get("updated_at"),
             "version": row.get("version"),
             "own_share": bool(own_share),
@@ -242,6 +263,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         category_path_len=len(category_path),
         tag=tag is not None,
         sort=sort,
+        sort_dir=direction,
         page=page,
         page_size=page_size,
         items=len(items),

@@ -41,6 +41,22 @@
       "worker": false
     },
     {
+      "route_key": "POST /notes/{note_id}/move",
+      "function": "cloudjian-notes-move-api",
+      "folder": "cloudjian-post-notes_move",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /notes/{note_id}/copy",
+      "function": "cloudjian-notes-copy-api",
+      "folder": "cloudjian-post-notes_copy",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
       "route_key": "GET /trash",
       "function": "cloudjian-trash-list-api",
       "folder": "cloudjian-get-trash_list",
@@ -367,6 +383,14 @@
       "route_key": "POST /profile/password",
       "function": "cloudjian-profile-password-api",
       "folder": "cloudjian-post-profile_password",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /profile/access-logs",
+      "function": "cloudjian-profile-access-logs-api",
+      "folder": "cloudjian-get-profile_access_logs",
       "auth": "JWT",
       "job_types": [],
       "worker": false

@@ -57,16 +57,21 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "DIR_NOT_FOUND")
 
     source_name = source_path.rsplit("/", 1)[-1]
+    source_parent = source_path.rsplit("/", 1)[0] if "/" in source_path else ""
     if mode == "move":
         target_parent = target_path
-        if not common.dir_exists(user_uuid, target_parent):
-            raise common.ApiError(404, "DIR_NOT_FOUND")
-        new_path = f"{target_parent}/{source_name}" if target_parent else source_name
+        # 笔记本是单层结构：只能移动到根层，不能移动到其他笔记本下。
+        if target_parent:
+            raise common.ApiError(400, "DIR_NESTING_NOT_ALLOWED")
+        new_path = source_name
     else:
         new_path = target_path
         if not new_path:
             raise common.ApiError(400, "DIR_PATH_INVALID")
         target_parent = new_path.rsplit("/", 1)[0] if "/" in new_path else ""
+        # 改名不能改变层级；历史嵌套项仍可在原父目录下改名。
+        if target_parent != source_parent:
+            raise common.ApiError(400, "DIR_NESTING_NOT_ALLOWED")
         common.validate_dir_name(new_path.rsplit("/", 1)[-1])
         if not common.dir_exists(user_uuid, target_parent):
             raise common.ApiError(404, "DIR_NOT_FOUND")

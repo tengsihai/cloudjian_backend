@@ -136,6 +136,8 @@ def main() -> None:
         check(status == 201 and payload["body"]["path"] == "工作", "create dir")
         status, payload = call(dirs_list, event(ADMIN, "GET", query={"path": ""}))
         check(status == 200 and any(item["name"] == "工作" for item in payload["body"]["items"]), "list dirs")
+        status, payload = call(dirs_create, event(ADMIN, "POST", body={"path": "工作", "name": "2026"}))
+        check(status == 400 and payload.get("error_message") == "笔记本不支持嵌套", "reject nested dir")
 
         status, payload = call(
             notes_create,

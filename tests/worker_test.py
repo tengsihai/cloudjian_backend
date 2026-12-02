@@ -139,10 +139,28 @@ def main() -> None:
         admin_delete = load("cloudjian-delete-admin_users_delete")
         jobs_get = load("cloudjian-get-jobs_get")
 
+        def seed_dir(path: str) -> None:
+            """直接写入历史嵌套目录，模拟禁止嵌套前已存在的数据。"""
+            now = common.now_ms()
+            common.write_dir_meta(
+                ADMIN,
+                path,
+                {
+                    "schema_version": const.SCHEMA_VERSION,
+                    "path": path,
+                    "name": path.rsplit("/", 1)[-1],
+                    "description": None,
+                    "created_at": now,
+                    "updated_at": now,
+                    "created_by": ADMIN,
+                },
+            )
+
         # ---- move_dir ----
         call(dirs_create, event(ADMIN, "POST", body={"path": "", "name": "工作"}))
-        call(dirs_create, event(ADMIN, "POST", body={"path": "工作", "name": "项目A"}))
+        seed_dir("工作/项目A")
         call(dirs_create, event(ADMIN, "POST", body={"path": "", "name": "归档"}))
+        call(notes_create, event(ADMIN, "POST", body={"title": "归档笔记", "category_path": "归档", "content": "archive"}))
         status, payload = call(
             notes_create,
             event(ADMIN, "POST", body={"title": "搬移测试", "category_path": "工作/项目A", "content": "move me"}),
@@ -151,18 +169,23 @@ def main() -> None:
         note_id = payload["body"]["note_id"]
         status, payload = call(
             dirs_move,
-            event(ADMIN, "POST", body={"source_path": "工作/项目A", "target_path": "归档", "mode": "move"}),
+            event(ADMIN, "POST", body={"source_path": "工作/项目A", "target_path": "", "mode": "move"}),
         )
         check(status == 202, "trigger move_dir")
         move_job = payload["body"]["job_id"]
         run_worker(move_job, ADMIN)
         status, payload = call(notes_get, event(ADMIN, "GET", params={"note_id": note_id}))
-        check(status == 200 and payload["body"]["category_path"] == "归档/项目A", "moved note category")
+        check(status == 200 and payload["body"]["category_path"] == "项目A", "moved note category")
         job = common.get_job(ADMIN, move_job)
         check(job["status"] == "done", "move_dir job done")
+        status, payload = call(
+            dirs_move,
+            event(ADMIN, "POST", body={"source_path": "项目A", "target_path": "归档", "mode": "move"}),
+        )
+        check(status == 400 and payload.get("error_message") == "笔记本不支持嵌套", "reject move into notebook")
 
         # ---- trash_dir + restore_dir ----
-        call(dirs_create, event(ADMIN, "POST", body={"path": "工作", "name": "项目B"}))
+        seed_dir("工作/项目B")
         call(notes_create, event(ADMIN, "POST", body={"title": "回收站", "category_path": "工作/项目B", "content": "trash me"}))
         status, payload = call(dirs_delete, event(ADMIN, "DELETE", body={"path": "工作/项目B"}))
         check(status == 202, "trigger trash_dir")

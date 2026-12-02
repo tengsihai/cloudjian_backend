@@ -98,7 +98,6 @@ def main() -> None:
         ("SharesTable", "共享表，取 SSM /cloudjian/dynamodb-shares-table"),
         ("JobsTable", "任务与锁表，取 SSM /cloudjian/dynamodb-jobs-table"),
         ("UsersTable", "用户/偏好/团队配置表，取 SSM /cloudjian/dynamodb-users-table"),
-        ("StorageMode", "存储读写开关 s3/dual/ddb，取 SSM /cloudjian/storage-mode"),
     ]
     for name, desc in params:
         add(f"  {name}:")
@@ -140,7 +139,6 @@ def main() -> None:
     add("        SHARES_TABLE: !Ref SharesTable")
     add("        JOBS_TABLE: !Ref JobsTable")
     add("        USERS_TABLE: !Ref UsersTable")
-    add("        STORAGE_MODE: !Ref StorageMode")
     add("")
     add("Resources:")
     add("  CommonLayer:")

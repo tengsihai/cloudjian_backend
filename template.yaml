@@ -45,9 +45,6 @@ Parameters:
   UsersTable:
     Type: String
     Description: 用户/偏好/团队配置表，取 SSM /cloudjian/dynamodb-users-table
-  StorageMode:
-    Type: String
-    Description: 存储读写开关 s3/dual/ddb，取 SSM /cloudjian/storage-mode
   LambdaAlias:
     Type: String
     Default: live
@@ -84,7 +81,6 @@ Globals:
         SHARES_TABLE: !Ref SharesTable
         JOBS_TABLE: !Ref JobsTable
         USERS_TABLE: !Ref UsersTable
-        STORAGE_MODE: !Ref StorageMode
 
 Resources:
   CommonLayer:

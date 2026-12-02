@@ -79,7 +79,6 @@ jobs:
             echo "SHARES_TABLE=$(get /cloudjian/dynamodb-shares-table)"
             echo "JOBS_TABLE=$(get /cloudjian/dynamodb-jobs-table)"
             echo "USERS_TABLE=$(get /cloudjian/dynamodb-users-table)"
-            echo "STORAGE_MODE=$(get /cloudjian/storage-mode)"
           } >> "$GITHUB_ENV"
 
       - name: Build Lambda layers
@@ -116,7 +115,6 @@ jobs:
               "SharesTable=${SHARES_TABLE}" \
               "JobsTable=${JOBS_TABLE}" \
               "UsersTable=${USERS_TABLE}" \
-              "StorageMode=${STORAGE_MODE}" \
               "CodeVersion=${GITHUB_SHA}"
 
       # 发布后校验：函数存在、别名指向具体版本、日志保留 30 天。

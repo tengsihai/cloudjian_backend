@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from cloudjian_common import common, const
+from cloudjian_common import common, const, ddb_domains as ddbx
 
 
 def _trash_notes(user_uuid: str) -> list[dict[str, Any]]:
@@ -31,9 +31,11 @@ def _trash_notes(user_uuid: str) -> list[dict[str, Any]]:
 
 
 def _trash_dirs(user_uuid: str) -> dict[str, Any]:
-    doc, _ = common.get_json(common.trash_dirs_key(user_uuid), missing_ok=True)
-    value = (doc or {}).get("dirs") if isinstance(doc, dict) else None
-    return value if isinstance(value, dict) else {}
+    return {
+        str(meta.get("path") or ""): meta
+        for meta in ddbx.query_trashed_dirs(user_uuid)
+        if meta.get("path")
+    }
 
 
 def _under(category: str, root: str) -> bool:

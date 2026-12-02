@@ -12,7 +12,7 @@ import time
 import zipfile
 from typing import Any, Mapping, Sequence
 
-from cloudjian_common import common, const
+from cloudjian_common import common, const, ddb_domains as ddbx
 
 BATCH = const.JOB_BATCH_SIZE
 MAX_FAILED_KEYS = 200
@@ -56,8 +56,16 @@ def _list_note_keys(user_uuid: str, category_path: str = "", recursive: bool = T
 
 
 def _list_dir_meta_keys(user_uuid: str, category_path: str = "") -> list[str]:
-    prefix = common.notes_prefix(user_uuid, category_path)
-    return sorted(item["key"] for item in common.list_all(prefix) if item["key"].endswith("/" + const.DIR_META))
+    """返回 DDB 中该目录及其子目录的路径（含目录自身）。"""
+    paths: list[str] = []
+    if category_path and common.dir_exists(user_uuid, category_path):
+        paths.append(category_path)
+    for meta in common.list_dir_metas(user_uuid, category_path):
+        path = str(meta.get("path") or "")
+        if path:
+            paths.append(path)
+            paths.extend(_list_dir_meta_keys(user_uuid, path))
+    return sorted(set(paths))
 
 
 def _read_note_by_key(user_uuid: str, key: str) -> tuple[dict[str, Any], str, str, str | None] | None:
@@ -222,20 +230,22 @@ def _job_move_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int,
     pending_metas = _pending(all_metas, attempts)
     if pending_metas:
         batch = pending_metas[:BATCH]
-        for key in batch:
+        for old_path in batch:
             try:
-                value, _etag = common.get_json(key, missing_ok=True)
-                relative = key[len(common.notes_prefix(owner, source)) : -len("/" + const.DIR_META)]
+                value, _etag = common.dir_meta(owner, old_path)
+                if value is None:
+                    continue
+                relative = old_path[len(source) :].strip("/") if old_path.startswith(source) else ""
                 new_path = f"{target}/{relative}" if relative else target
-                meta = dict(value or {})
+                meta = dict(value)
                 meta["path"] = new_path
                 meta["name"] = new_path.rsplit("/", 1)[-1]
                 meta["updated_at"] = common.now_ms()
                 meta["schema_version"] = const.SCHEMA_VERSION
-                common.put_json(common.dir_meta_key(owner, new_path), meta, if_none_match=True)
-                common.delete(key)
+                common.write_dir_meta(owner, new_path, meta, if_none_match=True)
+                common.delete_dir_meta(owner, old_path)
             except Exception:  # noqa: BLE001
-                failed.append(key)
+                failed.append(old_path)
             processed += 1
         _mark(attempts, batch)
         if _pending(_list_dir_meta_keys(owner, source), attempts):
@@ -320,16 +330,23 @@ def _job_trash_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int
     metas = _list_dir_meta_keys(owner, path)
     if metas:
         now = common.now_ms()
-        dirs_doc, _etag = common.get_json(common.trash_dirs_key(owner), missing_ok=True)
-        if not isinstance(dirs_doc, dict):
-            dirs_doc = {"schema_version": const.SCHEMA_VERSION, "dirs": {}}
-        dirs = dirs_doc.setdefault("dirs", {})
-        for key in metas:
-            dir_path = key[len(common.user_key(owner, const.NOTES)) : -len("/" + const.DIR_META)]
-            dirs[common.new_ulid()] = {"path": dir_path, "deleted_at": now, "purge_after": now + const.RETENTION_MS}
-        common.put_json(common.trash_dirs_key(owner), dirs_doc)
-        common.delete_many(metas[:1000])
-        processed += len(metas)
+        purge_after = now + const.RETENTION_MS
+        for dir_path in metas:
+            try:
+                meta, _etag = common.dir_meta(owner, dir_path)
+                if meta is None:
+                    continue
+                common.write_dir_meta(
+                    owner,
+                    dir_path,
+                    meta,
+                    state=const.TARGET_TRASHED,
+                    trashed_at=now,
+                    purge_after=purge_after,
+                )
+            except Exception:  # noqa: BLE001
+                failed.append(dir_path)
+            processed += 1
     return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
 
 
@@ -437,23 +454,28 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
     elif trash_notes:
         return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "notes"}}
 
-    dirs_doc, _etag = common.get_json(common.trash_dirs_key(owner), missing_ok=True)
-    dirs = (dirs_doc or {}).get("dirs") if isinstance(dirs_doc, dict) else {}
-    if isinstance(dirs, dict):
-        changed = False
-        for key, value in list(dirs.items()):
-            if not isinstance(value, dict) or not _under(str(value.get("path") or ""), path):
-                continue
-            original = str(value.get("path") or "")
-            relative = original[len(path) :].strip("/") if original.startswith(path) else ""
-            base = target_override if target_override is not None else path
-            new_path = f"{base}/{relative}" if relative else base
+    trashed_dirs = ddbx.query_trashed_dirs(owner)
+    for value in sorted(trashed_dirs, key=lambda item: str(item.get("path") or "")):
+        original = str(value.get("path") or "")
+        if not original or not _under(original, path):
+            continue
+        relative = original[len(path) :].strip("/") if original.startswith(path) else ""
+        base = target_override if target_override is not None else path
+        new_path = f"{base}/{relative}" if relative else base
+        try:
             _ensure_dir(owner, new_path, owner)
-            dirs.pop(key, None)
-            changed = True
-        if changed:
-            dirs_doc["dirs"] = dirs
-            common.put_json(common.trash_dirs_key(owner), dirs_doc)
+            restored = dict(value)
+            restored["path"] = new_path
+            restored["name"] = new_path.rsplit("/", 1)[-1]
+            restored["updated_at"] = common.now_ms()
+            restored["schema_version"] = const.SCHEMA_VERSION
+            common.write_dir_meta(owner, new_path, restored, state=const.TARGET_ACTIVE)
+            if original != new_path:
+                common.delete_dir_meta(owner, original)
+        except Exception:  # noqa: BLE001
+            failed.append(original)
+            continue
+        processed += 1
     return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
 
 
@@ -729,15 +751,13 @@ def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, li
     if done and not failed:
         scope = job.get("scope") or {}
         paths = [str(value) for value in (scope.get("paths") or []) if value]
-        if paths:
-            dirs_doc, _etag = common.get_json(common.trash_dirs_key(owner), missing_ok=True)
-            dirs = (dirs_doc or {}).get("dirs") if isinstance(dirs_doc, dict) else {}
-            if isinstance(dirs, dict):
-                for key, value in list(dirs.items()):
-                    if isinstance(value, dict) and any(_under(str(value.get("path") or ""), path) for path in paths):
-                        dirs.pop(key, None)
-                dirs_doc["dirs"] = dirs
-                common.put_json(common.trash_dirs_key(owner), dirs_doc)
+        if scope.get("kind") == "all":
+            ddbx.delete_trashed_dirs(owner)
+        elif paths:
+            for value in ddbx.query_trashed_dirs(owner):
+                dir_path = str(value.get("path") or "")
+                if dir_path and any(_under(dir_path, path) for path in paths):
+                    common.delete_dir_meta(owner, dir_path)
         result["shares_revoked"] = _revoke_shares_for_purge(owner, job)
     return processed, failed, done, result
 
@@ -884,7 +904,7 @@ def _rebuild_reset_user(owner: str) -> None:
     if journals:
         common.delete_many(journals)
     common.write_refs(owner, {"schema_version": const.SCHEMA_VERSION, "updated_at": common.now_ms(), "refs": {}})
-    common.put_json(common.trash_dirs_key(owner), {"schema_version": const.SCHEMA_VERSION, "dirs": {}})
+    ddbx.delete_trashed_dirs(owner)
 
 
 def _reset_public_index() -> None:
@@ -989,12 +1009,31 @@ def _rebuild_flush_batch(
             merged[asset_id] = list(dict.fromkeys(list(merged.get(asset_id) or []) + list(note_ids)))
         refs_doc["updated_at"] = common.now_ms()
         common.write_refs(owner, refs_doc)
-    if dirs_acc:
-        dirs_doc, _etag = common.get_json(common.trash_dirs_key(owner), missing_ok=True)
-        if not isinstance(dirs_doc, dict):
-            dirs_doc = {"schema_version": const.SCHEMA_VERSION, "dirs": {}}
-        dirs_doc.setdefault("dirs", {}).update(dirs_acc)
-        common.put_json(common.trash_dirs_key(owner), dirs_doc)
+    for value in dirs_acc.values():
+        if not isinstance(value, Mapping):
+            continue
+        path = str(value.get("path") or "")
+        if not path:
+            continue
+        deleted_at = int(value.get("deleted_at") or 0)
+        purge_after = int(value.get("purge_after") or 0)
+        meta = {
+            "schema_version": const.SCHEMA_VERSION,
+            "path": path,
+            "name": path.rsplit("/", 1)[-1],
+            "description": None,
+            "created_at": deleted_at,
+            "updated_at": deleted_at,
+            "created_by": owner,
+        }
+        common.write_dir_meta(
+            owner,
+            path,
+            meta,
+            state=const.TARGET_TRASHED,
+            trashed_at=deleted_at,
+            purge_after=purge_after,
+        )
     if search_rows:
         common.write_search_segment(owner, list(search_rows))
 

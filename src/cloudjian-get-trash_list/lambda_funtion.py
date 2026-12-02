@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping
 
-from cloudjian_common import common, const
+from cloudjian_common import common, const, ddb_domains as ddbx
 
 
 def _days_left(purge_after: int | None, now: int) -> int:
@@ -65,23 +65,20 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             }
         )
 
-    dirs_doc, _ = common.get_json(common.trash_dirs_key(user_uuid), missing_ok=True)
-    dirs = (dirs_doc or {}).get("dirs") if isinstance(dirs_doc, dict) else {}
-    if isinstance(dirs, dict):
-        for value in dirs.values():
-            if not isinstance(value, dict) or not value.get("path"):
-                continue
-            dir_path = str(value["path"])
-            entries.append(
-                {
-                    "type": "dir",
-                    "path": dir_path,
-                    "name": dir_path.rsplit("/", 1)[-1],
-                    "note_id": None,
-                    "deleted_at": int(value.get("deleted_at") or 0),
-                    "purge_after": int(value.get("purge_after") or 0),
-                }
-            )
+    for value in ddbx.query_trashed_dirs(user_uuid):
+        dir_path = str(value.get("path") or "")
+        if not dir_path:
+            continue
+        entries.append(
+            {
+                "type": "dir",
+                "path": dir_path,
+                "name": dir_path.rsplit("/", 1)[-1],
+                "note_id": None,
+                "deleted_at": int(value.get("trashed_at") or 0),
+                "purge_after": int(value.get("purge_after") or 0),
+            }
+        )
 
     # 为被单独删除的笔记补出父笔记本节点，保证回收站树可导航
     known_paths = {str(entry["path"]) for entry in entries}

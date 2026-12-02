@@ -25,7 +25,7 @@ os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
 from moto import mock_aws  # noqa: E402
 import boto3  # noqa: E402
 
-from cloudjian_common import common, const, ddb_domains as ddbx  # noqa: E402
+from cloudjian_common import common, ddb_domains as ddbx  # noqa: E402
 
 ADMIN = "11111111-1111-4111-8111-111111111111"
 BUCKET = "cloudjian-test-bucket"

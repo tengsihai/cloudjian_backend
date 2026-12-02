@@ -70,7 +70,6 @@ PROFILE = "profile.json"
 NOTE_MAP = "note_map/"
 NOTES = "notes/"
 TRASH = "trash/"
-TRASH_DIRS = "trash/_dirs.json"
 VERSIONS = "versions/"
 SHARES = "shares/"
 SHARES_INDEX = "shares/_index.msgpack"
@@ -90,7 +89,6 @@ SEARCH_BASE = "search/base/"
 SEARCH_SEGMENTS = "search/segments/"
 SEARCH_COMPACTION = "search/compaction.json"
 
-DIR_META = ".dir_meta.json"
 SHARE_INDEX_ITEM_LIMIT = 500
 
 # 对象标签

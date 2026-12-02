@@ -624,18 +624,8 @@ def notes_prefix(user_uuid: str, category_path: str = "") -> str:
     return user_key(user_uuid, const.NOTES)
 
 
-def dir_meta_key(user_uuid: str, category_path: str) -> str:
-    if not category_path:
-        return user_key(user_uuid, const.DIR_META)
-    return user_key(user_uuid, f"{const.NOTES}{category_path}/{const.DIR_META}")
-
-
 def trash_key(user_uuid: str, note_id: str) -> str:
     return user_key(user_uuid, f"{const.TRASH}{note_id}.md")
-
-
-def trash_dirs_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.TRASH_DIRS)
 
 
 def versions_prefix(user_uuid: str, note_id: str) -> str:
@@ -1811,11 +1801,17 @@ def write_dir_meta(
     meta: Mapping[str, Any],
     if_none_match: bool = False,
     if_match: str | None = None,
+    state: str = const.TARGET_ACTIVE,
+    trashed_at: int | None = None,
+    purge_after: int | None = None,
 ) -> str | None:
     expected = int(if_match) if if_match and str(if_match).isdigit() else None
     ok = ddbx.put_dir_meta(
         owner_uuid,
         meta,
+        state=state,
+        trashed_at=trashed_at,
+        purge_after=purge_after,
         if_none_match=if_none_match,
         expected_updated_at=expected,
     )

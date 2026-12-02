@@ -60,6 +60,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(400, "NOTE_PATH_INVALID")
     share_id = raw_share_id.strip() if isinstance(raw_share_id, str) else None
     owner_uuid = _resolve_owner(caller_uuid, category_path, share_id)
+    # DynamoDB 模式下补齐祖先笔记本项，兼容「只有笔记路径、没有 .dir_meta.json」的历史数据。
+    common.ensure_ancestor_dirs(owner_uuid, category_path, caller_uuid)
     if not common.dir_exists(owner_uuid, category_path):
         raise common.ApiError(404, "DIR_NOT_FOUND")
     conflict = common.dir_job_conflict(owner_uuid, category_path)

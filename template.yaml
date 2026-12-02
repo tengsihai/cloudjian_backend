@@ -33,6 +33,18 @@ Parameters:
   NotesTable:
     Type: String
     Description: 笔记元数据表，取 SSM /cloudjian/dynamodb-notes-table
+  DirsTable:
+    Type: String
+    Description: 笔记本元数据表，取 SSM /cloudjian/dynamodb-dirs-table
+  SharesTable:
+    Type: String
+    Description: 共享表，取 SSM /cloudjian/dynamodb-shares-table
+  JobsTable:
+    Type: String
+    Description: 任务与锁表，取 SSM /cloudjian/dynamodb-jobs-table
+  UsersTable:
+    Type: String
+    Description: 用户/偏好/团队配置表，取 SSM /cloudjian/dynamodb-users-table
   StorageMode:
     Type: String
     Description: 存储读写开关 s3/dual/ddb，取 SSM /cloudjian/storage-mode
@@ -68,6 +80,10 @@ Globals:
         LAMBDA_ALIAS: !Ref LambdaAlias
         JOBS_WORKER_FUNCTION: !Ref JobsWorkerFunction
         NOTES_TABLE: !Ref NotesTable
+        DIRS_TABLE: !Ref DirsTable
+        SHARES_TABLE: !Ref SharesTable
+        JOBS_TABLE: !Ref JobsTable
+        USERS_TABLE: !Ref UsersTable
         STORAGE_MODE: !Ref StorageMode
 
 Resources:

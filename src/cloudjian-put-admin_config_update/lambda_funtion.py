@@ -40,9 +40,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         try:
             if config is None:
                 # 首次创建：IfNoneMatch 防并发双建（两个管理员同时首次 PUT，后到者 409）
-                new_etag = common.put_json(common.team_config_key(), new_config, if_none_match=True)
+                new_etag = common.write_team_config(
+                    new_config, if_none_match=True, expected_version=None
+                )
             else:
-                new_etag = common.put_json(common.team_config_key(), new_config, if_match=etag)
+                new_etag = common.write_team_config(
+                    new_config, if_match=etag, expected_version=version_from
+                )
             break
         except common.S3Conflict as exc:
             if attempt == 2:

@@ -22,7 +22,7 @@ _resource: Any = None
 _NOTE_META_SK = "META"
 
 
-def _table() -> Any:
+def _table_for(env_name: str) -> Any:
     global _resource
     if _resource is None:
         _resource = boto3.resource(
@@ -34,10 +34,25 @@ def _table() -> Any:
                 read_timeout=10,
             ),
         )
-    name = os.environ.get(const.ENV_NOTES_TABLE)
+    name = os.environ.get(env_name)
     if not name:
-        raise RuntimeError("NOTES_TABLE missing")
+        raise RuntimeError(f"{env_name} missing")
     return _resource.Table(name)
+
+
+def _table() -> Any:
+    return _table_for(const.ENV_NOTES_TABLE)
+
+
+def _plain(value: Any) -> Any:
+    """DynamoDB 返回值里的 Decimal 递归转成 int/float，保证可 JSON 序列化。"""
+    if isinstance(value, Decimal):
+        return int(value) if value % 1 == 0 else float(value)
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    return value
 
 
 def _note_key(owner_uuid: str, category_path: str, slug: str) -> str:

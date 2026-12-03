@@ -2169,10 +2169,13 @@ def ref_note_ids(owner_uuid: str, asset_id: str, refs: Mapping[str, Any] | None 
 
 
 _ASSET_PLACEHOLDER_RE = re.compile(r"asset://([0-9A-HJKMNP-TV-Z]{26})")
+# 公开图片在正文里直接是 CDN 地址：/users/{uuid}/assets/public/{note_id}/{asset_id}/{filename}
+_ASSET_CDN_RE = re.compile(r"/assets/(?:public|private)/[^/\s\"')]+/([0-9A-HJKMNP-TV-Z]{26})/")
 
 
 def asset_placeholders(content: str) -> list[str]:
-    return _ASSET_PLACEHOLDER_RE.findall(content or "")
+    source = content or ""
+    return list(dict.fromkeys(_ASSET_PLACEHOLDER_RE.findall(source) + _ASSET_CDN_RE.findall(source)))
 
 
 def replace_asset_placeholders(content: str, resolver: Callable[[str], str | None]) -> str:

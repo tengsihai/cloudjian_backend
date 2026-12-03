@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -251,6 +253,32 @@ def main() -> None:
         check(common.get_job(ADMIN, export_job)["status"] == "done", "export_dir job done")
         status, payload = call(exports_get, event(ADMIN, "GET", params={"job_id": export_job}))
         check(status == 200 and payload["body"]["download_url"], "export job download url")
+        with zipfile.ZipFile(io.BytesIO(common.get_object(common.export_bundle_key(ADMIN, export_job))["body"])) as archive:
+            exported_md = next(name for name in archive.namelist() if name.endswith(".md"))
+            exported_text = archive.read(exported_md).decode("utf-8")
+        check("archive" in exported_text and "schema_version" not in exported_text, "export has no frontmatter")
+
+        # ---- 多选导出 ----
+        status, payload = call(notes_create, event(ADMIN, "POST", body={"title": "多选 A", "category_path": "归档", "content": "alpha body"}))
+        check(status == 201, "create note for multiselect")
+        multi_note = payload["body"]["note_id"]
+        status, payload = call(exports_create, event(ADMIN, "POST", body={"note_ids": [multi_note]}))
+        check(status == 202, "trigger export note selection")
+        selection_job = payload["body"]["job_id"]
+        run_worker(selection_job, ADMIN)
+        check(common.get_job(ADMIN, selection_job)["status"] == "done", "export selection job done")
+        with zipfile.ZipFile(io.BytesIO(common.get_object(common.export_bundle_key(ADMIN, selection_job))["body"])) as archive:
+            selected_md = next(name for name in archive.namelist() if name.endswith(".md"))
+            selected_text = archive.read(selected_md).decode("utf-8")
+        check("alpha body" in selected_text and "schema_version" not in selected_text, "selection export body only")
+
+        # 单篇同步导出同样不带 Frontmatter
+        status, payload = call(exports_create, event(ADMIN, "POST", body={"note_id": multi_note}))
+        check(status == 200 and payload["body"]["download_url"], "export single note")
+        single_keys = [item["key"] for item in common.list_all(f"{const.EXPORTS}{ADMIN}/{multi_note}-") if item["key"].endswith(".md")]
+        check(bool(single_keys), "single export object written")
+        single_text = common.get_object(single_keys[-1])["body"].decode("utf-8")
+        check("alpha body" in single_text and "schema_version" not in single_text, "single export body only")
 
         # ---- delete_user ----
         call(notes_create, event(USER, "POST", body={"title": "u2 note", "category_path": "", "content": "u2"}))

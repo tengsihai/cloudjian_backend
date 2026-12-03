@@ -6,6 +6,9 @@ from typing import Any, Mapping
 
 from cloudjian_common import common, const
 
+MAX_SELECTION_NOTES = 200
+
+
 def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root + "/")
 
@@ -54,8 +57,33 @@ def _prepare_note(owner_uuid: str, note_id: str, zip_mode: bool) -> tuple[str, l
         return common.asset_url_for_meta(owner_uuid, meta)
 
     content = common.replace_asset_placeholders(body, resolver)
-    document = common.render_document(frontmatter, content)
-    return document, files
+    # 导出只给正文，不带 YAML Frontmatter（note_id、公开 token 等元数据不外泄）。
+    return content, files
+
+
+def _selected_note_ids(user_uuid: str, values: Any) -> list[str]:
+    """校验多选导出：逐个确认存在、属于本人且未删除，去重后返回。"""
+    if not isinstance(values, list) or not values:
+        raise common.ApiError(400, "EXPORT_SCOPE_INVALID")
+    note_ids: list[str] = []
+    for value in values:
+        if not common.is_ulid(value):
+            raise common.ApiError(400, "EXPORT_SCOPE_INVALID")
+        note_id = str(value).upper()
+        if note_id not in note_ids:
+            note_ids.append(note_id)
+    if len(note_ids) > MAX_SELECTION_NOTES:
+        raise common.ApiError(400, "EXPORT_SCOPE_INVALID")
+    for note_id in note_ids:
+        owner_uuid = common.find_note_owner(user_uuid, note_id)
+        if owner_uuid is None:
+            raise common.ApiError(404, "NOTE_NOT_FOUND")
+        if owner_uuid != user_uuid:
+            raise common.ApiError(403, "EXPORT_FORBIDDEN")
+        pointer = common.get_note_map(owner_uuid, note_id)
+        if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
+            raise common.ApiError(404, "NOTE_NOT_FOUND")
+    return note_ids
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -63,10 +91,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     user_uuid = caller["user_uuid"]
     body = common.parse_json_body(event)
     has_note = "note_id" in body and body.get("note_id") not in (None, "")
+    raw_note_ids = body.get("note_ids")
+    has_notes = isinstance(raw_note_ids, list) and len(raw_note_ids) > 0
     has_dir = "category_path" in body and body.get("category_path") not in (None, "")
-    if has_note and has_dir:
+    if int(has_note) + int(has_notes) + int(has_dir) > 1:
         raise common.ApiError(400, "EXPORT_SCOPE_AMBIGUOUS")
-    if not has_note and not has_dir:
+    if not has_note and not has_notes and not has_dir:
         raise common.ApiError(400, "EXPORT_SCOPE_INVALID")
 
     if has_note:
@@ -110,6 +140,24 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 "filename": f"{frontmatter.get('slug') or note_id}.md",
             }
         )
+
+    if has_notes:
+        note_ids = _selected_note_ids(user_uuid, raw_note_ids)
+        job = common.create_job(
+            user_uuid,
+            "export_dir",
+            {"kind": "notes", "paths": [], "recursive": False, "note_ids": note_ids},
+            len(note_ids),
+            result={"exported": 0, "failed": 0},
+        )
+        job_id = str(job["job_id"])
+        try:
+            common.invoke_job_worker(job_id, "start", user_uuid)
+        except Exception as exc:  # noqa: BLE001
+            common.delete_job(user_uuid, job_id)
+            raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
+        common.attach_log(event, scope="notes", mode="async", notes=len(note_ids))
+        return common.ok({"job_id": job_id}, status=202)
 
     category_path = common.validate_category_path(body.get("category_path"), code="EXPORT_SCOPE_INVALID")
     recursive = body.get("recursive")

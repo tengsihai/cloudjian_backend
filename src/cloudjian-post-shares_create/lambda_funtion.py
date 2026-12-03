@@ -8,18 +8,7 @@ from cloudjian_common import common, const
 
 
 def _existing_share(owner_uuid: str, grantee_uuid: str, target_type: str, target_note_id: str | None, target_dir: str | None) -> str | None:
-    index, _ = common.get_doc(common.shares_index_key(owner_uuid), missing_ok=True)
-    items = index.get("items") if isinstance(index, dict) else []
-    for item in items or []:
-        if not isinstance(item, dict) or item.get("status") != const.TARGET_ACTIVE:
-            continue
-        if item.get("grantee_uuid") != grantee_uuid or item.get("target_type") != target_type:
-            continue
-        if target_type == "note" and item.get("target_note_id") == target_note_id:
-            return str(item.get("share_id") or "")
-        if target_type == "dir" and item.get("target_dir") == target_dir:
-            return str(item.get("share_id") or "")
-    return None
+    return common.find_existing_share(owner_uuid, grantee_uuid, target_type, target_note_id, target_dir)
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -94,33 +83,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "revoked_at": None,
         "revoked_by": None,
     }
-    common.put_doc(common.share_key(user_uuid, share_id), record, if_none_match=True)
-    common.refresh_share_index(user_uuid)
-
-    inbox_row = {
-        "share_id": share_id,
-        "owner_uuid": user_uuid,
-        "owner_name": caller.get("username"),
-        "grantee_uuid": grantee_uuid,
-        "grantee_name": grantee_row.get("username"),
-        "target_type": target_type,
-        "target_note_id": target_note_id,
-        "target_dir": target_dir,
-        "level": level,
-        "status": const.TARGET_ACTIVE,
-        "created_at": now,
-        "updated_at": now,
-        "revoked_at": None,
-    }
-    try:
-        common.upsert_share_inbox(inbox_row)
-    except Exception as exc:  # noqa: BLE001 - 收件箱失败回滚共享对象与索引
-        common.delete_doc(common.share_key(user_uuid, share_id))
-        try:
-            common.refresh_share_index(user_uuid)
-        except Exception:  # noqa: BLE001
-            pass
-        raise common.ApiError(500, "INTERNAL_ERROR") from exc
+    common.write_share_record(record, if_none_match=True)
 
     common.log_audit(
         "share.create",

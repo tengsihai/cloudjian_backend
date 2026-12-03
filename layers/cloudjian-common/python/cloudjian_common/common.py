@@ -28,7 +28,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from . import const
+from . import const, ddb, ddb_domains as ddbx
 
 # ---------------------------------------------------------------------------
 # 错误与响应信封
@@ -624,18 +624,8 @@ def notes_prefix(user_uuid: str, category_path: str = "") -> str:
     return user_key(user_uuid, const.NOTES)
 
 
-def dir_meta_key(user_uuid: str, category_path: str) -> str:
-    if not category_path:
-        return user_key(user_uuid, const.DIR_META)
-    return user_key(user_uuid, f"{const.NOTES}{category_path}/{const.DIR_META}")
-
-
 def trash_key(user_uuid: str, note_id: str) -> str:
     return user_key(user_uuid, f"{const.TRASH}{note_id}.md")
-
-
-def trash_dirs_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.TRASH_DIRS)
 
 
 def versions_prefix(user_uuid: str, note_id: str) -> str:
@@ -644,18 +634,6 @@ def versions_prefix(user_uuid: str, note_id: str) -> str:
 
 def version_key(user_uuid: str, note_id: str, ts: str) -> str:
     return user_key(user_uuid, f"{const.VERSIONS}{note_id}/{ts}.md")
-
-
-def share_key(user_uuid: str, share_id: str) -> str:
-    return user_key(user_uuid, f"{const.SHARES}{share_id}.msgpack")
-
-
-def shares_prefix(user_uuid: str) -> str:
-    return user_key(user_uuid, const.SHARES)
-
-
-def shares_index_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.SHARES_INDEX)
 
 
 def profile_key(user_uuid: str) -> str:
@@ -672,18 +650,6 @@ def jobs_prefix(user_uuid: str) -> str:
 
 def lock_key_file(user_uuid: str, lock_key: str) -> str:
     return user_key(user_uuid, f"{const.LOCKS}{lock_key}.json")
-
-
-def index_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.INDEX)
-
-
-def index_delta_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.INDEX_DELTA)
-
-
-def index_journal_key(user_uuid: str) -> str:
-    return user_key(user_uuid, f"{const.INDEX_JOURNALS}{new_ulid()}.msgpack")
 
 
 def search_base_prefix(user_uuid: str) -> str:
@@ -760,18 +726,6 @@ def export_manifest_key(user_uuid: str, job_id: str) -> str:
 
 def export_prefix(user_uuid: str) -> str:
     return f"{const.EXPORTS}{user_uuid}/"
-
-
-def registry_key() -> str:
-    return const.REGISTRY
-
-
-def share_inbox_key() -> str:
-    return const.SHARE_INBOX
-
-
-def team_config_key() -> str:
-    return const.TEAM_CONFIG
 
 
 def lock_key(job_type: str, scope: str | None = None) -> str:
@@ -996,36 +950,6 @@ def delete_doc(key: str, missing_ok: bool = True) -> None:
     delete(key, missing_ok=missing_ok)
 
 
-def exists_doc(key: str) -> bool:
-    return head(key) is not None
-
-
-def read_msgpack_rows(key: str) -> list[dict[str, Any]] | None:
-    value, _ = get_msgpack(key, missing_ok=True)
-    if value is None:
-        return None
-    rows = value.get("rows") if isinstance(value, dict) else value
-    if not isinstance(rows, list):
-        raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED")
-    return [_plain(dict(row)) for row in rows if isinstance(row, Mapping)]
-
-
-def write_msgpack_rows(
-    key: str,
-    rows: Sequence[Mapping[str, Any]],
-    tags: Mapping[str, str] | None = None,
-    if_match: str | None = None,
-    if_none_match: bool = False,
-) -> str | None:
-    return put_msgpack(
-        key,
-        {"schema_version": const.SCHEMA_VERSION, "rows": [dict(row) for row in rows]},
-        if_match=if_match,
-        if_none_match=if_none_match,
-        tags=tags,
-    )
-
-
 def delete(key: str, missing_ok: bool = True) -> None:
     try:
         s3().delete_object(Bucket=bucket(), Key=key)
@@ -1216,43 +1140,22 @@ def _plain_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [_plain(dict(row)) for row in rows]
 
 
-def _registry_schema() -> Any:
-    pa = _pa()
-    return pa.schema(
-        [
-            ("user_uuid", pa.string()),
-            ("username", pa.string()),
-            ("username_lower", pa.string()),
-            ("email", pa.string()),
-            ("role", pa.string()),
-            ("status", pa.string()),
-            ("must_change_password", pa.bool_()),
-            ("password_changed_at", pa.int64()),
-            ("created_at", pa.int64()),
-            ("updated_at", pa.int64()),
-            ("last_login_at", pa.int64()),
-            ("disabled_at", pa.int64()),
-            ("disabled_by", pa.string()),
-            ("delete_job_id", pa.string()),
-            ("deleted_at", pa.int64()),
-        ]
-    )
-
-
 def read_registry() -> list[dict[str, Any]] | None:
-    return read_msgpack_rows(const.REGISTRY) or None
+    return ddbx.scan_registry_rows() or None
 
 
 def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
-    write_msgpack_rows(const.REGISTRY, rows)
+    keep = {str(row.get("user_uuid") or "") for row in rows}
+    existing = {str(row.get("user_uuid") or "") for row in ddbx.scan_registry_rows()}
+    for row in rows:
+        ddbx.put_registry_row(row)
+    for user_uuid in existing - keep:
+        if user_uuid:
+            ddbx.delete_registry_item(user_uuid)
 
 
 def registry_row(user_uuid: str) -> dict[str, Any] | None:
-    rows = read_registry() or []
-    for row in rows:
-        if row.get("user_uuid") == user_uuid:
-            return row
-    return None
+    return ddbx.get_registry_item(user_uuid)
 
 
 def registry_by_username(username_lower: str) -> dict[str, Any] | None:
@@ -1263,71 +1166,115 @@ def registry_by_username(username_lower: str) -> dict[str, Any] | None:
     return None
 
 
-def _share_inbox_schema() -> Any:
-    pa = _pa()
-    return pa.schema(
-        [
-            ("share_id", pa.string()),
-            ("owner_uuid", pa.string()),
-            ("owner_name", pa.string()),
-            ("grantee_uuid", pa.string()),
-            ("grantee_name", pa.string()),
-            ("target_type", pa.string()),
-            ("target_note_id", pa.string()),
-            ("target_dir", pa.string()),
-            ("level", pa.string()),
-            ("status", pa.string()),
-            ("created_at", pa.int64()),
-            ("updated_at", pa.int64()),
-            ("revoked_at", pa.int64()),
-        ]
-    )
+def client_ip(event: Mapping[str, Any]) -> str | None:
+    """取网关看到的来源 IP：payload 2.0 的 requestContext.http.sourceIp，退回 X-Forwarded-For 首段。"""
+    ctx = event.get("requestContext") if isinstance(event, Mapping) else None
+    http = ctx.get("http") if isinstance(ctx, Mapping) else None
+    ip = http.get("sourceIp") if isinstance(http, Mapping) else None
+    if not ip:
+        headers = event.get("headers") if isinstance(event, Mapping) else None
+        if isinstance(headers, Mapping):
+            forwarded = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
+            if forwarded:
+                ip = str(forwarded).split(",")[0].strip()
+    text = str(ip or "").strip()
+    return text[:45] or None
+
+
+_IP_REGION_RULES: tuple[tuple[str, str], ...] = (
+    ("203.0.113.", "日本 · 东京"),
+    ("198.51.100.", "中国 · 上海"),
+    ("192.0.2.", "中国 · 北京"),
+    ("100.64.", "中国 · 深圳"),
+)
+
+_PRIVATE_PREFIXES = ("10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
+
+
+def region_of_ip(ip: str | None) -> str:
+    """离线 IP 归属地：只覆盖演示网段与内网，未命中返回「未知地区」。
+
+    服务端不做外部地理查询；该值只作展示，不能用于安全判定。
+    """
+    value = str(ip or "").strip()
+    if not value:
+        return "未知地区"
+    if value in ("127.0.0.1", "::1"):
+        return "本机"
+    if value.startswith(_PRIVATE_PREFIXES):
+        return "内网"
+    for prefix, region in _IP_REGION_RULES:
+        if value.startswith(prefix):
+            return region
+    return "未知地区"
+
+
+def client_app(event: Mapping[str, Any]) -> str:
+    """按 User-Agent 归类访问端。"""
+    ua = str(header(event, "User-Agent") or "").lower()
+    if "cloudjian-desktop" in ua:
+        return "桌面端"
+    if "android" in ua:
+        return "Android"
+    if "iphone" in ua or "ipad" in ua or "ios" in ua:
+        return "iOS"
+    return "Web"
+
+
+def _access_log_entry(event: Mapping[str, Any], iat_ms: int, ip: str | None) -> dict[str, Any]:
+    return {
+        "log_id": new_ulid(),
+        "app": client_app(event),
+        "accessed_at": int(iat_ms),
+        "ip": ip,
+        "location": region_of_ip(ip),
+    }
+
+
+def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip: str | None = None) -> None:
+    """把 AccessToken 的 iat 与来源 IP 记为最近登录，并追加一条访问记录。
+
+    iat 前进时写一次；同一 iat 但注册表里还没有 IP 时补写一次（兼容先上时间、后上 IP 的过渡）。
+    同一会话的后续请求 iat 不变且已有 IP，不再写。写失败只记日志，不阻断本次请求。
+    """
+    try:
+        item = ddbx.get_registry_item(user_uuid)
+        if not item:
+            return
+        last = int(item.get("last_login_at") or 0)
+        logs = [entry for entry in (item.get("access_logs") or []) if isinstance(entry, dict)]
+        if last < iat_ms:
+            item["last_login_at"] = iat_ms
+            item["last_login_ip"] = ip
+            logs.insert(0, _access_log_entry(event, iat_ms, ip))
+            item["access_logs"] = logs[: const.ACCESS_LOG_LIMIT]
+        elif last == iat_ms and ip and not item.get("last_login_ip"):
+            item["last_login_ip"] = ip
+            if logs and int(logs[0].get("accessed_at") or 0) == iat_ms:
+                logs[0]["ip"] = ip
+                logs[0]["location"] = region_of_ip(ip)
+            else:
+                logs.insert(0, _access_log_entry(event, iat_ms, ip))
+                item["access_logs"] = logs[: const.ACCESS_LOG_LIMIT]
+        else:
+            return
+        ddbx.put_registry_row(item)
+        attach_log(event, last_login_at=iat_ms, last_login_ip=ip, access_logs=len(logs))
+    except Exception as exc:  # 最近登录只是展示信息
+        attach_log(event, last_login_error=type(exc).__name__)
 
 
 def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -> list[dict[str, Any]]:
-    rows = read_msgpack_rows(const.SHARE_INBOX) or []
-    if grantee_uuid is not None:
-        rows = [row for row in rows if row.get("grantee_uuid") == grantee_uuid]
-    return rows
+    rows = (
+        ddbx.query_shares_by_grantee(grantee_uuid)
+        if grantee_uuid
+        else ddbx.scan_all_shares()
+    )
+    return [row for row in rows if row.get("status") == const.TARGET_ACTIVE]
 
 
 def write_share_inbox(rows: Sequence[Mapping[str, Any]]) -> None:
-    write_msgpack_rows(const.SHARE_INBOX, rows)
-
-
-def index_schema() -> Any:
-    pa = _pa()
-    return pa.schema(
-        [
-            ("note_id", pa.string()),
-            ("owner_uuid", pa.string()),
-            ("title", pa.string()),
-            ("slug", pa.string()),
-            ("category_path", pa.string()),
-            ("tags", pa.list_(pa.string())),
-            ("lang", pa.string()),
-            ("visibility", pa.string()),
-            ("state", pa.string()),
-            ("version", pa.int32()),
-            ("created_at", pa.int64()),
-            ("updated_at", pa.int64()),
-            ("trashed_at", pa.int64()),
-            ("purge_after", pa.int64()),
-            ("size_bytes", pa.int64()),
-            ("content_sha256", pa.string()),
-            ("has_public_token", pa.bool_()),
-            ("active_share_count", pa.int32()),
-        ]
-    )
-
-
-def write_empty_index(user_uuid: str) -> None:
-    """开号预置 0 行全量索引。
-
-    列表读路径不惰性创建，缺文件即 INDEX_MISSING（01-笔记列表 §4.3）；
-    需求 03「开号：目录和空索引就绪」要求建号时先落空表，之后写路径只追加 delta。
-    """
-    write_msgpack_rows(index_key(user_uuid), [])
+    """DDB 模式下共享记录由 write_share_record 落库，不再维护 S3 收件箱。"""
 
 
 # ---------------------------------------------------------------------------
@@ -1365,6 +1312,10 @@ def auth_guard(
         raise ApiError(428, "PASSWORD_CHANGE_REQUIRED")
     if require_admin and str(row.get("role") or "") != "admin":
         raise ApiError(403, "AUTH_FORBIDDEN")
+    ip = client_ip(event)
+    last_login_at = int(row.get("last_login_at") or 0)
+    if iat_ms and (last_login_at < iat_ms or (last_login_at == iat_ms and ip and not row.get("last_login_ip"))):
+        record_last_login(event, user_uuid, iat_ms, ip)
     caller = {
         "user_uuid": user_uuid,
         "role": str(row.get("role") or "user"),
@@ -1405,6 +1356,7 @@ FRONTMATTER_ORDER = (
     "created_at",
     "updated_at",
     "updated_by",
+    "contributors",
     "content_sha256",
 )
 
@@ -1502,6 +1454,7 @@ def build_frontmatter(
     updated_at: int,
     updated_by: str,
     body: str,
+    contributors: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     return {
         "schema_version": const.SCHEMA_VERSION,
@@ -1517,6 +1470,7 @@ def build_frontmatter(
         "created_at": int(created_at),
         "updated_at": int(updated_at),
         "updated_by": updated_by,
+        "contributors": [str(uid) for uid in (contributors or [updated_by])],
         "content_sha256": sha256_text(body),
     }
 
@@ -1535,8 +1489,22 @@ def document_from_bytes(data: bytes) -> tuple[dict[str, Any], str]:
 
 
 def get_note_map(owner_uuid: str, note_id: str) -> dict[str, Any] | None:
-    value, _ = get_json(note_map_key(owner_uuid, note_id), missing_ok=True)
-    return value if isinstance(value, dict) else None
+    item = ddb.get_note_item(note_id)
+    return ddb.note_pointer_from_item(item) if item else None
+
+
+def put_note_map(
+    owner_uuid: str,
+    note_id: str,
+    pointer: Mapping[str, Any],
+    if_match: str | None = None,
+    if_none_match: bool = False,
+) -> None:
+    """note_map 由 DynamoDB 笔记项承载，不单独写。"""
+
+
+def delete_note_map(owner_uuid: str, note_id: str) -> None:
+    ddb.delete_note_item(note_id)
 
 
 def get_note(owner_uuid: str, note_id: str, missing_ok: bool = True) -> tuple[dict[str, Any], dict[str, Any], str, str, str | None] | None:
@@ -1565,12 +1533,15 @@ def get_trashed_note(owner_uuid: str, note_id: str) -> tuple[dict[str, Any], str
 def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None) -> dict[str, Any]:
     visibility = str(frontmatter.get("visibility") or "private")
     token = frontmatter.get("public_token")
+    category_path = str(frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path", ""))
+    slug = str(frontmatter.get("slug") or pointer.get("slug") or "")
     return {
         "note_id": str(frontmatter.get("note_id") or pointer.get("note_id")),
         "owner_uuid": owner_uuid,
         "title": str(frontmatter.get("title") or const.DEFAULT_SLUG),
-        "slug": str(frontmatter.get("slug") or pointer.get("slug") or ""),
-        "category_path": str(frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path", "")),
+        "slug": slug,
+        "category_path": category_path,
+        "key": str(pointer.get("key") or note_key(owner_uuid, category_path, slug)),
         "tags": list(frontmatter.get("tags") or []),
         "lang": str(frontmatter.get("lang") or "unknown"),
         "visibility": visibility,
@@ -1587,50 +1558,67 @@ def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Map
     }
 
 
-def find_incoming_shares(caller_uuid: str) -> list[dict[str, Any]]:
-    rows = read_share_inbox(caller_uuid)
-    if rows:
-        return rows
-    # 收件箱缺失/尚未收敛时，退化为扫描各用户 shares/（≤100 人规模可接受）。
-    try:
-        rows = _scan_all_shares_for_grantee(caller_uuid)
-    except Exception:  # noqa: BLE001
-        rows = []
-    return rows
+def list_incoming_shares(grantee_uuid: str) -> list[dict[str, Any]]:
+    return ddbx.query_shares_by_grantee(grantee_uuid)
 
 
-def _scan_all_shares_for_grantee(grantee_uuid: str) -> list[dict[str, Any]]:
-    from urllib.parse import unquote  # 局部导入，保持顶层依赖简单
+def list_outgoing_shares(owner_uuid: str) -> list[dict[str, Any]]:
+    return ddbx.query_shares_by_owner(owner_uuid)
 
-    prefixes = list_common_prefixes(const.USERS)
-    rows: list[dict[str, Any]] = []
-    for prefix in prefixes:
-        owner_uuid = unquote(prefix[len(const.USERS) :].rstrip("/"))
-        if not owner_uuid or owner_uuid.startswith("_"):
+
+def find_existing_share(
+    owner_uuid: str,
+    grantee_uuid: str,
+    target_type: str,
+    target_note_id: str | None,
+    target_dir: str | None,
+) -> str | None:
+    for record in list_outgoing_shares(owner_uuid):
+        if record.get("status") != const.TARGET_ACTIVE:
             continue
-        for item in list_all(shares_prefix(owner_uuid)):
-            key = item["key"]
-            if not key.endswith(".msgpack"):
-                continue
-            try:
-                value, _ = get_doc(key, missing_ok=True)
-            except ApiError:
-                continue
-            if isinstance(value, dict) and value.get("grantee_uuid") == grantee_uuid:
-                rows.append(value)
-    return rows
+        if record.get("grantee_uuid") != grantee_uuid or record.get("target_type") != target_type:
+            continue
+        if target_type == "note" and record.get("target_note_id") == target_note_id:
+            return str(record.get("share_id") or "")
+        if target_type == "dir" and record.get("target_dir") == target_dir:
+            return str(record.get("share_id") or "")
+    return None
+
+
+def get_share_record(owner_uuid: str, share_id: str) -> dict[str, Any] | None:
+    return ddbx.get_share_record(share_id)
+
+
+def find_share(share_id: str) -> dict[str, Any] | None:
+    return ddbx.get_share_record(share_id)
+
+
+def write_share_record(
+    record: Mapping[str, Any],
+    if_none_match: bool = False,
+    ttl: int | None = None,
+) -> None:
+    ddbx.put_share_record(record, ttl)
+
+
+def revoke_share_record(record: Mapping[str, Any], revoked_by: str, now: int) -> dict[str, Any]:
+    updated = dict(record)
+    updated["status"] = "revoked"
+    updated["revoked_at"] = now
+    updated["revoked_by"] = revoked_by
+    updated["updated_at"] = now
+    ddbx.put_share_record(updated, ttl=now + const.RETENTION_MS)
+    return updated
+
+
+def find_incoming_shares(caller_uuid: str) -> list[dict[str, Any]]:
+    return list_incoming_shares(caller_uuid)
 
 
 def find_note_owner(caller_uuid: str, note_id: str) -> str | None:
-    if head(note_map_key(caller_uuid, note_id)) is not None:
-        return caller_uuid
-    incoming = find_incoming_shares(caller_uuid)
-    note_owners = sorted({row.get("owner_uuid") for row in incoming if row.get("target_type") == "note" and row.get("target_note_id") == note_id and row.get("owner_uuid")})
-    dir_owners = sorted({row.get("owner_uuid") for row in incoming if row.get("target_type") == "dir" and row.get("owner_uuid")})
-    for owner in note_owners + dir_owners:
-        if owner and head(note_map_key(str(owner), note_id)) is not None:
-            return str(owner)
-    return None
+    item = ddb.get_note_item(note_id)
+    owner_uuid = str(item.get("owner_uuid") or "") if item else ""
+    return owner_uuid or None
 
 
 def _share_record_active(owner_uuid: str, share: Mapping[str, Any]) -> bool:
@@ -1649,51 +1637,41 @@ def share_access_detail(
     """
     if caller_uuid == owner_uuid:
         return {"level": "owner", "share_id": None, "revoked": False, "target_type": None, "target_dir": None}
-    level: str | None = None
-    share_id: str | None = None
-    target_type: str | None = None
-    target_dir: str | None = None
+    level = None
+    share_id = None
+    target_type = None
+    target_dir = None
     revoked = False
-    index, _ = get_doc(shares_index_key(owner_uuid), missing_ok=True)
-    items = (index or {}).get("items") if isinstance(index, dict) else None
-    if isinstance(items, list):
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            target_type = item.get("target_type")
-            if item.get("grantee_uuid") != caller_uuid:
-                continue
-            matched = False
-            if target_type == "note" and item.get("target_note_id") == note_id:
-                matched = True
-            elif target_type == "dir" and item.get("target_dir"):
-                target_dir = str(item.get("target_dir"))
-                matched = bool(category_path == target_dir or category_path.startswith(target_dir + "/"))
-            if not matched:
-                continue
-            sid = str(item.get("share_id") or "")
-            record, _ = get_doc(share_key(owner_uuid, sid), missing_ok=True) if sid else (None, None)
-            if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
-                candidate = str(item.get("level") or record.get("level") or "read")
-                if candidate == "edit" or level is None:
-                    level = "edit" if candidate == "edit" else "read"
-                    share_id = sid
-                    target_type = str(item.get("target_type") or record.get("target_type") or "") or None
-                    target_dir = str(item.get("target_dir") or record.get("target_dir") or "") or None
-            else:
-                revoked = True
-    if level is None:
-        # 收件箱可能保留了已撤销记录，用于区分 403 SHARE_FORBIDDEN / SHARE_REVOKED。
-        for row in find_incoming_shares(caller_uuid):
-            if row.get("owner_uuid") != owner_uuid or row.get("status") != "revoked":
-                continue
-            if row.get("target_type") == "note" and row.get("target_note_id") == note_id:
-                revoked = True
-            elif row.get("target_type") == "dir" and row.get("target_dir"):
-                revoked_dir = str(row.get("target_dir"))
-                if category_path == revoked_dir or category_path.startswith(revoked_dir + "/"):
-                    revoked = True
-    return {"level": level, "share_id": share_id, "revoked": revoked, "target_type": target_type, "target_dir": target_dir}
+    for record in ddbx.query_shares_by_grantee(caller_uuid):
+        if record.get("owner_uuid") != owner_uuid:
+            continue
+        rtype = record.get("target_type")
+        if rtype == "note" and record.get("target_note_id") == note_id:
+            matched = True
+            rdir = None
+        elif rtype == "dir" and record.get("target_dir"):
+            rdir = str(record.get("target_dir"))
+            matched = category_path == rdir or category_path.startswith(rdir + "/")
+        else:
+            continue
+        if not matched:
+            continue
+        if record.get("status") == const.TARGET_ACTIVE:
+            candidate = str(record.get("level") or "read")
+            if candidate == "edit" or level is None:
+                level = "edit" if candidate == "edit" else "read"
+                share_id = str(record.get("share_id") or "")
+                target_type = str(rtype or "") or None
+                target_dir = rdir
+        else:
+            revoked = True
+    return {
+        "level": level,
+        "share_id": share_id,
+        "revoked": revoked,
+        "target_type": target_type,
+        "target_dir": target_dir,
+    }
 
 
 def share_access(
@@ -1709,8 +1687,8 @@ def share_access(
 def relative_path_for(category_path: str, detail: Mapping[str, Any]) -> str | None:
     """category_path（owner 绝对路径）→ 相对共享根的一段。
 
-    自己的笔记原样返回；目录共享根下为 ""、子目录为相对段；
-    note 级共享与公开结果没有目录上下文，返回 None（与 "" 区分）。
+    自己的笔记原样返回；笔记本共享根下为 ""、子笔记本为相对段；
+    note 级共享与公开结果没有笔记本上下文，返回 None（与 "" 区分）。
     """
 
     if detail.get("level") == "owner":
@@ -1725,7 +1703,7 @@ def relative_path_for(category_path: str, detail: Mapping[str, Any]) -> str | No
 
 
 def share_root_name_for(detail: Mapping[str, Any]) -> str | None:
-    """共享根目录名（target_dir 最后一段）；note 级共享、公开结果、自己的笔记为 None。"""
+    """共享根层名（target_dir 最后一段）；note 级共享、公开结果、自己的笔记为 None。"""
 
     if detail.get("target_type") == "dir" and detail.get("target_dir"):
         root = str(detail["target_dir"])
@@ -1756,133 +1734,117 @@ def require_note_access(
 
 
 def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool = True) -> tuple[str | None, str | None]:
-    """共享目录写入：返回 (owner_uuid, share_id)。"""
+    """共享笔记本写入：返回 (owner_uuid, share_id)。"""
 
-    best_owner: str | None = None
-    best_share: str | None = None
-    for row in find_incoming_shares(caller_uuid):
-        if row.get("target_type") != "dir" or row.get("status") != const.TARGET_ACTIVE:
+    for record in ddbx.query_shares_by_grantee(caller_uuid):
+        if record.get("target_type") != "dir" or record.get("status") != const.TARGET_ACTIVE:
             continue
-        target_dir = str(row.get("target_dir") or "")
+        target_dir = str(record.get("target_dir") or "")
         if not target_dir:
             continue
         if not (category_path == target_dir or category_path.startswith(target_dir + "/")):
             continue
-        if need_edit and row.get("level") != "edit":
+        if need_edit and record.get("level") != "edit":
             continue
-        owner = str(row.get("owner_uuid") or "")
-        share = str(row.get("share_id") or "")
-        record, _ = get_doc(share_key(owner, share), missing_ok=True) if owner and share else (None, None)
-        if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
-            best_owner, best_share = owner, share
-            break
-    return best_owner, best_share
+        return str(record.get("owner_uuid") or ""), str(record.get("share_id") or "")
+    return None, None
 
 
 def refresh_share_index(owner_uuid: str) -> None:
-    items: list[dict[str, Any]] = []
-    for item in list_all(shares_prefix(owner_uuid)):
-        key = item["key"]
-        if not key.endswith(".msgpack"):
-            continue
-        record, _ = get_doc(key, missing_ok=True)
-        if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
-            continue
-        items.append(
-            {
-                "share_id": record.get("share_id"),
-                "target_type": record.get("target_type"),
-                "target_note_id": record.get("target_note_id"),
-                "target_dir": record.get("target_dir"),
-                "level": record.get("level"),
-                "grantee_uuid": record.get("grantee_uuid"),
-                "status": const.TARGET_ACTIVE,
-            }
-        )
-    put_doc(
-        shares_index_key(owner_uuid),
-        {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "items": items},
-    )
+    """DDB 模式下共享索引由共享表查询承载，无需刷新 S3 索引。"""
 
 
 def upsert_share_inbox(row: Mapping[str, Any]) -> None:
-    rows = read_share_inbox()
-    target = str(row.get("share_id") or "")
-    updated: list[dict[str, Any]] = []
-    replaced = False
-    for existing in rows:
-        if target and existing.get("share_id") == target:
-            updated.append(dict(row))
-            replaced = True
-        else:
-            updated.append(existing)
-    if not replaced:
-        updated.append(dict(row))
-    write_share_inbox(updated)
+    """DDB 模式下共享记录即共享表项，无需维护 S3 收件箱。"""
 
 
 def mark_inbox_revoked(share_id: str, revoked_at: int) -> None:
-    rows = read_share_inbox()
-    changed = False
-    for row in rows:
-        if row.get("share_id") == share_id:
-            row["status"] = "revoked"
-            row["revoked_at"] = revoked_at
-            row["updated_at"] = revoked_at
-            changed = True
-    if changed:
-        write_share_inbox(rows)
+    """DDB 模式下撤销状态写在共享表项上，无需同步 S3 收件箱。"""
 
 
 # ---------------------------------------------------------------------------
-# 目录
+# 笔记本
 # ---------------------------------------------------------------------------
 
 
 def dir_exists(owner_uuid: str, category_path: str) -> bool:
     if not category_path:
         return True
-    return head(dir_meta_key(owner_uuid, category_path)) is not None
+    item = ddbx.get_dir_item(owner_uuid, category_path)
+    return bool(item and item.get("state") == const.TARGET_ACTIVE)
 
 
 def dir_meta(owner_uuid: str, category_path: str) -> tuple[dict[str, Any] | None, str | None]:
-    value, etag = get_json(dir_meta_key(owner_uuid, category_path), missing_ok=True)
-    return (value if isinstance(value, dict) else None), etag
+    item = ddbx.get_dir_item(owner_uuid, category_path)
+    if not item:
+        return None, None
+    meta = ddbx.dir_meta_from_item(item)
+    return meta, str(meta.get("updated_at") or "")
 
 
 def list_dir_metas(owner_uuid: str, category_path: str = "") -> list[dict[str, Any]]:
-    prefix = notes_prefix(owner_uuid, category_path)
-    result: list[dict[str, Any]] = []
-    for item in list_all(prefix):
-        key = item["key"]
-        if not key.endswith("/" + const.DIR_META) and not (category_path == "" and key.endswith(const.NOTES + const.DIR_META)):
-            continue
-        value, _ = get_json(key, missing_ok=True)
-        if isinstance(value, dict):
-            result.append(value)
-    return result
+    return ddbx.query_child_dirs(owner_uuid, category_path)
 
 
 def list_dir_meta_paths(owner_uuid: str, category_path: str = "") -> dict[str, int]:
-    """只列 `.dir_meta.json` 的路径与最后修改时间，不逐个 GET。"""
-    prefix = notes_prefix(owner_uuid, category_path)
-    base_len = len(user_key(owner_uuid, const.NOTES))
-    suffix = "/" + const.DIR_META
-    paths: dict[str, int] = {}
-    for item in list_all(prefix):
-        key = item["key"]
-        if not key.endswith(suffix):
-            continue
-        path = key[base_len : -len(suffix)]
-        if not path:
-            continue
-        modified = item.get("last_modified")
-        paths[path] = int(modified.timestamp() * 1000) if modified else 0
-    return paths
+    """只列本层目录的路径与最后修改时间，不逐个 GET。"""
+    return {
+        str(meta.get("path") or ""): int(meta.get("updated_at") or 0)
+        for meta in ddbx.query_child_dirs(owner_uuid, category_path)
+        if meta.get("path")
+    }
 
 
-def write_dir_meta(owner_uuid: str, category_path: str, meta: Mapping[str, Any], if_none_match: bool = False) -> str | None:
-    return put_json(dir_meta_key(owner_uuid, category_path), dict(meta), if_none_match=if_none_match)
+def write_dir_meta(
+    owner_uuid: str,
+    category_path: str,
+    meta: Mapping[str, Any],
+    if_none_match: bool = False,
+    if_match: str | None = None,
+    state: str = const.TARGET_ACTIVE,
+    trashed_at: int | None = None,
+    purge_after: int | None = None,
+) -> str | None:
+    expected = int(if_match) if if_match and str(if_match).isdigit() else None
+    ok = ddbx.put_dir_meta(
+        owner_uuid,
+        meta,
+        state=state,
+        trashed_at=trashed_at,
+        purge_after=purge_after,
+        if_none_match=if_none_match,
+        expected_updated_at=expected,
+    )
+    if not ok:
+        raise S3Conflict("dir meta conflict")
+    return str(meta.get("updated_at") or "")
+
+
+def delete_dir_meta(owner_uuid: str, category_path: str) -> None:
+    ddbx.delete_dir_item(owner_uuid, category_path)
+
+
+def ensure_ancestor_dirs(owner_uuid: str, category_path: str, created_by: str | None = None) -> None:
+    if not category_path:
+        return
+    now = now_ms()
+    for ancestor in ancestor_paths(category_path):
+        if dir_exists(owner_uuid, ancestor):
+            continue
+        meta = {
+            "schema_version": const.SCHEMA_VERSION,
+            "path": ancestor,
+            "name": ancestor.rsplit("/", 1)[-1],
+            "description": None,
+            "created_at": now,
+            "updated_at": now,
+            "created_by": created_by or owner_uuid,
+            "shared_with": None,
+        }
+        try:
+            write_dir_meta(owner_uuid, ancestor, meta, if_none_match=True)
+        except S3Conflict:
+            pass
 
 
 def ensure_unique_slug(owner_uuid: str, category_path: str, title: str) -> str:
@@ -1914,70 +1876,74 @@ def ensure_unique_name(owner_uuid: str, parent_path: str, base_name: str, is_dir
 
 
 def read_index_rows(user_uuid: str, columns: Sequence[str] | None = None, missing_ok: bool = False) -> dict[str, dict[str, Any]]:
-    full = read_msgpack_rows(index_key(user_uuid))
-    if full is None:
-        if missing_ok:
-            full = []
-        else:
-            raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_MISSING")
-    rows = {str(row.get("note_id")): row for row in full if row.get("note_id")}
-    delta_obj, _ = get_doc(index_delta_key(user_uuid), missing_ok=True)
-    if delta_obj is None:
-        return rows
-    if not isinstance(delta_obj, dict) or not isinstance(delta_obj.get("rows"), dict):
-        journals = list_all(user_key(user_uuid, const.INDEX_JOURNALS))
-        for item in journals:
-            value, _ = get_doc(item["key"], missing_ok=True)
-            if isinstance(value, dict):
-                journal_row = value.get("row") if isinstance(value.get("row"), dict) else value
-                note_id = str(journal_row.get("note_id") or "")
-                if note_id:
-                    if journal_row.get("state") == const.TARGET_DELETED:
-                        rows.pop(note_id, None)
-                    else:
-                        rows[note_id] = journal_row
-        return rows
-    delta_rows = delta_obj.get("rows") or {}
-    if len(delta_rows) > 2000:
-        print(json.dumps({"level": "WARN", "event": "index_delta_large", "rows": len(delta_rows)}, ensure_ascii=False))
-    for note_id, row in delta_rows.items():
-        if not isinstance(row, dict):
-            continue
-        if row.get("state") == const.TARGET_DELETED:
-            rows.pop(str(note_id), None)
-        else:
-            rows[str(note_id)] = row
+    rows: dict[str, dict[str, Any]] = {}
+    for item in ddb.query_all_notes(user_uuid):
+        note_id = str(item.get("note_id") or "")
+        if note_id:
+            rows[note_id] = ddb.note_row_from_item(item)
     return rows
 
 
 def append_index_row(user_uuid: str, row: Mapping[str, Any]) -> None:
-    key = index_delta_key(user_uuid)
-    note_id = str(row.get("note_id") or "")
-    if not note_id:
-        return
-    for _ in range(2):
-        delta, etag = get_doc(key, missing_ok=True)
-        if not isinstance(delta, dict) or not isinstance(delta.get("rows"), dict):
-            delta = {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "rows": {}}
-            etag = None
-        delta["rows"][note_id] = dict(row)
-        delta["updated_at"] = now_ms()
-        delta["schema_version"] = const.SCHEMA_VERSION
-        try:
-            put_doc(key, delta, if_match=etag, if_none_match=etag is None)
-            return
-        except S3Conflict:
-            put_doc(
-                index_journal_key(user_uuid),
-                {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "row": dict(row)},
-                if_none_match=True,
-            )
-            return
-    put_doc(
-        index_journal_key(user_uuid),
-        {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "row": dict(row)},
-        if_none_match=True,
-    )
+    """写 DynamoDB 笔记索引行。"""
+    ddb.put_note_row(row)
+
+
+def write_index_rows_to_ddb(rows: Iterable[Mapping[str, Any]]) -> None:
+    for row in rows:
+        ddb.put_note_row(row)
+
+
+def clear_ddb_notes(owner_uuid: str) -> None:
+    ddb.delete_notes_for_owner(owner_uuid)
+
+
+def get_note_row(owner_uuid: str, note_id: str) -> dict[str, Any]:
+    """单篇索引行；DynamoDB 模式走 GetItem，避免为一行读整份索引。"""
+    item = ddb.get_note_item(note_id)
+    if not item or str(item.get("owner_uuid") or "") != owner_uuid:
+        return {}
+    return ddb.note_row_from_item(item)
+
+
+def list_note_page(
+    owner_uuid: str,
+    category_path: str,
+    all_flag: bool,
+    sort: str,
+    tag: str | None,
+    page: int,
+    page_size: int,
+) -> tuple[list[dict[str, Any]], bool, int] | None:
+    """DynamoDB 默认 updated 分页：Query Limit，第 1 页只读 page_size 条。
+
+    其它排序/标签过滤返回 None，由 handler 回退到原有读全量路径。
+    """
+    if sort != "updated" or tag is not None:
+        return None
+    target = page * page_size + 1
+    rows: list[dict[str, Any]] = []
+    start: Mapping[str, Any] | None = None
+    for _ in range(50):
+        remaining = target - len(rows)
+        if remaining <= 0:
+            break
+        items, start = ddb.query_notes(
+            owner_uuid,
+            None if all_flag else category_path,
+            remaining,
+            start,
+        )
+        for item in items:
+            if str(item.get("state") or "") != const.TARGET_ACTIVE:
+                continue
+            rows.append(ddb.note_row_from_item(item))
+        if not start:
+            break
+    offset = (page - 1) * page_size
+    page_rows = rows[offset : offset + page_size]
+    has_more = len(rows) > page * page_size
+    return page_rows, has_more, len(rows)
 
 
 def mark_index_deleted(user_uuid: str, note_id: str) -> None:
@@ -2010,13 +1976,12 @@ def create_job(owner_uuid: str, job_type: str, scope: Mapping[str, Any], total: 
         "expires_at": created + const.JOB_EXPIRES_MS,
         "completed_at": None,
     }
-    put_doc(job_key(owner_uuid, job_id), job, if_none_match=True, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    ddbx.put_job_doc(job)
     return job
 
 
 def get_job(owner_uuid: str, job_id: str) -> dict[str, Any] | None:
-    value, _ = get_doc(job_key(owner_uuid, job_id), missing_ok=True)
-    return value if isinstance(value, dict) else None
+    return ddbx.get_job_doc(job_id)
 
 
 def update_job(owner_uuid: str, job: Mapping[str, Any], **fields: Any) -> dict[str, Any]:
@@ -2025,12 +1990,16 @@ def update_job(owner_uuid: str, job: Mapping[str, Any], **fields: Any) -> dict[s
         current = dict(job)
     current.update(fields)
     current["updated_at"] = now_ms()
-    put_doc(job_key(owner_uuid, str(current.get("job_id"))), current, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
+    ddbx.put_job_doc(current)
     return current
 
 
 def delete_job(owner_uuid: str, job_id: str) -> None:
-    delete_doc(job_key(owner_uuid, job_id))
+    ddbx.delete_job_doc(job_id)
+
+
+def write_job(job: Mapping[str, Any]) -> None:
+    ddbx.put_job_doc(job)
 
 
 def invoke_job_worker(job_id: str, reason: str = "start", owner_uuid: str | None = None) -> None:
@@ -2049,55 +2018,30 @@ def invoke_job_worker(job_id: str, reason: str = "start", owner_uuid: str | None
 def acquire_lock(owner_uuid: str, lock_key_value: str, job_id: str) -> str | None:
     """成功获取返回 None；已被占用返回现有 job_id。"""
 
-    key = lock_key_file(owner_uuid, lock_key_value)
-    now = now_ms()
-    existing, _ = get_json(key, missing_ok=True)
-    if isinstance(existing, dict):
-        acquired_at = int(existing.get("acquired_at") or 0)
-        ttl = int(existing.get("ttl_sec") or const.LOCK_TTL_SEC) * const.MS_PER_SEC
-        if acquired_at + ttl > now:
-            return str(existing.get("job_id") or "unknown")
-        delete(key)
-    try:
-        put_json(
-            key,
-            {
-                "schema_version": const.SCHEMA_VERSION,
-                "lock_key": lock_key_value,
-                "job_id": job_id,
-                "acquired_at": now,
-                "ttl_sec": const.LOCK_TTL_SEC,
-            },
-            if_none_match=True,
-            tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D},
-        )
+    existing = ddbx.acquire_lock(
+        f"{owner_uuid}:{lock_key_value}",
+        {"job_id": job_id},
+        const.LOCK_TTL_SEC,
+    )
+    if existing is None:
         return None
-    except S3Conflict:
-        existing, _ = get_json(key, missing_ok=True)
-        if isinstance(existing, dict):
-            return str(existing.get("job_id") or "unknown")
-        return "unknown"
+    job = existing.get("job") if isinstance(existing.get("job"), dict) else {}
+    return str(job.get("job_id") or "unknown")
 
 
 def release_lock(owner_uuid: str, lock_key_value: str, job_id: str | None = None) -> None:
-    key = lock_key_file(owner_uuid, lock_key_value)
-    if job_id:
-        existing, _ = get_json(key, missing_ok=True)
-        if isinstance(existing, dict) and existing.get("job_id") != job_id:
-            return
-    delete(key)
+    ddbx.release_lock(f"{owner_uuid}:{lock_key_value}", str(job_id or ""))
 
 
 def find_lock(owner_uuid: str, lock_key_value: str) -> dict[str, Any] | None:
-    existing, _ = get_json(lock_key_file(owner_uuid, lock_key_value), missing_ok=True)
-    if not isinstance(existing, dict):
+    lock = ddbx.get_lock(f"{owner_uuid}:{lock_key_value}")
+    if not lock:
         return None
-    acquired_at = int(existing.get("acquired_at") or 0)
-    ttl = int(existing.get("ttl_sec") or const.LOCK_TTL_SEC) * const.MS_PER_SEC
-    if acquired_at + ttl <= now_ms():
+    if int(lock.get("expires_at") or 0) <= now_ms():
         return None
-    job = get_job(owner_uuid, str(existing.get("job_id") or ""))
-    return {"lock": existing, "job": job}
+    job_id = str((lock.get("job") or {}).get("job_id") or "")
+    job = get_job(owner_uuid, job_id) if job_id else None
+    return {"lock": lock, "job": job}
 
 
 def ancestor_paths(category_path: str) -> list[str]:
@@ -2225,10 +2169,13 @@ def ref_note_ids(owner_uuid: str, asset_id: str, refs: Mapping[str, Any] | None 
 
 
 _ASSET_PLACEHOLDER_RE = re.compile(r"asset://([0-9A-HJKMNP-TV-Z]{26})")
+# 公开图片在正文里直接是 CDN 地址：/users/{uuid}/assets/public/{note_id}/{asset_id}/{filename}
+_ASSET_CDN_RE = re.compile(r"/assets/(?:public|private)/[^/\s\"')]+/([0-9A-HJKMNP-TV-Z]{26})/")
 
 
 def asset_placeholders(content: str) -> list[str]:
-    return _ASSET_PLACEHOLDER_RE.findall(content or "")
+    source = content or ""
+    return list(dict.fromkeys(_ASSET_PLACEHOLDER_RE.findall(source) + _ASSET_CDN_RE.findall(source)))
 
 
 def replace_asset_placeholders(content: str, resolver: Callable[[str], str | None]) -> str:
@@ -2271,8 +2218,23 @@ def asset_key_matches(owner_uuid: str, note_id: str, asset_id: str, filename: st
 
 
 def get_team_config(missing_ok: bool = True) -> tuple[dict[str, Any] | None, str | None]:
-    value, etag = get_json(const.TEAM_CONFIG, missing_ok=True)
-    return (value if isinstance(value, dict) else None), etag
+    config = ddbx.get_team_config_item()
+    etag = str(config.get("version")) if config and config.get("version") is not None else None
+    return config, etag
+
+
+def write_team_config(
+    config: Mapping[str, Any],
+    if_match: str | None = None,
+    if_none_match: bool = False,
+    expected_version: int | None = None,
+) -> str | None:
+    ok = ddbx.put_team_config_item(config, expected_version)
+    if not ok:
+        raise S3Conflict("team config version conflict")
+    if config.get("version") is not None:
+        return str(config.get("version"))
+    return None
 
 
 def default_visibility() -> tuple[str, bool]:
@@ -2287,17 +2249,35 @@ def default_visibility() -> tuple[str, bool]:
 
 
 def get_profile(owner_uuid: str) -> tuple[dict[str, Any] | None, str | None]:
-    value, etag = get_json(profile_key(owner_uuid), missing_ok=True)
-    return (value if isinstance(value, dict) else None), etag
+    profile = ddbx.get_profile_item(owner_uuid)
+    etag = str(profile.get("version")) if profile and profile.get("version") is not None else None
+    return profile, etag
+
+
+def write_profile(
+    owner_uuid: str,
+    profile: Mapping[str, Any],
+    if_match: str | None = None,
+    if_none_match: bool = False,
+    expected_version: int | None = None,
+) -> str | None:
+    ok = ddbx.put_profile_item(owner_uuid, profile, expected_version)
+    if not ok:
+        raise S3Conflict("profile version conflict")
+    if profile.get("version") is not None:
+        return str(profile.get("version"))
+    return None
 
 
 _PROFILE_DEFAULTS = {
     "ui_lang": "zh-CN",
+    "nickname": None,
     "tz": "Asia/Tokyo",
     "theme": "light",
     "editor_mode": "ir",
     "list_sort": "updated",
     "page_size": 20,
+    "avatar": None,
 }
 
 

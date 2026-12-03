@@ -1,4 +1,4 @@
-"""PATCH /dirs —— 修改目录（cloudjian-dirs-update-api）。"""
+"""PATCH /dirs —— 修改笔记本（cloudjian-dirs-update-api）。"""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     meta["shared_with"] = None
     meta["updated_at"] = common.now_ms()
     meta["schema_version"] = const.SCHEMA_VERSION
-    common.put_json(common.dir_meta_key(user_uuid, path), meta)
+    common.write_dir_meta(user_uuid, path, meta)
 
     common.attach_log(event, path_depth=len(path.split("/")), desc_changed=desc_changed)
     return common.ok(

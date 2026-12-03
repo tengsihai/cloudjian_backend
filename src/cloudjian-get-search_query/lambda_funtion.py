@@ -41,7 +41,7 @@ def _shared_grants(user_uuid: str) -> dict[str, list[dict[str, Any]]]:
         share_id = str(share.get("share_id") or "")
         if not owner_uuid or not share_id:
             continue
-        record, _ = common.get_doc(common.share_key(owner_uuid, share_id), missing_ok=True)
+        record = common.get_share_record(owner_uuid, share_id)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
             continue
         grouped.setdefault(owner_uuid, []).append(record)

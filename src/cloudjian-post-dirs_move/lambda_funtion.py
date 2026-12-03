@@ -1,4 +1,4 @@
-"""POST /dirs/move —— 移动或重命名目录（cloudjian-dirs-move-api）。"""
+"""POST /dirs/move —— 移动或重命名笔记本（cloudjian-dirs-move-api）。"""
 
 from __future__ import annotations
 
@@ -22,17 +22,15 @@ def _notes_under(user_uuid: str, path: str) -> list[dict[str, Any]]:
 
 def _has_external_share(user_uuid: str, path: str, notes: list[dict[str, Any]]) -> bool:
     note_categories = {str(row.get("note_id")): str(row.get("category_path") or "") for row in notes}
-    index, _ = common.get_doc(common.shares_index_key(user_uuid), missing_ok=True)
-    items = index.get("items") if isinstance(index, dict) else []
-    for item in items or []:
-        if not isinstance(item, dict):
+    for record in common.list_outgoing_shares(user_uuid):
+        if record.get("status") != const.TARGET_ACTIVE:
             continue
-        if item.get("target_type") == "dir" and item.get("target_dir"):
-            target_dir = str(item["target_dir"])
+        if record.get("target_type") == "dir" and record.get("target_dir"):
+            target_dir = str(record["target_dir"])
             if _under(path, target_dir) or _under(target_dir, path):
                 return True
-        elif item.get("target_type") == "note" and item.get("target_note_id"):
-            category = note_categories.get(str(item["target_note_id"]))
+        elif record.get("target_type") == "note" and record.get("target_note_id"):
+            category = note_categories.get(str(record["target_note_id"]))
             if category is not None and _under(category, path):
                 return True
     return False
@@ -59,16 +57,21 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "DIR_NOT_FOUND")
 
     source_name = source_path.rsplit("/", 1)[-1]
+    source_parent = source_path.rsplit("/", 1)[0] if "/" in source_path else ""
     if mode == "move":
         target_parent = target_path
-        if not common.dir_exists(user_uuid, target_parent):
-            raise common.ApiError(404, "DIR_NOT_FOUND")
-        new_path = f"{target_parent}/{source_name}" if target_parent else source_name
+        # 笔记本是单层结构：只能移动到根层，不能移动到其他笔记本下。
+        if target_parent:
+            raise common.ApiError(400, "DIR_NESTING_NOT_ALLOWED")
+        new_path = source_name
     else:
         new_path = target_path
         if not new_path:
             raise common.ApiError(400, "DIR_PATH_INVALID")
         target_parent = new_path.rsplit("/", 1)[0] if "/" in new_path else ""
+        # 改名不能改变层级；历史嵌套项仍可在原父目录下改名。
+        if target_parent != source_parent:
+            raise common.ApiError(400, "DIR_NESTING_NOT_ALLOWED")
         common.validate_dir_name(new_path.rsplit("/", 1)[-1])
         if not common.dir_exists(user_uuid, target_parent):
             raise common.ApiError(404, "DIR_NOT_FOUND")

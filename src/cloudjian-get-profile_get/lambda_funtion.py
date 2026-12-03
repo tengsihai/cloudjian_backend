@@ -17,11 +17,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         return common.ok(
             {
                 "ui_lang": defaults["ui_lang"],
+                "nickname": defaults.get("nickname"),
                 "tz": defaults["tz"],
                 "theme": defaults["theme"],
                 "editor_mode": defaults["editor_mode"],
                 "list_sort": defaults["list_sort"],
                 "page_size": defaults["page_size"],
+                "avatar": defaults.get("avatar"),
                 "version": 0,
             }
         )
@@ -29,11 +31,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     return common.ok(
         {
             "ui_lang": profile.get("ui_lang"),
+            "nickname": profile.get("nickname"),
             "tz": profile.get("tz"),
             "theme": profile.get("theme"),
             "editor_mode": profile.get("editor_mode"),
             "list_sort": profile.get("list_sort"),
             "page_size": profile.get("page_size"),
+            "avatar": profile.get("avatar"),
             "version": profile.get("version"),
         },
         headers={"ETag": etag},

@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "layers/cloudjian-common/python"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
@@ -36,6 +37,11 @@ os.environ["CLIENT_ID"] = "client"
 os.environ["API_ID"] = "api"
 os.environ["LAMBDA_ALIAS"] = "live"
 os.environ["JOBS_WORKER_FUNCTION"] = "cloudjian-jobs-run-api"
+os.environ["NOTES_TABLE"] = "cloudjian-notes"
+os.environ["DIRS_TABLE"] = "cloudjian-dirs"
+os.environ["SHARES_TABLE"] = "cloudjian-shares"
+os.environ["JOBS_TABLE"] = "cloudjian-jobs"
+os.environ["USERS_TABLE"] = "cloudjian-users"
 
 
 def load(name: str):
@@ -82,6 +88,9 @@ def main() -> None:
         boto3.client("s3", region_name="ap-northeast-1").create_bucket(
             Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "ap-northeast-1"}
         )
+        from ddb_tables import create_all_tables
+
+        create_all_tables()
         now = common.now_ms()
         common.write_registry(
             [
@@ -100,7 +109,6 @@ def main() -> None:
             ]
         )
         common.put_json(const.TEAM_CONFIG, {"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN})
-        common.write_msgpack_rows(common.index_key(ADMIN), [])
         common.put_json(common.profile_key(ADMIN), {"schema_version": 1, "ui_lang": "zh-CN", "tz": "Asia/Tokyo", "theme": "light", "editor_mode": "ir", "list_sort": "updated", "page_size": 20, "version": 1, "updated_at": now})
 
         notes_create = load("cloudjian-post-notes_create")
@@ -128,12 +136,14 @@ def main() -> None:
         check(status == 201 and payload["body"]["path"] == "工作", "create dir")
         status, payload = call(dirs_list, event(ADMIN, "GET", query={"path": ""}))
         check(status == 200 and any(item["name"] == "工作" for item in payload["body"]["items"]), "list dirs")
+        status, payload = call(dirs_create, event(ADMIN, "POST", body={"path": "工作", "name": "2026"}))
+        check(status == 400 and payload.get("error_message") == "笔记本不支持嵌套", "reject nested dir")
 
         status, payload = call(
             notes_create,
-            event(ADMIN, "POST", body={"title": "无目录", "category_path": "尚未创建", "content": "x"}),
+            event(ADMIN, "POST", body={"title": "无笔记本", "category_path": "尚未创建", "content": "x"}),
         )
-        check(status == 404 and payload.get("error_message") == "目录不存在", "create note in missing own dir 404")
+        check(status == 404 and payload.get("error_message") == "笔记本不存在", "create note in missing own dir 404")
 
         status, payload = call(
             notes_create,
@@ -206,7 +216,7 @@ def main() -> None:
             "shared search hit carries path/share fields",
         )
 
-        # 共享目录内新建笔记：必须带 share_id 定位共享根；不带 → 403
+        # 共享笔记本内新建笔记：必须带 share_id 定位共享根；不带 → 403
         call(dirs_create, event(ADMIN, "POST", body={"path": "", "name": "协作"}))
         status, payload = call(
             shares_create,

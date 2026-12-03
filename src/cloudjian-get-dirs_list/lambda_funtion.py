@@ -1,4 +1,4 @@
-"""GET /dirs —— 目录列表（cloudjian-dirs-list-api）。
+"""GET /dirs —— 笔记本列表（cloudjian-dirs-list-api）。
 
 scope=mine：本人索引推导的树。
 scope=shared：不传 path 回共享根与 note 级共享条目；传 path + share_id 展开 owner 的真实子树。
@@ -19,29 +19,33 @@ def _basename(path: str) -> str:
 def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any]]:
     """按 owner 数据推导树（与 mine 同一套逻辑，可作用于任意 owner）。"""
 
-    dir_paths = common.list_dir_meta_paths(user_uuid)
+    dir_metas = common.list_dir_metas(user_uuid, path)
     rows = common.read_index_rows(user_uuid, missing_ok=True)
     note_rows = [row for row in rows.values() if row.get("state") == const.TARGET_ACTIVE]
 
     if path:
-        exists = path in dir_paths or any(
-            _relative(str(row.get("category_path") or ""), path) is not None for row in note_rows
+        exists = bool(dir_metas) or common.dir_exists(user_uuid, path) or any(
+            str(row.get("category_path") or "") == path for row in note_rows
         )
         if not exists:
             raise common.ApiError(404, "DIR_NOT_FOUND")
 
     def _has_children(target: str) -> bool:
-        if any(candidate.startswith(target + "/") for candidate in dir_paths):
+        if common.list_dir_metas(user_uuid, target):
             return True
         return any(str(row.get("category_path") or "").startswith(target + "/") for row in note_rows)
 
     items: list[dict[str, Any]] = []
-    for dir_path in sorted(dir_paths):
+    for meta in sorted(dir_metas, key=lambda item: str(item.get("path") or "")):
+        dir_path = str(meta.get("path") or "")
+        if not dir_path:
+            continue
         relative = _relative(dir_path, path)
         if relative is None or relative == "":
             continue
         if relative.count("/") + 1 > depth:
             continue
+        updated_at = int(meta.get("updated_at") or 0)
         items.append(
             {
                 "path": dir_path,
@@ -49,7 +53,8 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
                 "title": None,
                 "type": "dir",
                 "note_id": None,
-                "updated_at": dir_paths[dir_path],
+                "created_at": int(meta.get("created_at") or updated_at),
+                "updated_at": updated_at,
                 "has_children": _has_children(dir_path),
             }
         )
@@ -74,12 +79,13 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
                 "title": str(row.get("title") or ""),
                 "type": "note",
                 "note_id": row.get("note_id"),
+                "created_at": row.get("created_at"),
                 "updated_at": row.get("updated_at"),
                 "has_children": False,
             }
         )
 
-    # 按显示名排序：笔记用 title，目录用 name（title 为 null）
+    # 按显示名排序：笔记用 title，笔记本用 name（title 为 null）
     items.sort(key=lambda item: (str(item.get("title") or item["name"]).casefold(), item["type"], item["path"]))
     return items
 
@@ -111,7 +117,7 @@ def _mine_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any]]:
 
 
 def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
-    """不传 path：各目录共享根 + note 级共享条目。"""
+    """不传 path：各笔记本共享根 + note 级共享条目。"""
 
     items: list[dict[str, Any]] = []
     for share in common.find_incoming_shares(user_uuid):
@@ -121,7 +127,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
         share_id = str(share.get("share_id") or "")
         if not owner_uuid or not share_id:
             continue
-        record, _ = common.get_doc(common.share_key(owner_uuid, share_id), missing_ok=True)
+        record = common.get_share_record(owner_uuid, share_id)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
             continue
         owner_name = str(record.get("owner_name") or "") or None
@@ -160,6 +166,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     "title": None,
                     "type": "dir",
                     "note_id": None,
+                    "created_at": record.get("created_at") or record.get("updated_at"),
                     "updated_at": record.get("updated_at"),
                     "has_children": deeper,
                 }
@@ -181,7 +188,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
             items.append(
                 {
                     "path": note_path,
-                    # note 级共享没有目录上下文：relative_path 为 null（与目录共享根的 "" 区分）
+                    # note 级共享没有笔记本上下文：relative_path 为 null（与笔记本共享根的 "" 区分）
                     "relative_path": None,
                     "share_root_name": None,
                     "share_id": share_id,
@@ -191,6 +198,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     "title": str(frontmatter.get("title") or ""),
                     "type": "note",
                     "note_id": note_id,
+                    "created_at": frontmatter.get("created_at"),
                     "updated_at": frontmatter.get("updated_at"),
                     "has_children": False,
                 }
@@ -209,7 +217,7 @@ def _shared_subtree(user_uuid: str, path: str, depth: int, share_id: str) -> lis
             owner_uuid = str(share.get("owner_uuid") or "")
             break
     if owner_uuid:
-        candidate, _ = common.get_doc(common.share_key(owner_uuid, share_id), missing_ok=True)
+        candidate = common.get_share_record(owner_uuid, share_id)
         if isinstance(candidate, dict) and candidate.get("status") == const.TARGET_ACTIVE:
             record = candidate
     if (
@@ -252,6 +260,29 @@ def _shared_subtree(user_uuid: str, path: str, depth: int, share_id: str) -> lis
     return items
 
 
+def _sort_items(items: list[dict[str, Any]], sort: str, direction: str) -> None:
+    reverse = direction == "desc"
+    if sort == "name":
+        items.sort(
+            key=lambda item: (
+                not str(item.get("title") or item.get("name") or ""),
+                str(item.get("title") or item.get("name") or "").casefold(),
+                str(item.get("type") or ""),
+                str(item.get("path") or ""),
+            ),
+            reverse=reverse,
+        )
+        return
+    field = "created_at" if sort == "created" else "updated_at"
+    items.sort(
+        key=lambda item: (
+            int(item.get(field) or item.get("updated_at") or 0),
+            str(item.get("path") or ""),
+        ),
+        reverse=reverse,
+    )
+
+
 def logic(event: Mapping[str, Any]) -> common.Response:
     caller = common.auth_guard(event)
     user_uuid = caller["user_uuid"]
@@ -270,6 +301,16 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     scope = query.get("scope") or "mine"
     if scope not in ("mine", "shared"):
         raise common.ApiError(400, "DIR_PARAM_INVALID")
+    sort = query.get("sort") or "name"
+    if sort not in ("name", "created", "updated"):
+        raise common.ApiError(400, "DIR_PARAM_INVALID")
+    sort_dir = query.get("sort_dir")
+    if sort_dir in (None, ""):
+        direction = "asc" if sort == "name" else "desc"
+    elif sort_dir in ("asc", "desc"):
+        direction = sort_dir
+    else:
+        raise common.ApiError(400, "DIR_PARAM_INVALID")
 
     if scope == "mine":
         conflict = common.dir_job_conflict(user_uuid, path)
@@ -284,11 +325,15 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     else:
         items = _shared_roots(user_uuid)
 
+    _sort_items(items, sort, direction)
+
     common.attach_log(
         event,
         scope=scope,
         depth=depth,
         path_depth=len(path.split("/")) if path else 0,
+        sort=sort,
+        sort_dir=direction,
         items=len(items),
         dirs=sum(1 for item in items if item["type"] == "dir"),
         notes=sum(1 for item in items if item["type"] == "note"),

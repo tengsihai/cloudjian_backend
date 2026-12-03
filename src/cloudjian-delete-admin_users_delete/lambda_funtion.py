@@ -10,46 +10,22 @@ from cloudjian_common import common, const
 def _revoke_all_shares(target_uuid: str) -> int:
     now = common.now_ms()
     revoked = 0
-    # 该用户发出的共享
-    for item in common.list_all(common.shares_prefix(target_uuid)):
-        if not item["key"].endswith(".msgpack"):
+    for record in common.list_outgoing_shares(target_uuid):
+        if record.get("status") != const.TARGET_ACTIVE:
             continue
-        record, _etag = common.get_doc(item["key"], missing_ok=True)
-        if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
-            continue
-        record["status"] = "revoked"
-        record["revoked_at"] = now
-        record["revoked_by"] = target_uuid
-        record["updated_at"] = now
         try:
-            common.put_doc(item["key"], record)
-            common.mark_inbox_revoked(str(record.get("share_id") or ""), now)
+            common.revoke_share_record(record, target_uuid, now)
             revoked += 1
         except Exception:  # noqa: BLE001
             continue
-    try:
-        common.refresh_share_index(target_uuid)
-    except Exception:  # noqa: BLE001
-        pass
-
-    # 该用户收到的共享
-    for row in common.find_incoming_shares(target_uuid):
-        if row.get("status") != const.TARGET_ACTIVE:
+    for record in common.list_incoming_shares(target_uuid):
+        if record.get("status") != const.TARGET_ACTIVE:
             continue
-        owner = str(row.get("owner_uuid") or "")
-        share_id = str(row.get("share_id") or "")
-        record, _etag = common.get_doc(common.share_key(owner, share_id), missing_ok=True) if owner and share_id else (None, None)
-        if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
-            record["status"] = "revoked"
-            record["revoked_at"] = now
-            record["revoked_by"] = target_uuid
-            record["updated_at"] = now
-            try:
-                common.put_doc(common.share_key(owner, share_id), record)
-                common.refresh_share_index(owner)
-                revoked += 1
-            except Exception:  # noqa: BLE001
-                continue
+        try:
+            common.revoke_share_record(record, target_uuid, now)
+            revoked += 1
+        except Exception:  # noqa: BLE001
+            continue
     return revoked
 
 

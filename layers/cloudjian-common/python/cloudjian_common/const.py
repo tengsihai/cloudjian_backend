@@ -40,6 +40,8 @@ SHARE_CANDIDATE_PAGE_SIZE_MAX = 50
 MAX_TITLE_LEN = 200
 MAX_TAGS = 20
 MAX_TAG_LEN = 24
+MAX_NICKNAME_LEN = 24
+ACCESS_LOG_LIMIT = 20
 MAX_PATH_DEPTH = 8
 MAX_SEGMENT_LEN = 64
 MAX_PATH_BYTES = 512
@@ -70,10 +72,7 @@ PROFILE = "profile.json"
 NOTE_MAP = "note_map/"
 NOTES = "notes/"
 TRASH = "trash/"
-TRASH_DIRS = "trash/_dirs.json"
 VERSIONS = "versions/"
-SHARES = "shares/"
-SHARES_INDEX = "shares/_index.msgpack"
 ASSETS = "assets/"
 ASSETS_PUBLIC = "assets/public/"
 ASSETS_PRIVATE = "assets/private/"
@@ -82,16 +81,10 @@ ASSETS_REFS = "assets/_refs.msgpack"
 ASSETS_TRASH = "assets/_trash/"
 JOBS = "jobs/"
 LOCKS = "jobs/_locks/"
-INDEX = "index.msgpack"
-INDEX_DELTA = "index.delta.msgpack"
-INDEX_JOURNALS = "index.journals/"
 SEARCH = "search/"
 SEARCH_BASE = "search/base/"
 SEARCH_SEGMENTS = "search/segments/"
 SEARCH_COMPACTION = "search/compaction.json"
-
-DIR_META = ".dir_meta.json"
-SHARE_INDEX_ITEM_LIMIT = 500
 
 # 对象标签
 TAG_RETENTION_KEY = "cj:retention"
@@ -133,6 +126,11 @@ ENV_CLIENT_ID = "CLIENT_ID"
 ENV_API_ID = "API_ID"
 ENV_LAMBDA_ALIAS = "LAMBDA_ALIAS"
 ENV_JOBS_WORKER_FUNCTION = "JOBS_WORKER_FUNCTION"
+ENV_NOTES_TABLE = "NOTES_TABLE"
+ENV_DIRS_TABLE = "DIRS_TABLE"
+ENV_SHARES_TABLE = "SHARES_TABLE"
+ENV_JOBS_TABLE = "JOBS_TABLE"
+ENV_USERS_TABLE = "USERS_TABLE"
 
 # ---------------------------------------------------------------------------
 # 枚举
@@ -185,6 +183,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "NOTE_FORBIDDEN": (403, "没有该笔记的写权限"),
     "NOTE_NOT_FOUND": (404, "笔记不存在或已删除"),
     "NOTE_CONFLICT": (412, "笔记已被他人修改，请处理冲突后再保存"),
+    "NOTE_MOVE_SAME_DIR": (400, "笔记已在该笔记本中"),
     "NOTE_VISIBILITY_FORBIDDEN": (400, "团队已开启强制私有，无法公开"),
     "NOTE_ROLLBACK_FORBIDDEN": (403, "没有回滚权限"),
     "DELETE_CONFLICT": (409, "笔记已被删除，无法继续操作"),
@@ -206,15 +205,16 @@ ERRORS: dict[str, tuple[int, str]] = {
     # 搜索
     "SEARCH_QUERY_TOO_SHORT": (400, "关键词太短"),
     "SEARCH_PARAM_INVALID": (400, "参数不合法"),
-    # 目录
-    "DIR_PATH_INVALID": (400, "目录路径不合法"),
+    # 笔记本
+    "DIR_PATH_INVALID": (400, "笔记本路径不合法"),
     "DIR_PARAM_INVALID": (400, "参数不合法"),
-    "DIR_NAME_INVALID": (400, "目录名不合法"),
-    "DIR_DESCRIPTION_INVALID": (400, "目录备注不合法"),
-    "DIR_NOT_FOUND": (404, "目录不存在"),
-    "DIR_EXISTS": (409, "目录已存在"),
-    "DIR_FORBIDDEN": (403, "没有该目录的操作权限"),
-    "DIR_MOVE_INTO_SELF": (400, "不能移动到自身子目录"),
+    "DIR_NAME_INVALID": (400, "笔记本名不合法"),
+    "DIR_DESCRIPTION_INVALID": (400, "笔记本备注不合法"),
+    "DIR_NOT_FOUND": (404, "笔记本不存在"),
+    "DIR_EXISTS": (409, "笔记本已存在"),
+    "DIR_FORBIDDEN": (403, "没有该笔记本的操作权限"),
+    "DIR_MOVE_INTO_SELF": (400, "不能移动到自身子笔记本"),
+    "DIR_NESTING_NOT_ALLOWED": (400, "笔记本不支持嵌套"),
     # 共享
     "SHARE_PARAM_INVALID": (400, "参数不合法"),
     "SHARE_FORBIDDEN": (403, "没有该共享的访问权限"),
@@ -285,7 +285,7 @@ INTERNAL_CODES = ("INDEX_MISSING", "INDEX_DAMAGED", "INDEX_DELTA_LARGE", "CONFIG
 
 # 常用组合文案（04 有声明的路由直接复用）
 MSG_PARAM_INVALID = "参数不合法"
-MSG_DIR_NOT_FOUND = "目录不存在"
+MSG_DIR_NOT_FOUND = "笔记本不存在"
 MSG_NOTE_NOT_FOUND = "笔记不存在或已删除"
 MSG_JOB_RUNNING = "相关任务进行中，请稍后再试"
 MSG_SHARE_FORBIDDEN = "没有该共享的访问权限"

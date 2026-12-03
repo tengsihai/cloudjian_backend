@@ -1,4 +1,4 @@
-"""POST /dirs —— 新建目录（cloudjian-dirs-create-api）。"""
+"""POST /dirs —— 新建笔记本（cloudjian-dirs-create-api）。"""
 
 from __future__ import annotations
 
@@ -16,17 +16,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if "path" not in body or "name" not in body:
         raise common.ApiError(400, "DIR_PATH_INVALID")
     parent = common.validate_category_path(body.get("path"), code="DIR_PATH_INVALID")
+    # 笔记本是单层结构：不允许在笔记本下再建笔记本。
+    if parent:
+        raise common.ApiError(400, "DIR_NESTING_NOT_ALLOWED")
     name = common.validate_dir_name(body.get("name"))
-    full_path = f"{parent}/{name}" if parent else name
-    if len(full_path.split("/")) > const.MAX_PATH_DEPTH:
-        raise common.ApiError(400, "DIR_PATH_INVALID")
+    full_path = name
 
-    if parent and not common.dir_exists(user_uuid, parent):
-        owner, _share = common.find_dir_share_owner(user_uuid, parent, need_edit=True)
-        if owner:
-            raise common.ApiError(403, "DIR_FORBIDDEN")
-        raise common.ApiError(404, "DIR_NOT_FOUND")
-    if common.head(common.note_key(user_uuid, parent, name)) is not None or common.dir_exists(user_uuid, full_path):
+    if common.head(common.note_key(user_uuid, "", name)) is not None or common.dir_exists(user_uuid, full_path):
         raise common.ApiError(409, "DIR_EXISTS")
 
     now = common.now_ms()

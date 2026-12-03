@@ -18,6 +18,8 @@ ROUTES = [
     ("cloudjian-get-notes_get", "cloudjian-notes-get-api", "GET /notes/{note_id}", "JWT", []),
     ("cloudjian-put-notes_save", "cloudjian-notes-save-api", "PUT /notes/{note_id}", "JWT", []),
     ("cloudjian-delete-notes_delete", "cloudjian-notes-delete-api", "DELETE /notes/{note_id}", "JWT", []),
+    ("cloudjian-post-notes_move", "cloudjian-notes-move-api", "POST /notes/{note_id}/move", "JWT", []),
+    ("cloudjian-post-notes_copy", "cloudjian-notes-copy-api", "POST /notes/{note_id}/copy", "JWT", []),
     ("cloudjian-get-trash_list", "cloudjian-trash-list-api", "GET /trash", "JWT", []),
     ("cloudjian-post-trash_purge", "cloudjian-trash-purge-api", "POST /trash/purge", "JWT", ["purge_note", "purge_notes", "purge_dir", "purge_all"]),
     ("cloudjian-post-notes_visibility", "cloudjian-notes-visibility-api", "POST /notes/{note_id}/visibility", "JWT", ["visibility_migrate"]),
@@ -57,6 +59,7 @@ ROUTES = [
     ("cloudjian-get-profile_get", "cloudjian-profile-get-api", "GET /profile", "JWT", []),
     ("cloudjian-put-profile_update", "cloudjian-profile-update-api", "PUT /profile", "JWT", []),
     ("cloudjian-post-profile_password", "cloudjian-profile-password-api", "POST /profile/password", "JWT", []),
+    ("cloudjian-get-profile_access_logs", "cloudjian-profile-access-logs-api", "GET /profile/access-logs", "JWT", []),
 ]
 
 WORKERS = [
@@ -80,7 +83,7 @@ def main() -> None:
     add("Transform: AWS::Serverless-2016-10-31")
     add("Description: >")
     add("  cloudjian_backend —— 云笺后端 Lambda 工程。")
-    add("  45 个函数（43 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、")
+    add("  49 个函数（47 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、")
     add("  调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。")
     add("")
     add("Parameters:")
@@ -93,6 +96,11 @@ def main() -> None:
         ("ClientId", "App Client ID，取 SSM /cloudjian/client-id"),
         ("ApiId", "已有 HTTP API ID，取 SSM /cloudjian/api-id"),
         ("JwtAuthorizerId", "JWT 授权器 ID，取 SSM /cloudjian/jwt-authorizer-id"),
+        ("NotesTable", "笔记元数据表，取 SSM /cloudjian/dynamodb-notes-table"),
+        ("DirsTable", "笔记本元数据表，取 SSM /cloudjian/dynamodb-dirs-table"),
+        ("SharesTable", "共享表，取 SSM /cloudjian/dynamodb-shares-table"),
+        ("JobsTable", "任务与锁表，取 SSM /cloudjian/dynamodb-jobs-table"),
+        ("UsersTable", "用户/偏好/团队配置表，取 SSM /cloudjian/dynamodb-users-table"),
     ]
     for name, desc in params:
         add(f"  {name}:")
@@ -129,6 +137,11 @@ def main() -> None:
     add("        API_ID: !Ref ApiId")
     add("        LAMBDA_ALIAS: !Ref LambdaAlias")
     add("        JOBS_WORKER_FUNCTION: !Ref JobsWorkerFunction")
+    add("        NOTES_TABLE: !Ref NotesTable")
+    add("        DIRS_TABLE: !Ref DirsTable")
+    add("        SHARES_TABLE: !Ref SharesTable")
+    add("        JOBS_TABLE: !Ref JobsTable")
+    add("        USERS_TABLE: !Ref UsersTable")
     add("")
     add("Resources:")
     add("  CommonLayer:")

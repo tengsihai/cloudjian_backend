@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "layers/cloudjian-common/python"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
@@ -35,6 +36,11 @@ os.environ["USER_POOL_ID"] = "pool"
 os.environ["CLIENT_ID"] = "client"
 os.environ["API_ID"] = "api"
 os.environ["LAMBDA_ALIAS"] = "live"
+os.environ["NOTES_TABLE"] = "cloudjian-notes"
+os.environ["DIRS_TABLE"] = "cloudjian-dirs"
+os.environ["SHARES_TABLE"] = "cloudjian-shares"
+os.environ["JOBS_TABLE"] = "cloudjian-jobs"
+os.environ["USERS_TABLE"] = "cloudjian-users"
 os.environ["JOBS_WORKER_FUNCTION"] = "cloudjian-jobs-run-api"
 
 
@@ -87,6 +93,9 @@ def main() -> None:
         boto3.client("s3", region_name="ap-northeast-1").create_bucket(
             Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "ap-northeast-1"}
         )
+        from ddb_tables import create_all_tables
+
+        create_all_tables()
         pool_id = boto3.client("cognito-idp", region_name="ap-northeast-1").create_user_pool(PoolName="cloudjian")["UserPool"]["Id"]
         os.environ["USER_POOL_ID"] = pool_id
         now = common.now_ms()
@@ -106,9 +115,7 @@ def main() -> None:
                 },
             ]
         )
-        common.put_json(const.TEAM_CONFIG, {"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN})
-        common.write_msgpack_rows(common.index_key(ADMIN), [])
-        common.write_msgpack_rows(common.index_key(USER), [])
+        common.write_team_config({"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN}, expected_version=None)
 
         captured: list[tuple[str, str, str]] = []
 
@@ -132,10 +139,28 @@ def main() -> None:
         admin_delete = load("cloudjian-delete-admin_users_delete")
         jobs_get = load("cloudjian-get-jobs_get")
 
+        def seed_dir(path: str) -> None:
+            """直接写入历史嵌套目录，模拟禁止嵌套前已存在的数据。"""
+            now = common.now_ms()
+            common.write_dir_meta(
+                ADMIN,
+                path,
+                {
+                    "schema_version": const.SCHEMA_VERSION,
+                    "path": path,
+                    "name": path.rsplit("/", 1)[-1],
+                    "description": None,
+                    "created_at": now,
+                    "updated_at": now,
+                    "created_by": ADMIN,
+                },
+            )
+
         # ---- move_dir ----
         call(dirs_create, event(ADMIN, "POST", body={"path": "", "name": "工作"}))
-        call(dirs_create, event(ADMIN, "POST", body={"path": "工作", "name": "项目A"}))
+        seed_dir("工作/项目A")
         call(dirs_create, event(ADMIN, "POST", body={"path": "", "name": "归档"}))
+        call(notes_create, event(ADMIN, "POST", body={"title": "归档笔记", "category_path": "归档", "content": "archive"}))
         status, payload = call(
             notes_create,
             event(ADMIN, "POST", body={"title": "搬移测试", "category_path": "工作/项目A", "content": "move me"}),
@@ -144,18 +169,23 @@ def main() -> None:
         note_id = payload["body"]["note_id"]
         status, payload = call(
             dirs_move,
-            event(ADMIN, "POST", body={"source_path": "工作/项目A", "target_path": "归档", "mode": "move"}),
+            event(ADMIN, "POST", body={"source_path": "工作/项目A", "target_path": "", "mode": "move"}),
         )
         check(status == 202, "trigger move_dir")
         move_job = payload["body"]["job_id"]
         run_worker(move_job, ADMIN)
         status, payload = call(notes_get, event(ADMIN, "GET", params={"note_id": note_id}))
-        check(status == 200 and payload["body"]["category_path"] == "归档/项目A", "moved note category")
+        check(status == 200 and payload["body"]["category_path"] == "项目A", "moved note category")
         job = common.get_job(ADMIN, move_job)
         check(job["status"] == "done", "move_dir job done")
+        status, payload = call(
+            dirs_move,
+            event(ADMIN, "POST", body={"source_path": "项目A", "target_path": "归档", "mode": "move"}),
+        )
+        check(status == 400 and payload.get("error_message") == "笔记本不支持嵌套", "reject move into notebook")
 
         # ---- trash_dir + restore_dir ----
-        call(dirs_create, event(ADMIN, "POST", body={"path": "工作", "name": "项目B"}))
+        seed_dir("工作/项目B")
         call(notes_create, event(ADMIN, "POST", body={"title": "回收站", "category_path": "工作/项目B", "content": "trash me"}))
         status, payload = call(dirs_delete, event(ADMIN, "DELETE", body={"path": "工作/项目B"}))
         check(status == 202, "trigger trash_dir")
@@ -192,8 +222,7 @@ def main() -> None:
 
         # ---- purge_note（先共享，验证 purge 会撤销共享）----
         shared_id = common.new_ulid()
-        common.put_doc(
-            common.share_key(ADMIN, shared_id),
+        common.write_share_record(
             {
                 "schema_version": 1, "share_id": shared_id, "owner_uuid": ADMIN, "owner_name": "admin",
                 "grantee_uuid": USER, "grantee_name": "u2", "target_type": "note",
@@ -201,15 +230,7 @@ def main() -> None:
                 "status": "active", "created_at": common.now_ms(), "updated_at": common.now_ms(),
                 "revoked_at": None, "revoked_by": None,
             },
-            if_none_match=True,
         )
-        common.refresh_share_index(ADMIN)
-        common.upsert_share_inbox({
-            "share_id": shared_id, "owner_uuid": ADMIN, "owner_name": "admin", "grantee_uuid": USER,
-            "grantee_name": "u2", "target_type": "note", "target_note_id": public_note_id,
-            "target_dir": None, "level": "read", "status": "active",
-            "created_at": common.now_ms(), "updated_at": common.now_ms(), "revoked_at": None,
-        })
         status, payload = call(notes_delete, event(ADMIN, "DELETE", params={"note_id": public_note_id}))
         check(status == 200, "delete public note")
         status, payload = call(purge, event(ADMIN, "POST", body={"scope": "note", "note_ids": [public_note_id]}))
@@ -219,7 +240,7 @@ def main() -> None:
         check(common.get_job(ADMIN, purge_job)["status"] == "done", "purge_note job done")
         check(common.get_note_map(ADMIN, public_note_id) is None, "note_map removed")
         check(common.get_object(common.trash_key(ADMIN, public_note_id), missing_ok=True) is None, "trash snapshot removed")
-        revoked_share, _etag = common.get_doc(common.share_key(ADMIN, shared_id), missing_ok=True)
+        revoked_share = common.get_share_record(ADMIN, shared_id)
         check(isinstance(revoked_share, dict) and revoked_share.get("status") == "revoked", "purge revokes shares")
 
         # ---- export_dir ----
@@ -247,9 +268,7 @@ def main() -> None:
 
         # ---- rebuild_index：删全量索引 + note_map 后重建 ----
         rebuild_trigger = load("cloudjian-post-admin_index_rebuild")
-        common.delete(common.index_key(ADMIN))
-        common.delete(common.index_delta_key(ADMIN))
-        common.delete(common.note_map_key(ADMIN, note_id))
+        common.delete_note_map(ADMIN, note_id)
         status, payload = call(rebuild_trigger, event(ADMIN, "POST", body={"user_uuid": ADMIN}))
         check(status == 202, "trigger rebuild_index")
         rb_job = payload["body"]["job_id"]

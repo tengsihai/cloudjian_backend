@@ -1,4 +1,4 @@
-"""DELETE /dirs —— 目录整棵进回收站（cloudjian-dirs-delete-api）。"""
+"""DELETE /dirs —— 笔记本整棵进回收站（cloudjian-dirs-delete-api）。"""
 
 from __future__ import annotations
 
@@ -22,17 +22,15 @@ def _notes_under(user_uuid: str, path: str) -> list[dict[str, Any]]:
 
 def _has_external_share(user_uuid: str, path: str, notes: list[dict[str, Any]]) -> bool:
     note_categories = {str(row.get("note_id")): str(row.get("category_path") or "") for row in notes}
-    index, _ = common.get_doc(common.shares_index_key(user_uuid), missing_ok=True)
-    items = index.get("items") if isinstance(index, dict) else []
-    for item in items or []:
-        if not isinstance(item, dict):
+    for record in common.list_outgoing_shares(user_uuid):
+        if record.get("status") != const.TARGET_ACTIVE:
             continue
-        if item.get("target_type") == "dir" and item.get("target_dir"):
-            target_dir = str(item["target_dir"])
+        if record.get("target_type") == "dir" and record.get("target_dir"):
+            target_dir = str(record["target_dir"])
             if _under(path, target_dir) or _under(target_dir, path):
                 return True
-        elif item.get("target_type") == "note" and item.get("target_note_id"):
-            category = note_categories.get(str(item["target_note_id"]))
+        elif record.get("target_type") == "note" and record.get("target_note_id"):
+            category = note_categories.get(str(record["target_note_id"]))
             if category is not None and _under(category, path):
                 return True
     return False

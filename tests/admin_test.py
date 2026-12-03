@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "layers/cloudjian-common/python"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
@@ -24,7 +25,7 @@ os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
 from moto import mock_aws  # noqa: E402
 import boto3  # noqa: E402
 
-from cloudjian_common import common, const  # noqa: E402
+from cloudjian_common import common, ddb_domains as ddbx  # noqa: E402
 
 ADMIN = "11111111-1111-4111-8111-111111111111"
 BUCKET = "cloudjian-test-bucket"
@@ -32,6 +33,11 @@ os.environ["DATA_BUCKET"] = BUCKET
 os.environ["CDN_DOMAIN"] = "cdn.example.com"
 os.environ["API_ID"] = "api"
 os.environ["LAMBDA_ALIAS"] = "live"
+os.environ["NOTES_TABLE"] = "cloudjian-notes"
+os.environ["DIRS_TABLE"] = "cloudjian-dirs"
+os.environ["SHARES_TABLE"] = "cloudjian-shares"
+os.environ["JOBS_TABLE"] = "cloudjian-jobs"
+os.environ["USERS_TABLE"] = "cloudjian-users"
 
 
 def load(name: str):
@@ -78,6 +84,9 @@ def main() -> None:
         boto3.client("s3", region_name="ap-northeast-1").create_bucket(
             Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "ap-northeast-1"}
         )
+        from ddb_tables import create_all_tables
+
+        create_all_tables()
         os.environ["USER_POOL_ID"] = "pool"
 
         class FakeCognito:
@@ -134,7 +143,7 @@ def main() -> None:
                 }
             ]
         )
-        common.put_json(const.TEAM_CONFIG, {"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN})
+        common.write_team_config({"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN}, expected_version=None)
 
         users_create = load("cloudjian-post-admin_users_create")
         users_list = load("cloudjian-get-admin_users_list")
@@ -151,7 +160,6 @@ def main() -> None:
         check(status == 201, "admin create user")
         new_uuid = payload["body"]["user_uuid"]
         check(common.registry_row(new_uuid)["status"] == "active", "registry row added")
-        check(common.head(common.index_key(new_uuid)) is not None, "empty index seeded at create")
         check(common.read_index_rows(new_uuid) == {}, "empty index has zero rows")
         check(fake_cognito.passwords[-1] == ("newuser", True), "create sets permanent password")
 
@@ -207,7 +215,7 @@ def main() -> None:
         check(payload["body"]["default_note_visibility"] == "public", "team config updated value")
 
         # 对象缺失时 PUT 首次创建（version=1），不再 404（文档 37 §3 步骤③）
-        common.delete(const.TEAM_CONFIG)
+        ddbx.delete_team_config_item()
         status, payload = call(
             config_update,
             event(ADMIN, "PUT", body={"default_note_visibility": "private", "force_private": False}),

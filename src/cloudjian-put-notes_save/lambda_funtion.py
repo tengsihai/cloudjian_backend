@@ -78,6 +78,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     new_frontmatter["version"] = int(frontmatter.get("version") or 1) + 1
     new_frontmatter["updated_at"] = now
     new_frontmatter["updated_by"] = caller_uuid
+    contributors = [str(uid) for uid in (frontmatter.get("contributors") or []) if isinstance(uid, str)]
+    if owner_uuid not in contributors:
+        contributors.insert(0, owner_uuid)
+    if caller_uuid not in contributors:
+        contributors.append(caller_uuid)
+    new_frontmatter["contributors"] = contributors
     new_frontmatter["content_sha256"] = common.sha256_text(content)
     new_frontmatter["schema_version"] = const.SCHEMA_VERSION
     document = common.render_document(new_frontmatter, content)
@@ -101,7 +107,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             latest = common.head(key)
             raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": (latest or {}).get("etag")}) from exc
 
-    existing_row = common.read_index_rows(owner_uuid, missing_ok=True).get(note_id, {})
+    existing_row = common.get_note_row(owner_uuid, note_id)
     row = common.note_index_row(
         owner_uuid,
         pointer,
@@ -147,6 +153,29 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             list(new_frontmatter.get("tags") or []),
             content,
         )
+
+    # 保存后按正文校正图片引用索引：删掉正文里的图片引用后，ref_count 归零才能物理删除。
+    try:
+        referenced = set(common.asset_placeholders(content))
+        refs_doc = common.read_refs(owner_uuid)
+        refs = refs_doc.get("refs") or {}
+        changed = False
+        for asset_id, note_ids in list(refs.items()):
+            ids = [value for value in (note_ids or []) if value]
+            if asset_id in referenced:
+                if note_id not in ids:
+                    ids.append(note_id)
+                    changed = True
+            elif note_id in ids:
+                ids = [value for value in ids if value != note_id]
+                changed = True
+            refs[asset_id] = ids
+        if changed:
+            refs_doc["refs"] = refs
+            refs_doc["updated_at"] = now
+            common.write_refs(owner_uuid, refs_doc)
+    except Exception:  # noqa: BLE001 - 引用索引可重建，失败不影响保存
+        pass
 
     common.attach_log(
         event,

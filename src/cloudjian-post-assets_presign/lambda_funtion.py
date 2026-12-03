@@ -45,8 +45,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     note = common.get_note(owner_uuid, note_id)
     if note is None:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
-    _p, frontmatter, _body, _text, _etag = note
-    visibility = "public" if frontmatter.get("visibility") == "public" else "private"
+    _p, _frontmatter, _body, _text, _etag = note
+    # 图片不分类型，统一存公开区：正文与导出都直接引用 CDN 地址。
+    visibility = "public"
 
     asset_id = common.new_ulid()
     key = common.asset_object_key(owner_uuid, visibility, note_id, asset_id, filename)

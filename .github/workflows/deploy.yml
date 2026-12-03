@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -74,6 +74,11 @@ jobs:
             echo "LAMBDA_ROLE_ARN=$(get /cloudjian/lambda-exec-role-arn)"
             echo "MAINTENANCE_ROLE_ARN=$(get /cloudjian/maintenance-role-arn)"
             echo "LAMBDA_ALIAS=$(get /cloudjian/lambda-alias)"
+            echo "NOTES_TABLE=$(get /cloudjian/dynamodb-notes-table)"
+            echo "DIRS_TABLE=$(get /cloudjian/dynamodb-dirs-table)"
+            echo "SHARES_TABLE=$(get /cloudjian/dynamodb-shares-table)"
+            echo "JOBS_TABLE=$(get /cloudjian/dynamodb-jobs-table)"
+            echo "USERS_TABLE=$(get /cloudjian/dynamodb-users-table)"
           } >> "$GITHUB_ENV"
 
       - name: Build Lambda layers
@@ -105,6 +110,11 @@ jobs:
               "ApiId=${API_ID}" \
               "JwtAuthorizerId=${JWT_AUTHORIZER_ID}" \
               "LambdaAlias=${LAMBDA_ALIAS}" \
+              "NotesTable=${NOTES_TABLE}" \
+              "DirsTable=${DIRS_TABLE}" \
+              "SharesTable=${SHARES_TABLE}" \
+              "JobsTable=${JOBS_TABLE}" \
+              "UsersTable=${USERS_TABLE}" \
               "CodeVersion=${GITHUB_SHA}"
 
       # 发布后校验：函数存在、别名指向具体版本、日志保留 30 天。

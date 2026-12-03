@@ -36,32 +36,18 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(400, "SHARE_PARAM_INVALID")
     page, page_size = common.parse_paging(query, code="SHARE_PARAM_INVALID")
 
-    records: list[dict[str, Any]] = []
     if scope == "incoming":
-        try:
-            inbox = common.read_share_inbox(user_uuid)
-        except Exception as exc:  # noqa: BLE001
-            raise common.ApiError(500, "INTERNAL_ERROR") from exc
-        for row in inbox:
-            owner = str(row.get("owner_uuid") or "")
-            share_id = str(row.get("share_id") or "")
-            if not owner or not share_id:
-                continue
-            record, _ = common.get_doc(common.share_key(owner, share_id), missing_ok=True)
-            if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
-                record = dict(record)
-                record["owner_name"] = record.get("owner_name") or row.get("owner_name")
-                records.append(record)
+        records = [
+            record
+            for record in common.list_incoming_shares(user_uuid)
+            if record.get("status") == const.TARGET_ACTIVE
+        ]
     else:
-        index, _ = common.get_doc(common.shares_index_key(user_uuid), missing_ok=True)
-        items = index.get("items") if isinstance(index, dict) else []
-        for item in items or []:
-            if not isinstance(item, dict):
-                continue
-            share_id = str(item.get("share_id") or "")
-            record, _ = common.get_doc(common.share_key(user_uuid, share_id), missing_ok=True)
-            if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
-                records.append(record)
+        records = [
+            record
+            for record in common.list_outgoing_shares(user_uuid)
+            if record.get("status") == const.TARGET_ACTIVE
+        ]
 
     # 过滤（复核后、分页前）：共享面板按目标查询
     target_type = query.get("target_type")

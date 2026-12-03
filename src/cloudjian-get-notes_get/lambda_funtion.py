@@ -39,10 +39,21 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     _pointer, frontmatter, body, _text, etag = note
 
     category_path = frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path")
-    owner_name = None
-    if level != "owner":
-        owner_row = common.registry_row(owner_uuid)
-        owner_name = owner_row.get("username") if owner_row else None
+    registry = common.read_registry() or []
+    names = {str(row.get("user_uuid")): row.get("username") for row in registry}
+    owner_name = names.get(owner_uuid)
+    updated_by = frontmatter.get("updated_by")
+    updated_by = str(updated_by) if isinstance(updated_by, str) and updated_by else None
+    contributor_ids = [str(uid) for uid in (frontmatter.get("contributors") or []) if isinstance(uid, str)]
+    if not contributor_ids:
+        contributor_ids = [owner_uuid] + ([updated_by] if updated_by and updated_by != owner_uuid else [])
+    contributors = []
+    seen: set[str] = set()
+    for uid in contributor_ids:
+        if uid in seen:
+            continue
+        seen.add(uid)
+        contributors.append({"user_uuid": uid, "username": names.get(uid)})
     payload_body = {
         "note_id": note_id,
         "slug": frontmatter.get("slug") or pointer.get("slug"),
@@ -59,6 +70,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "created_at": frontmatter.get("created_at"),
         "updated_at": frontmatter.get("updated_at"),
         "version": frontmatter.get("version"),
+        "updated_by": updated_by,
+        "updated_by_name": names.get(updated_by) if updated_by else None,
+        "contributors": contributors,
         "content": body if include == "content" else None,
     }
     common.attach_log(

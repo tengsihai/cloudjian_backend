@@ -10,7 +10,7 @@ import os
 import time
 from typing import Any
 
-from cloudjian_common import common, const
+from cloudjian_common import common, const, ddb_domains as ddbx
 
 TASKS = ("daily_reconcile", "daily_index_check", "weekly_contract")
 
@@ -112,48 +112,15 @@ EXPECTED_FUNCTIONS = [
 
 
 def _daily_reconcile() -> dict[str, Any]:
-    rows: list[dict[str, Any]] = []
-    users = 0
-    shares_indexed = 0
-    revoked_skipped = 0
-    for prefix in common.list_common_prefixes(const.USERS):
-        owner = prefix[len(const.USERS) :].rstrip("/")
-        if not owner or owner.startswith("_"):
-            continue
-        users += 1
-        for item in common.list_all(common.shares_prefix(owner)):
-            if not item["key"].endswith(".msgpack"):
-                continue
-            record, _etag = common.get_doc(item["key"], missing_ok=True)
-            if not isinstance(record, dict):
-                continue
-            shares_indexed += 1
-            if record.get("status") != const.TARGET_ACTIVE:
-                revoked_skipped += 1
-                continue
-            rows.append(
-                {
-                    "share_id": record.get("share_id"),
-                    "owner_uuid": record.get("owner_uuid"),
-                    "owner_name": record.get("owner_name"),
-                    "grantee_uuid": record.get("grantee_uuid"),
-                    "grantee_name": record.get("grantee_name"),
-                    "target_type": record.get("target_type"),
-                    "target_note_id": record.get("target_note_id"),
-                    "target_dir": record.get("target_dir"),
-                    "level": record.get("level"),
-                    "status": record.get("status"),
-                    "created_at": record.get("created_at"),
-                    "updated_at": record.get("updated_at"),
-                    "revoked_at": record.get("revoked_at"),
-                }
-            )
+    users = len(common.read_registry() or [])
+    records = ddbx.scan_all_shares()
+    rows = [record for record in records if record.get("status") == const.TARGET_ACTIVE]
     common.write_share_inbox(rows)
     return {
         "users": users,
-        "shares_indexed": shares_indexed,
+        "shares_indexed": len(records),
         "inbox_rows": len(rows),
-        "revoked_skipped": revoked_skipped,
+        "revoked_skipped": len(records) - len(rows),
         "rebuilt": True,
     }
 

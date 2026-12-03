@@ -336,6 +336,10 @@ def main() -> None:
 
         status, payload = call(exports_create, event(ADMIN, "POST", body={"note_id": note_id}))
         check(status == 200 and payload["body"]["download_url"], "export single note")
+        exported_keys = [item["key"] for item in common.list_all(f"{const.EXPORTS}{ADMIN}/{note_id}-") if item["key"].endswith(".md")]
+        check(bool(exported_keys), "single export object written")
+        exported_text = common.get_object(exported_keys[-1])["body"].decode("utf-8")
+        check("schema_version" not in exported_text, "single export has no frontmatter")
 
         # 他人公开笔记：设为 public + 写 publink，grantee 无共享也应搜到（origin=public）
         status, payload = call(

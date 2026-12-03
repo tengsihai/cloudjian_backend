@@ -824,12 +824,12 @@ def _export_zip(owner: str, note_ids: list[str], root_path: str) -> tuple[bytes,
                 return f"{'../' * depth}public/{rel}"
 
             content = common.replace_asset_placeholders(body, resolver)
-            document = common.render_document(frontmatter, content)
             relative = category[len(root_path) + 1 :] if root_path and category.startswith(root_path + "/") else category
             slug = str(frontmatter.get("slug") or note_id)
             archive_path = f"{relative}/{slug}.md" if relative else f"{slug}.md"
-            archive.writestr(archive_path, document)
-            total += len(document)
+            # 导出只写正文，不带 YAML Frontmatter。
+            archive.writestr(archive_path, content)
+            total += len(content)
             for zip_name, storage_key in files:
                 if zip_name in added or not storage_key:
                     continue
@@ -1134,6 +1134,9 @@ def _job_lock_value(job: Mapping[str, Any], owner: str) -> str | None:
     if job_type == "delete_user":
         return common.lock_key("delete_user", owner)
     if job_type == "export_dir":
+        # 多选导出没有共享的笔记本路径，任务之间互不影响，不占目录锁。
+        if scope.get("kind") == "notes":
+            return None
         return common.lock_key("export_dir", str((scope.get("paths") or [""])[0] or ""))
     if job_type == "rebuild_index":
         return common.lock_key("rebuild_index")

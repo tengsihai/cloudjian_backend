@@ -544,7 +544,8 @@ def _job_visibility(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[in
         if not meta:
             processed += 1
             continue
-        desired = "public" if _asset_should_be_public(owner, asset_id, note_id, target_visibility) else "private"
+        # 图片一律公开：可见性切换只影响笔记，不把图片移回私有区。
+        desired = "public"
         filename = common.safe_filename(str(meta.get("filename") or "file"))
         owner_note_id = str(meta.get("note_id") or note_id)
         target_key = common.asset_object_key(owner, desired, owner_note_id, asset_id, filename)

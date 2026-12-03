@@ -9,9 +9,11 @@ from cloudjian_common import common, const
 
 
 def _public_body(asset_id: str, visibility: str, preview_url: str, expires_at: int) -> dict[str, Any]:
+    # 公开图片的 url 直接给 CDN 地址，正文、公开页与导出都引用同一地址；
+    # 私有图仍使用 asset:// 占位，由渲染端按可见性解析。
     return {
         "asset_id": asset_id,
-        "url": f"asset://{asset_id}",
+        "url": preview_url if visibility == "public" else f"asset://{asset_id}",
         "visibility": visibility,
         "preview_url": preview_url,
         "expires_at": expires_at,

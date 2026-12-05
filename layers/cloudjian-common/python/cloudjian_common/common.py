@@ -2273,7 +2273,7 @@ _PROFILE_DEFAULTS = {
     "ui_lang": "zh-CN",
     "nickname": None,
     "tz": "Asia/Tokyo",
-    "theme": "light",
+    "theme": "system",
     "editor_mode": "ir",
     "list_sort": "updated",
     "page_size": 20,

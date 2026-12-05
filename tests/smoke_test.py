@@ -183,9 +183,11 @@ def main() -> None:
         status, payload = call(profile_update, event(ADMIN, "PUT", body={"page_size": 50}, headers={"if-match": etag}))
         check(status == 200 and payload["body"]["page_size"] == 50, "profile update")
         status, payload = call(profile_get, event(USER, "GET"))
-        check(status == 200 and payload["body"]["version"] == 0 and payload["body"]["theme"] == "light", "profile defaults when missing")
+        check(status == 200 and payload["body"]["version"] == 0 and payload["body"]["theme"] == "system", "profile defaults when missing")
+        status, payload = call(profile_update, event(USER, "PUT", body={"theme": "system"}))
+        check(status == 200 and payload["body"]["version"] == 1 and payload["body"]["theme"] == "system", "profile accepts system theme")
         status, payload = call(profile_update, event(USER, "PUT", body={"theme": "dark"}))
-        check(status == 200 and payload["body"]["version"] == 1 and payload["body"]["theme"] == "dark", "profile upsert on first PUT")
+        check(status == 200 and payload["body"]["version"] == 2 and payload["body"]["theme"] == "dark", "profile update theme")
 
         status, payload = call(shares_create, event(ADMIN, "POST", body={"target_type": "note", "target_note_id": note_id, "grantee": USER, "level": "read"}))
         check(status == 201, "share create")

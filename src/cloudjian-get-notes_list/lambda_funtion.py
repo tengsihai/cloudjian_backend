@@ -245,7 +245,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             "updated_at": row.get("updated_at"),
             "version": row.get("version"),
             "own_share": bool(own_share),
-            "visibility": row.get("visibility") or "private",
             "relative_path": row.get("_relative_path"),
             "share_root_name": row.get("_share_root_name"),
             "share_id": row.get("_share_id"),

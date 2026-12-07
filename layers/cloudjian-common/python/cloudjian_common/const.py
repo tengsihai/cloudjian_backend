@@ -98,7 +98,6 @@ JOB_TYPES = (
     "move_dir",
     "trash_dir",
     "restore_dir",
-    "visibility_migrate",
     "purge_note",
     "purge_notes",
     "purge_dir",
@@ -135,7 +134,6 @@ ENV_USERS_TABLE = "USERS_TABLE"
 # ---------------------------------------------------------------------------
 # 枚举
 # ---------------------------------------------------------------------------
-VISIBILITIES = ("private", "public")
 LANGS = ("zh-CN", "en", "ja", "unknown")
 SORTS = ("updated", "created", "title")
 LOCALES = ("zh-CN", "en", "ja")

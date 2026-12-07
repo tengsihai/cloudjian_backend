@@ -117,7 +117,6 @@ def main() -> None:
                 },
             ]
         )
-        common.write_team_config({"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN}, expected_version=None)
 
         captured: list[tuple[str, str, str]] = []
 
@@ -133,7 +132,7 @@ def main() -> None:
         dirs_move = load("cloudjian-post-dirs_move")
         dirs_delete = load("cloudjian-delete-dirs_delete")
         dirs_restore = load("cloudjian-post-dirs_restore")
-        visibility = load("cloudjian-post-notes_visibility")
+        public_link = load("cloudjian-post-notes_public_link")
         public_note_get = load("cloudjian-get-public_note_get")
         purge = load("cloudjian-post-trash_purge")
         exports_create = load("cloudjian-post-exports_create")
@@ -206,21 +205,19 @@ def main() -> None:
         rows = common.read_index_rows(ADMIN)
         check(any(row.get("state") == const.TARGET_ACTIVE and row.get("category_path") == "工作/项目B" for row in rows.values()), "note restored")
 
-        # ---- visibility ----
+        # ---- public link ----
         status, payload = call(notes_create, event(ADMIN, "POST", body={"title": "公开", "category_path": "工作", "content": "public me"}))
         public_note_id = payload["body"]["note_id"]
-        status, payload = call(visibility, event(ADMIN, "POST", params={"note_id": public_note_id}, body={"visibility": "public"}))
-        check(status == 202, "trigger visibility")
-        vis_job = payload["body"]["job_id"]
-        run_worker(vis_job, ADMIN)
-        check(common.get_job(ADMIN, vis_job)["status"] == "done", "visibility job done")
+        status, payload = call(public_link, event(ADMIN, "POST", params={"note_id": public_note_id}, body={"expires_in": "7d"}))
+        check(status == 200, "create public link")
+        token = payload["body"]["token"]
+        check(bool(token) and payload["body"]["expires_at"] is not None, "public link has expiry")
         note = common.get_note(ADMIN, public_note_id)
-        token = note[1].get("public_token")
-        check(note[1].get("visibility") == "public" and token, "note public")
+        check(note[1].get("public_token") == token, "note stores public token")
         status, payload = call(public_note_get, event(None, "GET", params={"public_token": token}))
         check(status == 200 and payload["body"]["title"] == "公开", "public note read")
         public_postings, _scanned = common.read_public_search_postings(common.tokenize("公开", unique=True))
-        check(public_note_id in public_postings, "public index written by visibility job")
+        check(public_note_id in public_postings, "public index written by public link")
 
         # ---- purge_note（先共享，验证 purge 会撤销共享）----
         shared_id = common.new_ulid()

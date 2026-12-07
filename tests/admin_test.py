@@ -143,15 +143,11 @@ def main() -> None:
                 }
             ]
         )
-        common.write_team_config({"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN}, expected_version=None)
-
         users_create = load("cloudjian-post-admin_users_create")
         users_list = load("cloudjian-get-admin_users_list")
         users_update = load("cloudjian-patch-admin_users_update")
         users_reset = load("cloudjian-post-admin_users_reset")
         profile_password = load("cloudjian-post-profile_password")
-        config_get = load("cloudjian-get-admin_config_get")
-        config_update = load("cloudjian-put-admin_config_update")
 
         status, payload = call(
             users_create,
@@ -202,27 +198,6 @@ def main() -> None:
 
         status, payload = call(users_list, event(ADMIN, "GET", query={"status": "disabled"}))
         check(status == 200 and payload["body"]["items"][0]["user_uuid"] == new_uuid, "filter by status")
-
-        status, payload = call(config_get, event(ADMIN, "GET"))
-        check(status == 200 and payload["body"]["version"] == 1, "team config get")
-        etag = payload["_headers"].get("ETag")
-        status, payload = call(
-            config_update,
-            event(ADMIN, "PUT", body={"default_note_visibility": "public", "force_private": True}, headers={"if-match": etag}),
-        )
-        check(status == 200 and payload["body"]["version"] == 2 and payload["body"]["force_private"] is True, "team config update")
-        status, payload = call(config_get, event(ADMIN, "GET"))
-        check(payload["body"]["default_note_visibility"] == "public", "team config updated value")
-
-        # 对象缺失时 PUT 首次创建（version=1），不再 404（文档 37 §3 步骤③）
-        ddbx.delete_team_config_item()
-        status, payload = call(
-            config_update,
-            event(ADMIN, "PUT", body={"default_note_visibility": "private", "force_private": False}),
-        )
-        check(status == 200 and payload["body"]["version"] == 1, "team config created when missing")
-        status, payload = call(config_get, event(ADMIN, "GET"))
-        check(status == 200 and payload["body"]["version"] == 1, "team config readable after create")
 
         status, payload = call(users_update, event(ADMIN, "PATCH", params={"sub": new_uuid}, body={"status": "active"}))
         check(status == 200, "re-enable user")

@@ -47,6 +47,19 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     contributor_ids = [str(uid) for uid in (frontmatter.get("contributors") or []) if isinstance(uid, str)]
     if not contributor_ids:
         contributor_ids = [owner_uuid] + ([updated_by] if updated_by and updated_by != owner_uuid else [])
+    share_link = None
+    if level == "owner":
+        token = frontmatter.get("public_token")
+        if token:
+            publink, _etag = common.get_json(common.publish_key(str(token)), missing_ok=True)
+            if (
+                isinstance(publink, dict)
+                and publink.get("status") == const.TARGET_ACTIVE
+                and "expires_at" in publink
+            ):
+                expires_at = publink.get("expires_at")
+                if expires_at is None or int(expires_at) > common.now_ms():
+                    share_link = {"token": str(token), "expires_at": expires_at}
     contributors = []
     seen: set[str] = set()
     for uid in contributor_ids:
@@ -66,7 +79,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "title": frontmatter.get("title"),
         "tags": frontmatter.get("tags") or [],
         "lang": frontmatter.get("lang") or "unknown",
-        "visibility": frontmatter.get("visibility") or "private",
+        "share_link": share_link,
         "created_at": frontmatter.get("created_at"),
         "updated_at": frontmatter.get("updated_at"),
         "version": frontmatter.get("version"),

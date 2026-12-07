@@ -735,8 +735,6 @@ def lock_key(job_type: str, scope: str | None = None) -> str:
         return "trash_ops"
     if job_type == "delete_user":
         return f"delete_user:{scope or ''}"
-    if job_type == "visibility_migrate":
-        return f"visibility:{scope or ''}"
     if job_type == "move_dir":
         return f"move_dir:{scope_hash(scope or '')}"
     if job_type == "trash_dir":
@@ -2064,9 +2062,6 @@ def dir_job_conflict(owner_uuid: str, category_path: str, include_self: bool = T
 
 
 def note_job_conflict(owner_uuid: str, note_id: str) -> dict[str, Any] | None:
-    found = find_lock(owner_uuid, lock_key("visibility_migrate", note_id))
-    if found:
-        return found
     purge = find_lock(owner_uuid, "trash_ops")
     if purge:
         job = purge.get("job") or {}
@@ -2213,39 +2208,8 @@ def asset_key_matches(owner_uuid: str, note_id: str, asset_id: str, filename: st
 
 
 # ---------------------------------------------------------------------------
-# 团队配置 / 个人设置
+# 个人设置
 # ---------------------------------------------------------------------------
-
-
-def get_team_config(missing_ok: bool = True) -> tuple[dict[str, Any] | None, str | None]:
-    config = ddbx.get_team_config_item()
-    etag = str(config.get("version")) if config and config.get("version") is not None else None
-    return config, etag
-
-
-def write_team_config(
-    config: Mapping[str, Any],
-    if_match: str | None = None,
-    if_none_match: bool = False,
-    expected_version: int | None = None,
-) -> str | None:
-    ok = ddbx.put_team_config_item(config, expected_version)
-    if not ok:
-        raise S3Conflict("team config version conflict")
-    if config.get("version") is not None:
-        return str(config.get("version"))
-    return None
-
-
-def default_visibility() -> tuple[str, bool]:
-    config, _ = get_team_config()
-    if not config:
-        return "private", False
-    visibility = str(config.get("default_note_visibility") or "private")
-    force_private = bool(config.get("force_private"))
-    if visibility not in const.VISIBILITIES:
-        visibility = "private"
-    return visibility, force_private
 
 
 def get_profile(owner_uuid: str) -> tuple[dict[str, Any] | None, str | None]:

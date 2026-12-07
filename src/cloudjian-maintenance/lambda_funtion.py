@@ -22,7 +22,7 @@ EXPECTED_ROUTES = [
     "DELETE /notes/{note_id}",
     "GET /trash",
     "POST /trash/purge",
-    "POST /notes/{note_id}/visibility",
+    "POST /notes/{note_id}/public-link",
     "GET /public/notes/{public_token}",
     "GET /notes/{note_id}/versions",
     "GET /notes/{note_id}/versions/{ts}",
@@ -51,8 +51,6 @@ EXPECTED_ROUTES = [
     "DELETE /admin/users/{sub}",
     "POST /admin/users/{sub}/reset",
     "POST /admin/index-rebuild",
-    "GET /admin/team-config",
-    "PUT /admin/team-config",
     "POST /exports",
     "GET /exports/{job_id}",
     "GET /jobs/{job_id}",
@@ -69,7 +67,7 @@ EXPECTED_FUNCTIONS = [
     "cloudjian-notes-delete-api",
     "cloudjian-trash-list-api",
     "cloudjian-trash-purge-api",
-    "cloudjian-notes-visibility-api",
+    "cloudjian-notes-public-link-api",
     "cloudjian-public-note-get-api",
     "cloudjian-versions-list-api",
     "cloudjian-versions-get-api",
@@ -98,8 +96,6 @@ EXPECTED_FUNCTIONS = [
     "cloudjian-admin-users-delete-api",
     "cloudjian-admin-users-reset-api",
     "cloudjian-admin-index-rebuild-api",
-    "cloudjian-admin-config-get-api",
-    "cloudjian-admin-config-update-api",
     "cloudjian-exports-create-api",
     "cloudjian-exports-get-api",
     "cloudjian-jobs-get-api",
@@ -289,7 +285,7 @@ def _daily_index_check() -> dict[str, Any]:
                 title_text = str(frontmatter.get("title") or "")
                 terms = set(common.tokenize(title_text + " " + tags + " " + body, unique=True))
                 expected_terms[note_id] = terms
-                if str(frontmatter.get("visibility") or "private") == "public":
+                if frontmatter.get("public_token"):
                     public_expected[note_id] = terms
             elif row.get("state") == const.TARGET_TRASHED:
                 if common.head(common.trash_key(owner, note_id)) is None:

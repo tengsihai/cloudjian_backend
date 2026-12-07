@@ -108,7 +108,6 @@ def main() -> None:
                 },
             ]
         )
-        common.put_json(const.TEAM_CONFIG, {"schema_version": 1, "default_note_visibility": "private", "force_private": False, "version": 1, "updated_at": now, "updated_by": ADMIN})
         common.put_json(common.profile_key(ADMIN), {"schema_version": 1, "ui_lang": "zh-CN", "tz": "Asia/Tokyo", "theme": "light", "editor_mode": "ir", "list_sort": "updated", "page_size": 20, "version": 1, "updated_at": now})
 
         notes_create = load("cloudjian-post-notes_create")
@@ -330,7 +329,12 @@ def main() -> None:
             assets_register,
             event(ADMIN, "POST", body={"note_id": note_id, "asset_id": asset_id, "key": key, "etag": head["etag"], "size": 4, "content_type": "image/png"}),
         )
-        check(status == 201 and payload["body"]["url"] == f"asset://{asset_id}", "asset register")
+        check(
+            status == 201
+            and str(payload["body"]["url"]).startswith("http")
+            and payload["body"]["visibility"] == "public",
+            "asset register",
+        )
         status, payload = call(assets_url, event(ADMIN, "GET", params={"asset_id": asset_id}, query={"note_id": note_id}))
         check(status == 200 and payload["body"]["url"], "asset url")
         status, payload = call(assets_list, event(ADMIN, "GET", query={"note_id": note_id}))
@@ -362,7 +366,7 @@ def main() -> None:
                 "category": "工作",
                 "tags": [],
                 "lang": "unknown",
-                "visibility": "public",
+                "visibility": "private",
                 "public_token": pub_token,
                 "version": 1,
                 "created_at": common.now_ms(),
@@ -380,12 +384,11 @@ def main() -> None:
         )
         common.put_json(
             common.publish_key(pub_token),
-            {"schema_version": 1, "token": pub_token, "note_id": pub_note_id, "owner_uuid": ADMIN, "status": "active", "created_at": common.now_ms(), "revoked_at": None, "visibility_job_id": None},
+            {"schema_version": 1, "link_version": 2, "token": pub_token, "note_id": pub_note_id, "owner_uuid": ADMIN, "status": "active", "created_at": common.now_ms(), "updated_at": common.now_ms(), "revoked_at": None, "expires_at": None},
             if_none_match=True,
         )
         pub_rows = common.read_index_rows(ADMIN, missing_ok=True)
         pub_row = dict(pub_rows[pub_note_id])
-        pub_row["visibility"] = "public"
         pub_row["has_public_token"] = True
         common.append_index_row(ADMIN, pub_row)
         common.write_public_search_upsert(pub_note_id, "公开独有词", [], "公开正文 uniquepub")

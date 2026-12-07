@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
   cloudjian_backend —— 云笺后端 Lambda 工程。
-  49 个函数（47 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、
+  47 个函数（45 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、
   调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。
 
 Parameters:
@@ -580,55 +580,55 @@ Resources:
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
 
-  NotesVisibility:
+  NotesPublicLink:
     Type: AWS::Serverless::Function
     Properties:
-      FunctionName: cloudjian-notes-visibility-api
-      CodeUri: src/cloudjian-post-notes_visibility/
+      FunctionName: cloudjian-notes-public-link-api
+      CodeUri: src/cloudjian-post-notes_public_link/
       Role: !Ref LambdaRoleArn
 
-  NotesVisibilityLogGroup:
+  NotesPublicLinkLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: !Sub "/aws/lambda/${NotesVisibility}"
+      LogGroupName: !Sub "/aws/lambda/${NotesPublicLink}"
       RetentionInDays: 30
 
-  NotesVisibilityVersion:
+  NotesPublicLinkVersion:
     Type: AWS::Lambda::Version
     Properties:
-      FunctionName: !Ref NotesVisibility
+      FunctionName: !Ref NotesPublicLink
       Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
 
-  NotesVisibilityAlias:
+  NotesPublicLinkAlias:
     Type: AWS::Lambda::Alias
     Properties:
-      FunctionName: !Ref NotesVisibility
-      FunctionVersion: !GetAtt NotesVisibilityVersion.Version
+      FunctionName: !Ref NotesPublicLink
+      FunctionVersion: !GetAtt NotesPublicLinkVersion.Version
       Name: !Ref LambdaAlias
 
-  NotesVisibilityIntegration:
+  NotesPublicLinkIntegration:
     Type: AWS::ApiGatewayV2::Integration
     Properties:
       ApiId: !Ref ApiId
       IntegrationType: AWS_PROXY
-      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-notes-visibility-api:${LambdaAlias}"
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-notes-public-link-api:${LambdaAlias}"
       PayloadFormatVersion: "2.0"
       TimeoutInMillis: 30000
       IntegrationMethod: POST
 
-  NotesVisibilityRoute:
+  NotesPublicLinkRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
       ApiId: !Ref ApiId
-      RouteKey: "POST /notes/{note_id}/visibility"
-      Target: !Sub "integrations/${NotesVisibilityIntegration}"
+      RouteKey: "POST /notes/{note_id}/public-link"
+      Target: !Sub "integrations/${NotesPublicLinkIntegration}"
       AuthorizationType: JWT
       AuthorizerId: !Ref JwtAuthorizerId
 
-  NotesVisibilityPermission:
+  NotesPublicLinkPermission:
     Type: AWS::Lambda::Permission
     Properties:
-      FunctionName: !Ref NotesVisibilityAlias
+      FunctionName: !Ref NotesPublicLinkAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
@@ -2059,112 +2059,6 @@ Resources:
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref AdminUsersResetAlias
-      Action: lambda:InvokeFunction
-      Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
-
-  AdminConfigGet:
-    Type: AWS::Serverless::Function
-    Properties:
-      FunctionName: cloudjian-admin-config-get-api
-      CodeUri: src/cloudjian-get-admin_config_get/
-      Role: !Ref LambdaRoleArn
-
-  AdminConfigGetLogGroup:
-    Type: AWS::Logs::LogGroup
-    Properties:
-      LogGroupName: !Sub "/aws/lambda/${AdminConfigGet}"
-      RetentionInDays: 30
-
-  AdminConfigGetVersion:
-    Type: AWS::Lambda::Version
-    Properties:
-      FunctionName: !Ref AdminConfigGet
-      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
-
-  AdminConfigGetAlias:
-    Type: AWS::Lambda::Alias
-    Properties:
-      FunctionName: !Ref AdminConfigGet
-      FunctionVersion: !GetAtt AdminConfigGetVersion.Version
-      Name: !Ref LambdaAlias
-
-  AdminConfigGetIntegration:
-    Type: AWS::ApiGatewayV2::Integration
-    Properties:
-      ApiId: !Ref ApiId
-      IntegrationType: AWS_PROXY
-      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-admin-config-get-api:${LambdaAlias}"
-      PayloadFormatVersion: "2.0"
-      TimeoutInMillis: 30000
-      IntegrationMethod: POST
-
-  AdminConfigGetRoute:
-    Type: AWS::ApiGatewayV2::Route
-    Properties:
-      ApiId: !Ref ApiId
-      RouteKey: "GET /admin/team-config"
-      Target: !Sub "integrations/${AdminConfigGetIntegration}"
-      AuthorizationType: JWT
-      AuthorizerId: !Ref JwtAuthorizerId
-
-  AdminConfigGetPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref AdminConfigGetAlias
-      Action: lambda:InvokeFunction
-      Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
-
-  AdminConfigUpdate:
-    Type: AWS::Serverless::Function
-    Properties:
-      FunctionName: cloudjian-admin-config-update-api
-      CodeUri: src/cloudjian-put-admin_config_update/
-      Role: !Ref LambdaRoleArn
-
-  AdminConfigUpdateLogGroup:
-    Type: AWS::Logs::LogGroup
-    Properties:
-      LogGroupName: !Sub "/aws/lambda/${AdminConfigUpdate}"
-      RetentionInDays: 30
-
-  AdminConfigUpdateVersion:
-    Type: AWS::Lambda::Version
-    Properties:
-      FunctionName: !Ref AdminConfigUpdate
-      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
-
-  AdminConfigUpdateAlias:
-    Type: AWS::Lambda::Alias
-    Properties:
-      FunctionName: !Ref AdminConfigUpdate
-      FunctionVersion: !GetAtt AdminConfigUpdateVersion.Version
-      Name: !Ref LambdaAlias
-
-  AdminConfigUpdateIntegration:
-    Type: AWS::ApiGatewayV2::Integration
-    Properties:
-      ApiId: !Ref ApiId
-      IntegrationType: AWS_PROXY
-      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-admin-config-update-api:${LambdaAlias}"
-      PayloadFormatVersion: "2.0"
-      TimeoutInMillis: 30000
-      IntegrationMethod: POST
-
-  AdminConfigUpdateRoute:
-    Type: AWS::ApiGatewayV2::Route
-    Properties:
-      ApiId: !Ref ApiId
-      RouteKey: "PUT /admin/team-config"
-      Target: !Sub "integrations/${AdminConfigUpdateIntegration}"
-      AuthorizationType: JWT
-      AuthorizerId: !Ref JwtAuthorizerId
-
-  AdminConfigUpdatePermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref AdminConfigUpdateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"

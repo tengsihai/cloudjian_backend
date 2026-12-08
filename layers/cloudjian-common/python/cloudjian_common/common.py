@@ -1229,6 +1229,23 @@ def _access_log_entry(event: Mapping[str, Any], iat_ms: int, ip: str | None) -> 
     }
 
 
+def _upsert_access_log(
+    logs: list[dict[str, Any]], event: Mapping[str, Any], iat_ms: int, ip: str | None
+) -> None:
+    """同一 IP 只保留一条访问记录，更新时间与访问端后移到最前。"""
+    if ip:
+        for index, entry in enumerate(logs):
+            if entry.get("ip") == ip:
+                updated = dict(entry)
+                updated["app"] = client_app(event)
+                updated["accessed_at"] = int(iat_ms)
+                updated["location"] = region_of_ip(ip)
+                logs.pop(index)
+                logs.insert(0, updated)
+                return
+    logs.insert(0, _access_log_entry(event, iat_ms, ip))
+
+
 def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip: str | None = None) -> None:
     """把 AccessToken 的 iat 与来源 IP 记为最近登录，并追加一条访问记录。
 
@@ -1244,7 +1261,7 @@ def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip:
         if last < iat_ms:
             item["last_login_at"] = iat_ms
             item["last_login_ip"] = ip
-            logs.insert(0, _access_log_entry(event, iat_ms, ip))
+            _upsert_access_log(logs, event, iat_ms, ip)
             item["access_logs"] = logs[: const.ACCESS_LOG_LIMIT]
         elif last == iat_ms and ip and not item.get("last_login_ip"):
             item["last_login_ip"] = ip
@@ -1252,7 +1269,7 @@ def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip:
                 logs[0]["ip"] = ip
                 logs[0]["location"] = region_of_ip(ip)
             else:
-                logs.insert(0, _access_log_entry(event, iat_ms, ip))
+                _upsert_access_log(logs, event, iat_ms, ip)
                 item["access_logs"] = logs[: const.ACCESS_LOG_LIMIT]
         else:
             return
@@ -2238,7 +2255,7 @@ _PROFILE_DEFAULTS = {
     "nickname": None,
     "tz": "Asia/Tokyo",
     "theme": "system",
-    "editor_mode": "ir",
+    "editor_mode": "wysiwyg",
     "list_sort": "updated",
     "page_size": 20,
     "avatar": None,

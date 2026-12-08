@@ -66,7 +66,10 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": current_etag})
 
     now = common.now_ms()
-    snapshot_saved, _ts = common.save_version_snapshot(owner_uuid, note_id, old_text, now)
+    # 只有正文变化才进入历史；标题/标签等元数据更新不生成版本快照。
+    snapshot_saved, _ts = (False, None)
+    if content != _old_body:
+        snapshot_saved, _ts = common.save_version_snapshot(owner_uuid, note_id, old_text, now)
 
     new_frontmatter = dict(frontmatter)
     if title is not None:

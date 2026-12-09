@@ -66,7 +66,10 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": current_etag})
 
     now = common.now_ms()
-    snapshot_saved, _ts = common.save_version_snapshot(owner_uuid, note_id, old_text, now)
+    # 只有正文变化才进入历史；标题/标签等元数据更新不生成版本快照。
+    snapshot_saved, _ts = (False, None)
+    if content != _old_body:
+        snapshot_saved, _ts = common.save_version_snapshot(owner_uuid, note_id, old_text, now)
 
     new_frontmatter = dict(frontmatter)
     if title is not None:
@@ -127,9 +130,10 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         list(new_frontmatter.get("tags") or []),
         content,
     )
-    old_visibility = str(frontmatter.get("visibility") or "private")
-    new_visibility = str(new_frontmatter.get("visibility") or "private")
-    if old_visibility == "public" and new_visibility == "public":
+    # 公开搜索索引只看有没有分享 token；是否过期由 publink 记录在读取时复核。
+    old_public = bool(frontmatter.get("public_token"))
+    new_public = bool(new_frontmatter.get("public_token"))
+    if old_public and new_public:
         common.write_public_search_update(
             note_id,
             str(frontmatter.get("title") or ""),
@@ -139,14 +143,14 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             list(new_frontmatter.get("tags") or []),
             content,
         )
-    elif old_visibility == "public":
+    elif old_public:
         common.write_public_search_delete(
             note_id,
             str(frontmatter.get("title") or ""),
             list(frontmatter.get("tags") or []),
             _old_body,
         )
-    elif new_visibility == "public":
+    elif new_public:
         common.write_public_search_upsert(
             note_id,
             str(new_frontmatter.get("title") or ""),

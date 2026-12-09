@@ -64,7 +64,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if note_id and not asset_ids:
             raise common.ApiError(404, "ASSET_NOT_FOUND")
 
-    rows = common.read_index_rows(owner_uuid, missing_ok=True)
     candidates: list[dict[str, Any]] = []
     for asset_id in asset_ids:
         meta = metas.get(asset_id)
@@ -73,11 +72,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if not meta or meta.get("state") != "active":
             continue
         note_refs = [str(value) for value in (all_refs.get(asset_id) or [])]
-        public_refs = 0
-        for ref_note_id in note_refs:
-            row = rows.get(ref_note_id)
-            if row and row.get("state") == const.TARGET_ACTIVE and row.get("visibility") == "public":
-                public_refs += 1
+        # 图片一律存公开区，所有引用都算公开引用。
+        public_refs = len(note_refs)
         if meta.get("visibility") == "public":
             url = common.asset_public_url(owner_uuid, meta)
             if not url:

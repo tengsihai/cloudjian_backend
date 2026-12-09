@@ -140,7 +140,9 @@ def _move_assets_to_trash(user_uuid: str, note_id: str, body: str) -> int:
     return moved
 
 
-def _restore_assets_for_note(user_uuid: str, note_id: str, body: str, visibility: str) -> int:
+def _restore_assets_for_note(user_uuid: str, note_id: str, body: str) -> int:
+    # 图片一律存公开区。
+    visibility = "public"
     refs_doc = common.read_refs(user_uuid)
     refs = refs_doc.get("refs") or {}
     restored = 0
@@ -293,7 +295,7 @@ def _trash_one_note(owner: str, key: str) -> None:
         list(frontmatter.get("tags") or []),
         body,
     )
-    if str(frontmatter.get("visibility") or "private") == "public":
+    if frontmatter.get("public_token"):
         common.write_public_search_delete(
             note_id,
             str(frontmatter.get("title") or ""),
@@ -394,7 +396,7 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
                 "updated_at": common.now_ms(),
             },
         )
-        _restore_assets_for_note(owner, note_id, body, str(restored_fm.get("visibility") or "private"))
+        _restore_assets_for_note(owner, note_id, body)
         _update_index(owner, note_id, restored_fm, {"note_id": note_id, "slug": slug, "category_path": category}, const.TARGET_ACTIVE, size_bytes=len(body.encode("utf-8")))
         common.write_search_upsert(
             owner,
@@ -403,7 +405,7 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
             list(restored_fm.get("tags") or []),
             body,
         )
-        if str(restored_fm.get("visibility") or "private") == "public":
+        if restored_fm.get("public_token"):
             common.write_public_search_upsert(
                 note_id,
                 str(restored_fm.get("title") or ""),
@@ -479,125 +481,6 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
     return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
 
 
-def _asset_should_be_public(owner: str, asset_id: str, target_note_id: str, target_visibility: str) -> bool:
-    if target_visibility == "public":
-        return True
-    note_ids = common.ref_note_ids(owner, asset_id)
-    rows = common.read_index_rows(owner, missing_ok=True)
-    for note_id in note_ids:
-        if note_id == target_note_id:
-            continue
-        row = rows.get(note_id)
-        if row and row.get("state") == const.TARGET_ACTIVE and row.get("visibility") == "public":
-            return True
-    return False
-
-
-def _write_publink(owner: str, note_id: str, token: str | None, active: bool) -> str | None:
-    now = common.now_ms()
-    if active:
-        token = token or common.new_public_token()
-        record = {
-            "schema_version": const.SCHEMA_VERSION,
-            "token": token,
-            "note_id": note_id,
-            "owner_uuid": owner,
-            "status": const.TARGET_ACTIVE,
-            "created_at": now,
-            "revoked_at": None,
-            "visibility_job_id": None,
-        }
-        common.put_json(common.publish_key(token), record)
-    else:
-        if not token:
-            return None
-        record, _etag = common.get_json(common.publish_key(token), missing_ok=True)
-        if isinstance(record, dict):
-            record["status"] = "revoked"
-            record["revoked_at"] = now
-            common.put_json(common.publish_key(token), record, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
-    # 更新 owner 索引
-    owner_doc, _etag = common.get_json(common.publish_owner_key(owner), missing_ok=True)
-    if not isinstance(owner_doc, dict):
-        owner_doc = {"schema_version": const.SCHEMA_VERSION, "owner_uuid": owner, "updated_at": now, "tokens": []}
-    tokens = [item for item in (owner_doc.get("tokens") or []) if item.get("token") != token]
-    if token:
-        tokens.append({"token": token, "note_id": note_id, "status": const.TARGET_ACTIVE if active else "revoked"})
-    owner_doc["tokens"] = tokens
-    owner_doc["updated_at"] = now
-    common.put_json(common.publish_owner_key(owner), owner_doc)
-    return token
-
-
-def _job_visibility(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
-    scope = job.get("scope") or {}
-    note_id = str((scope.get("note_ids") or [""])[0] or "")
-    target_visibility = str(scope.get("visibility_to") or "private")
-    note = common.get_note(owner, note_id)
-    if note is None:
-        return 1, [], True, {}
-    pointer, frontmatter, body, _text, etag = note
-    failed: list[str] = []
-    processed = 0
-    for asset_id in dict.fromkeys(common.asset_placeholders(body)):
-        meta, _meta_etag = common.asset_meta(owner, asset_id)
-        if not meta:
-            processed += 1
-            continue
-        # 图片一律公开：可见性切换只影响笔记，不把图片移回私有区。
-        desired = "public"
-        filename = common.safe_filename(str(meta.get("filename") or "file"))
-        owner_note_id = str(meta.get("note_id") or note_id)
-        target_key = common.asset_object_key(owner, desired, owner_note_id, asset_id, filename)
-        storage_key = str(meta.get("storage_key") or "")
-        if storage_key != target_key:
-            try:
-                common.copy_object(storage_key, target_key)
-                common.delete(storage_key)
-            except Exception:  # noqa: BLE001
-                failed.append(asset_id)
-                processed += 1
-                continue
-        updated = dict(meta)
-        updated["storage_key"] = target_key
-        updated["visibility"] = desired
-        updated["updated_at"] = common.now_ms()
-        common.put_json(common.asset_meta_key(owner, asset_id), updated)
-        processed += 1
-
-    new_fm = dict(frontmatter)
-    new_fm["visibility"] = target_visibility
-    if target_visibility == "public":
-        token = _write_publink(owner, note_id, frontmatter.get("public_token"), True)
-        new_fm["public_token"] = token
-    else:
-        _write_publink(owner, note_id, frontmatter.get("public_token"), False)
-        new_fm["public_token"] = None
-    new_fm["updated_at"] = common.now_ms()
-    new_fm["updated_by"] = owner
-    new_fm["schema_version"] = const.SCHEMA_VERSION
-    try:
-        new_etag = _write_note(owner, str(pointer.get("key") or ""), new_fm, body, if_match=etag)
-    except Exception:  # noqa: BLE001
-        failed.append(note_id)
-        return processed + 1, failed, True, {"visibility": target_visibility}
-    _update_index(owner, note_id, new_fm, pointer, const.TARGET_ACTIVE, size_bytes=len(body.encode("utf-8")))
-    if target_visibility == "public":
-        common.write_public_search_upsert(
-            note_id,
-            str(new_fm.get("title") or ""),
-            list(new_fm.get("tags") or []),
-            body,
-        )
-    else:
-        common.write_public_search_delete(
-            note_id,
-            str(frontmatter.get("title") or ""),
-            list(frontmatter.get("tags") or []),
-            body,
-        )
-    processed += 1
-    return processed, failed, True, {"visibility": target_visibility, "etag": new_etag}
 
 
 def _purge_note_ids(owner: str, job: Mapping[str, Any]) -> list[str]:
@@ -648,7 +531,7 @@ def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
                 list(purge_fm.get("tags") or []),
                 body_text,
             )
-            if str(purge_fm.get("visibility") or "private") == "public":
+            if purge_fm.get("public_token"):
                 common.write_public_search_delete(
                     note_id,
                     str(purge_fm.get("title") or ""),
@@ -824,12 +707,12 @@ def _export_zip(owner: str, note_ids: list[str], root_path: str) -> tuple[bytes,
                 return f"{'../' * depth}public/{rel}"
 
             content = common.replace_asset_placeholders(body, resolver)
-            document = common.render_document(frontmatter, content)
             relative = category[len(root_path) + 1 :] if root_path and category.startswith(root_path + "/") else category
             slug = str(frontmatter.get("slug") or note_id)
             archive_path = f"{relative}/{slug}.md" if relative else f"{slug}.md"
-            archive.writestr(archive_path, document)
-            total += len(document)
+            # 导出只写正文，不带 YAML Frontmatter。
+            archive.writestr(archive_path, content)
+            total += len(content)
             for zip_name, storage_key in files:
                 if zip_name in added or not storage_key:
                     continue
@@ -961,7 +844,7 @@ def _rebuild_scan_batch(
             note_ids = refs_acc.setdefault(asset_id, [])
             if note_id not in note_ids:
                 note_ids.append(note_id)
-        visibility = str(frontmatter.get("visibility") or "private")
+        has_public_link = bool(frontmatter.get("public_token"))
         title = str(frontmatter.get("title") or "")
         tags = [str(tag) for tag in (frontmatter.get("tags") or [])]
         if is_trash:
@@ -973,11 +856,11 @@ def _rebuild_scan_batch(
                     "deleted_at": deleted_at,
                     "purge_after": int(frontmatter.get("purge_after") or (deleted_at + const.RETENTION_MS)),
                 }
-            if visibility == "public":
+            if has_public_link:
                 public_rows.extend(common.search_postings_rows(note_id, "delete", title, tags, body))
         else:
             search_rows.extend(common.search_postings_rows(note_id, "upsert", title, tags, body))
-            if visibility == "public":
+            if has_public_link:
                 public_rows.extend(common.search_postings_rows(note_id, "upsert", title, tags, body))
         scanned += 1
     return scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt
@@ -1127,13 +1010,14 @@ def _job_lock_value(job: Mapping[str, Any], owner: str) -> str | None:
         return common.lock_key("trash_dir", str((scope.get("paths") or [""])[0] or ""))
     if job_type == "restore_dir":
         return "trash_ops"
-    if job_type == "visibility_migrate":
-        return common.lock_key("visibility_migrate", str((scope.get("note_ids") or [""])[0] or ""))
     if job_type in const.PURGE_JOB_TYPES:
         return "trash_ops"
     if job_type == "delete_user":
         return common.lock_key("delete_user", owner)
     if job_type == "export_dir":
+        # 多选导出没有共享的笔记本路径，任务之间互不影响，不占目录锁。
+        if scope.get("kind") == "notes":
+            return None
         return common.lock_key("export_dir", str((scope.get("paths") or [""])[0] or ""))
     if job_type == "rebuild_index":
         return common.lock_key("rebuild_index")
@@ -1182,7 +1066,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         "move_dir": _job_move_dir,
         "trash_dir": _job_trash_dir,
         "restore_dir": _job_restore_dir,
-        "visibility_migrate": _job_visibility,
         "purge_note": _job_purge,
         "purge_notes": _job_purge,
         "purge_dir": _job_purge,

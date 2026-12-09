@@ -22,7 +22,7 @@ ROUTES = [
     ("cloudjian-post-notes_copy", "cloudjian-notes-copy-api", "POST /notes/{note_id}/copy", "JWT", []),
     ("cloudjian-get-trash_list", "cloudjian-trash-list-api", "GET /trash", "JWT", []),
     ("cloudjian-post-trash_purge", "cloudjian-trash-purge-api", "POST /trash/purge", "JWT", ["purge_note", "purge_notes", "purge_dir", "purge_all"]),
-    ("cloudjian-post-notes_visibility", "cloudjian-notes-visibility-api", "POST /notes/{note_id}/visibility", "JWT", ["visibility_migrate"]),
+    ("cloudjian-post-notes_public_link", "cloudjian-notes-public-link-api", "POST /notes/{note_id}/public-link", "JWT", []),
     ("cloudjian-get-public_note_get", "cloudjian-public-note-get-api", "GET /public/notes/{public_token}", "NONE", []),
     ("cloudjian-get-versions_list", "cloudjian-versions-list-api", "GET /notes/{note_id}/versions", "JWT", []),
     ("cloudjian-get-versions_get", "cloudjian-versions-get-api", "GET /notes/{note_id}/versions/{ts}", "JWT", []),
@@ -50,8 +50,6 @@ ROUTES = [
     ("cloudjian-patch-admin_users_update", "cloudjian-admin-users-update-api", "PATCH /admin/users/{sub}", "JWT", []),
     ("cloudjian-delete-admin_users_delete", "cloudjian-admin-users-delete-api", "DELETE /admin/users/{sub}", "JWT", ["delete_user"]),
     ("cloudjian-post-admin_users_reset", "cloudjian-admin-users-reset-api", "POST /admin/users/{sub}/reset", "JWT", []),
-    ("cloudjian-get-admin_config_get", "cloudjian-admin-config-get-api", "GET /admin/team-config", "JWT", []),
-    ("cloudjian-put-admin_config_update", "cloudjian-admin-config-update-api", "PUT /admin/team-config", "JWT", []),
     ("cloudjian-post-admin_index_rebuild", "cloudjian-admin-index-rebuild-api", "POST /admin/index-rebuild", "JWT", ["rebuild_index"]),
     ("cloudjian-post-exports_create", "cloudjian-exports-create-api", "POST /exports", "JWT", ["export_dir"]),
     ("cloudjian-get-exports_get", "cloudjian-exports-get-api", "GET /exports/{job_id}", "JWT", []),
@@ -83,7 +81,7 @@ def main() -> None:
     add("Transform: AWS::Serverless-2016-10-31")
     add("Description: >")
     add("  cloudjian_backend —— 云笺后端 Lambda 工程。")
-    add("  49 个函数（47 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、")
+    add(f"  {len(ROUTES) + 2} 个函数（{len(ROUTES)} 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、")
     add("  调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。")
     add("")
     add("Parameters:")

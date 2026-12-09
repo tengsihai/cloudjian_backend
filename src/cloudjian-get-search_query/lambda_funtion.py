@@ -60,9 +60,13 @@ def _public_links() -> dict[str, dict[str, str]]:
         if (
             isinstance(value, dict)
             and value.get("status") == const.TARGET_ACTIVE
+            and "expires_at" in value
             and value.get("note_id")
             and value.get("owner_uuid")
         ):
+            expires_at = value.get("expires_at")
+            if expires_at is not None and int(expires_at) <= common.now_ms():
+                continue
             result[str(value["note_id"])] = {
                 "owner_uuid": str(value["owner_uuid"]),
                 "token": str(value["token"]),
@@ -172,7 +176,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 owner_rows = common.read_index_rows(owner_uuid, missing_ok=True)
                 owner_rows_cache[owner_uuid] = owner_rows
             row = owner_rows.get(note_id)
-            if not row or row.get("state") != const.TARGET_ACTIVE or row.get("visibility") != "public":
+            if not row or row.get("state") != const.TARGET_ACTIVE or not row.get("has_public_token"):
                 continue
             candidates[note_id] = (
                 row,

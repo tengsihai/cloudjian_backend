@@ -32,7 +32,15 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "PUBLIC_NOTE_NOT_FOUND")
 
     publink, _ = common.get_json(common.publish_key(token), missing_ok=True)
-    if not isinstance(publink, dict) or publink.get("status") != const.TARGET_ACTIVE:
+    # link_version=2 起链接带 expires_at；旧版链接没有该字段，上线后立即失效。
+    if (
+        not isinstance(publink, dict)
+        or publink.get("status") != const.TARGET_ACTIVE
+        or "expires_at" not in publink
+    ):
+        raise common.ApiError(404, "PUBLIC_NOTE_NOT_FOUND")
+    expires_at = publink.get("expires_at")
+    if expires_at is not None and int(expires_at) <= common.now_ms():
         raise common.ApiError(404, "PUBLIC_NOTE_NOT_FOUND")
     owner_uuid = str(publink.get("owner_uuid") or "")
     note_id = str(publink.get("note_id") or "")
@@ -45,7 +53,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if note is None:
         raise common.ApiError(404, "PUBLIC_NOTE_NOT_FOUND")
     _pointer, frontmatter, body, _text, _etag = note
-    if frontmatter.get("visibility") != "public" or frontmatter.get("public_token") != token:
+    if frontmatter.get("public_token") != token:
         raise common.ApiError(404, "PUBLIC_NOTE_NOT_FOUND")
 
     images: list[dict[str, str]] = []
@@ -67,6 +75,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             "title": frontmatter.get("title"),
             "content": content,
             "updated_at": frontmatter.get("updated_at"),
+            "expires_at": expires_at,
             "images": images,
         },
         headers={"Cache-Control": const.PUBLIC_SHORT_CACHE["Cache-Control"]},

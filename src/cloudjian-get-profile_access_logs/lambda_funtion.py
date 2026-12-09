@@ -14,6 +14,17 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     items = [entry for entry in (row.get("access_logs") or []) if isinstance(entry, dict)]
     items.sort(key=lambda entry: int(entry.get("accessed_at") or 0), reverse=True)
+    # 同一 IP 只展示最近一次；历史里已写入的重复记录也在读取侧折叠。
+    deduped: list[dict[str, Any]] = []
+    seen_ips: set[str] = set()
+    for entry in items:
+        ip = str(entry.get("ip") or "")
+        if ip:
+            if ip in seen_ips:
+                continue
+            seen_ips.add(ip)
+        deduped.append(entry)
+    items = deduped
 
     ip = common.client_ip(event)
     common.attach_log(event, items=len(items[: const.ACCESS_LOG_LIMIT]), has_ip=bool(ip))

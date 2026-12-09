@@ -76,8 +76,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     tags = common.parse_tags(source_fm.get("tags"))
     lang = common.validate_lang(source_fm.get("lang"))
 
-    default_visibility, force_private = common.default_visibility()
-    visibility = "private" if force_private else default_visibility
+    # 复制出的笔记不带分享链接。
+    visibility = "private"
 
     now = common.now_ms()
     note_id = common.new_ulid()
@@ -115,8 +115,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         ),
     )
     common.write_search_upsert(owner_uuid, note_id, title, tags, source_body)
-    if visibility == "public":
-        common.write_public_search_upsert(note_id, title, tags, source_body)
 
     common.attach_log(
         event,

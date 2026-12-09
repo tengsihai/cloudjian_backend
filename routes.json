@@ -78,13 +78,11 @@
       "worker": false
     },
     {
-      "route_key": "POST /notes/{note_id}/visibility",
-      "function": "cloudjian-notes-visibility-api",
-      "folder": "cloudjian-post-notes_visibility",
+      "route_key": "POST /notes/{note_id}/public-link",
+      "function": "cloudjian-notes-public-link-api",
+      "folder": "cloudjian-post-notes_public_link",
       "auth": "JWT",
-      "job_types": [
-        "visibility_migrate"
-      ],
+      "job_types": [],
       "worker": false
     },
     {
@@ -307,22 +305,6 @@
       "route_key": "POST /admin/users/{sub}/reset",
       "function": "cloudjian-admin-users-reset-api",
       "folder": "cloudjian-post-admin_users_reset",
-      "auth": "JWT",
-      "job_types": [],
-      "worker": false
-    },
-    {
-      "route_key": "GET /admin/team-config",
-      "function": "cloudjian-admin-config-get-api",
-      "folder": "cloudjian-get-admin_config_get",
-      "auth": "JWT",
-      "job_types": [],
-      "worker": false
-    },
-    {
-      "route_key": "PUT /admin/team-config",
-      "function": "cloudjian-admin-config-update-api",
-      "folder": "cloudjian-put-admin_config_update",
       "auth": "JWT",
       "job_types": [],
       "worker": false

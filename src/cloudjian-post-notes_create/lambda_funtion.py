@@ -68,8 +68,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if conflict:
         raise common.job_running_error(conflict)
 
-    default_visibility, force_private = common.default_visibility()
-    visibility = "private" if force_private else default_visibility
+    # 笔记不再有公开/私有状态；公开访问只通过分享链接。
+    visibility = "private"
 
     now = common.now_ms()
     note_id = common.new_ulid()

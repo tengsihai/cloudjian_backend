@@ -34,7 +34,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "created_at": now,
         "updated_at": now,
         "created_by": user_uuid,
-        "shared_with": None,
     }
     try:
         common.write_dir_meta(user_uuid, full_path, meta, if_none_match=True)

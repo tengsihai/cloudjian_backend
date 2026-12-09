@@ -8,13 +8,11 @@ from typing import Any, Mapping
 from cloudjian_common import common, const
 
 
-def _public_body(asset_id: str, visibility: str, preview_url: str, expires_at: int) -> dict[str, Any]:
-    # 公开图片的 url 直接给 CDN 地址，正文、公开页与导出都引用同一地址；
-    # 私有图仍使用 asset:// 占位，由渲染端按可见性解析。
+def _public_body(asset_id: str, preview_url: str, expires_at: int) -> dict[str, Any]:
+    # 公开图片的 url 直接给 CDN 地址，正文、公开页与导出都引用同一地址。
     return {
         "asset_id": asset_id,
-        "url": preview_url if visibility == "public" else f"asset://{asset_id}",
-        "visibility": visibility,
+        "url": preview_url,
         "preview_url": preview_url,
         "expires_at": expires_at,
     }
@@ -59,8 +57,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     )
 
     filename = common.safe_filename(posixpath.basename(key))
-    visibility = "public" if key.startswith(common.user_key(owner_uuid, const.ASSETS_PUBLIC)) else "private"
-    if not common.asset_key_matches(owner_uuid, note_id, asset_id, filename, key, visibility):
+    if not common.asset_key_matches(owner_uuid, note_id, asset_id, filename, key):
         raise common.ApiError(400, "ASSET_KEY_MISMATCH")
 
     head = common.head(key)
@@ -89,7 +86,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if not same:
             raise common.ApiError(409, "ASSET_ALREADY_REGISTERED")
         preview = common.asset_url_for_meta(owner_uuid, existing)
-        return common.ok(_public_body(asset_id, visibility, preview, now + const.ASSET_PRESIGN_SEC * 1000), status=200)
+        return common.ok(_public_body(asset_id, preview, now + const.ASSET_PRESIGN_SEC * 1000), status=200)
 
     meta = {
         "schema_version": const.SCHEMA_VERSION,
@@ -102,7 +99,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "content_type": content_type,
         "etag": etag.strip('"'),
         "storage_key": key,
-        "visibility": visibility,
         "state": "active",
         "created_at": now,
         "updated_at": now,
@@ -124,7 +120,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     preview = common.asset_url_for_meta(owner_uuid, meta)
     common.attach_log(event, asset_id_tail=asset_id[-5:], size=size, content_type=content_type, ref_count=len(note_ids))
-    return common.ok(_public_body(asset_id, visibility, preview, now + const.ASSET_PRESIGN_SEC * 1000), status=201)
+    return common.ok(_public_body(asset_id, preview, now + const.ASSET_PRESIGN_SEC * 1000), status=201)
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

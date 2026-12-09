@@ -74,19 +74,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         note_refs = [str(value) for value in (all_refs.get(asset_id) or [])]
         # 图片一律存公开区，所有引用都算公开引用。
         public_refs = len(note_refs)
-        if meta.get("visibility") == "public":
-            url = common.asset_public_url(owner_uuid, meta)
-            if not url:
-                url = common.asset_url_for_meta(owner_uuid, meta)
-        else:
-            url = common.asset_url_for_meta(owner_uuid, meta)
+        url = common.asset_public_url(owner_uuid, meta) or common.asset_url_for_meta(owner_uuid, meta)
         candidates.append(
             {
                 "asset_id": asset_id,
                 "filename": meta.get("filename"),
                 "size": int(meta.get("size") or 0),
                 "created_at": int(meta.get("created_at") or 0),
-                "visibility": meta.get("visibility"),
                 "ref_count": len(note_refs),
                 "public_ref_count": public_refs,
                 "url": url,

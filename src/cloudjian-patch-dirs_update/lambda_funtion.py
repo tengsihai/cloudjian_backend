@@ -41,7 +41,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 raise common.ApiError(400, "DIR_DESCRIPTION_INVALID")
         meta[_DESC_KEY] = desc or None
         desc_changed = True
-    meta["shared_with"] = None
     meta["updated_at"] = common.now_ms()
     meta["schema_version"] = const.SCHEMA_VERSION
     common.write_dir_meta(user_uuid, path, meta)
@@ -51,7 +50,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         {
             "path": path,
             _DESC_KEY: meta.get(_DESC_KEY),
-            "shared_with": None,
             "created_at": meta.get("created_at"),
         }
     )

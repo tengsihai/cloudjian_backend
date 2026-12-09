@@ -69,7 +69,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if not new_path:
             raise common.ApiError(400, "DIR_PATH_INVALID")
         target_parent = new_path.rsplit("/", 1)[0] if "/" in new_path else ""
-        # 改名不能改变层级；历史嵌套项仍可在原父目录下改名。
+        # 改名不能改变层级；嵌套项仍可在原父目录下改名。
         if target_parent != source_parent:
             raise common.ApiError(400, "DIR_NESTING_NOT_ALLOWED")
         common.validate_dir_name(new_path.rsplit("/", 1)[-1])

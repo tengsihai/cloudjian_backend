@@ -52,9 +52,7 @@ def _prepare_note(owner_uuid: str, note_id: str, zip_mode: bool) -> tuple[str, l
             rel = f"{meta.get('note_id')}/{asset_id}/{filename}"
             files.append((f"public/{rel}", str(meta.get("storage_key") or "")))
             return f"{_asset_prefix(depth)}public/{rel}"
-        if meta.get("visibility") == "public":
-            return common.asset_public_url(owner_uuid, meta)
-        return common.asset_url_for_meta(owner_uuid, meta)
+        return common.asset_public_url(owner_uuid, meta) or common.asset_url_for_meta(owner_uuid, meta)
 
     content = common.replace_asset_placeholders(body, resolver)
     # 导出只给正文，不带 YAML Frontmatter（note_id、公开 token 等元数据不外泄）。

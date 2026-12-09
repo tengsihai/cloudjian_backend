@@ -32,7 +32,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "PUBLIC_NOTE_NOT_FOUND")
 
     publink, _ = common.get_json(common.publish_key(token), missing_ok=True)
-    # link_version=2 起链接带 expires_at；旧版链接没有该字段，上线后立即失效。
+    # link_version=2 起链接带 expires_at；没有该字段的链接视为失效。
     if (
         not isinstance(publink, dict)
         or publink.get("status") != const.TARGET_ACTIVE

@@ -126,7 +126,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         common.attach_log(event, note_id=note_id, action="revoke", etag=new_etag)
         return common.ok({"token": None, "expires_at": None})
 
-    # 只复用仍有效的新版链接；旧版链接（无 expires_at）作废，重新分享生成新 token。
+    # 只复用仍有效的链接；无 expires_at 的链接作废，重新分享生成新 token。
     current_token = frontmatter.get("public_token")
     token = None
     if current_token:

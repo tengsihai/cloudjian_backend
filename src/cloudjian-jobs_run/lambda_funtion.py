@@ -142,7 +142,6 @@ def _move_assets_to_trash(user_uuid: str, note_id: str, body: str) -> int:
 
 def _restore_assets_for_note(user_uuid: str, note_id: str, body: str) -> int:
     # 图片一律存公开区。
-    visibility = "public"
     refs_doc = common.read_refs(user_uuid)
     refs = refs_doc.get("refs") or {}
     restored = 0
@@ -152,14 +151,13 @@ def _restore_assets_for_note(user_uuid: str, note_id: str, body: str) -> int:
         if not meta or meta.get("state") != "trashed" or meta.get("note_id") != note_id:
             continue
         filename = common.safe_filename(str(meta.get("filename") or "file"))
-        target = common.asset_object_key(user_uuid, visibility, note_id, asset_id, filename)
+        target = common.asset_object_key(user_uuid, note_id, asset_id, filename)
         storage_key = str(meta.get("storage_key") or "")
         if storage_key != target:
             common.copy_object(storage_key, target)
             common.delete(storage_key)
         updated = dict(meta)
         updated["storage_key"] = target
-        updated["visibility"] = visibility
         updated["state"] = "active"
         updated["updated_at"] = common.now_ms()
         common.put_json(common.asset_meta_key(user_uuid, asset_id), updated)

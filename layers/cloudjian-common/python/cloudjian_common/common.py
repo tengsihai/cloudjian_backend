@@ -384,7 +384,7 @@ def parse_query(event: Mapping[str, Any], code: str = "NOTE_QUERY_INVALID") -> d
         if len(values) != 1:
             raise ApiError(400, code)
         result[key] = values[0]
-    # 兼容直接调用（测试/控制台）时只给了 queryStringParameters
+    # 直接调用（测试/控制台）时只给 queryStringParameters 也支持
     if not pairs and event.get("queryStringParameters"):
         for key, value in (event.get("queryStringParameters") or {}).items():
             result[str(key)] = "" if value is None else str(value)
@@ -664,9 +664,8 @@ def asset_meta_key(user_uuid: str, asset_id: str) -> str:
     return user_key(user_uuid, f"{const.ASSETS_BY_ASSET}{asset_id}/_meta.json")
 
 
-def asset_object_key(user_uuid: str, visibility: str, note_id: str, asset_id: str, filename: str) -> str:
-    zone = const.ASSETS_PUBLIC if visibility == "public" else const.ASSETS_PRIVATE
-    return user_key(user_uuid, f"{zone}{note_id}/{asset_id}/{filename}")
+def asset_object_key(user_uuid: str, note_id: str, asset_id: str, filename: str) -> str:
+    return user_key(user_uuid, f"{const.ASSETS_PUBLIC}{note_id}/{asset_id}/{filename}")
 
 
 def asset_trash_key(user_uuid: str, note_id: str, asset_id: str, filename: str) -> str:
@@ -1245,7 +1244,7 @@ def _upsert_access_log(
 def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip: str | None = None) -> None:
     """把 AccessToken 的 iat 与来源 IP 记为最近登录，并追加一条访问记录。
 
-    iat 前进时写一次；同一 iat 但注册表里还没有 IP 时补写一次（兼容先上时间、后上 IP 的过渡）。
+    iat 前进时写一次；同一 iat 但注册表里还没有 IP 时补写一次。
     同一会话的后续请求 iat 不变且已有 IP，不再写。写失败只记日志，不阻断本次请求。
     """
     try:
@@ -1831,7 +1830,6 @@ def ensure_ancestor_dirs(owner_uuid: str, category_path: str, created_by: str | 
             "created_at": now,
             "updated_at": now,
             "created_by": created_by or owner_uuid,
-            "shared_with": None,
         }
         try:
             write_dir_meta(owner_uuid, ancestor, meta, if_none_match=True)
@@ -2189,15 +2187,11 @@ def asset_public_url(owner_uuid: str, meta: Mapping[str, Any]) -> str | None:
 
 
 def asset_url_for_meta(owner_uuid: str, meta: Mapping[str, Any]) -> str:
-    visibility = str(meta.get("visibility") or "private")
-    storage_key = str(meta.get("storage_key") or "")
-    if visibility == "public":
-        return cdn_url(storage_key)
-    return presign_get(storage_key, const.ASSET_PRESIGN_SEC)
+    return cdn_url(str(meta.get("storage_key") or ""))
 
 
-def asset_key_matches(owner_uuid: str, note_id: str, asset_id: str, filename: str, key: str, visibility: str) -> bool:
-    expected = asset_object_key(owner_uuid, visibility, note_id, asset_id, filename)
+def asset_key_matches(owner_uuid: str, note_id: str, asset_id: str, filename: str, key: str) -> bool:
+    expected = asset_object_key(owner_uuid, note_id, asset_id, filename)
     return key == expected
 
 

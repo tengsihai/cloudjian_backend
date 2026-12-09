@@ -19,6 +19,7 @@ import re
 import secrets
 import time
 import unicodedata
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -1183,23 +1184,53 @@ _IP_REGION_RULES: tuple[tuple[str, str], ...] = (
 
 _PRIVATE_PREFIXES = ("10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
 
+_IP_REGION_CACHE: dict[str, str] = {}
+_IP_REGION_TIMEOUT = 1.2
+
+
+def _lookup_public_region(ip: str) -> str:
+    """公开 IP 归属地：ipwho.is，短超时 + 进程内缓存；失败返回未知地区。"""
+    cached = _IP_REGION_CACHE.get(ip)
+    if cached:
+        return cached
+    try:
+        url = f"https://ipwho.is/{quote(ip)}?lang=zh-CN"
+        request = urllib.request.Request(url, headers={"User-Agent": "CloudJian/1.0"})
+        with urllib.request.urlopen(request, timeout=_IP_REGION_TIMEOUT) as response:
+            data = json.loads(response.read(4096).decode("utf-8", "replace"))
+        if not isinstance(data, dict) or not data.get("success"):
+            return "未知地区"
+        country = str(data.get("country") or "").strip()
+        region = str(data.get("region") or "").strip()
+        city = str(data.get("city") or "").strip()
+        if not country:
+            return "未知地区"
+        detail = city or region
+        location = f"{country} · {detail}" if detail and detail != country else country
+    except Exception:  # noqa: BLE001 - 归属地只作展示，网络失败不影响主流程
+        return "未知地区"
+    if len(_IP_REGION_CACHE) >= 256:
+        _IP_REGION_CACHE.clear()
+    _IP_REGION_CACHE[ip] = location
+    return location
+
 
 def region_of_ip(ip: str | None) -> str:
-    """离线 IP 归属地：只覆盖演示网段与内网，未命中返回「未知地区」。
+    """IP 归属地：本机/内网即时判断，公开 IP 调 ipwho.is 查询。
 
-    服务端不做外部地理查询；该值只作展示，不能用于安全判定。
+    结果只作展示，不能用于安全判定；查询失败返回「未知地区」。
     """
     value = str(ip or "").strip()
     if not value:
         return "未知地区"
     if value in ("127.0.0.1", "::1"):
         return "本机"
-    if value.startswith(_PRIVATE_PREFIXES):
+    if value.startswith(_PRIVATE_PREFIXES) or value.lower().startswith(("fc", "fd", "fe80:")):
         return "内网"
     for prefix, region in _IP_REGION_RULES:
         if value.startswith(prefix):
             return region
-    return "未知地区"
+    return _lookup_public_region(value)
 
 
 def client_app(event: Mapping[str, Any]) -> str:
@@ -1551,7 +1582,7 @@ def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Map
         "created_at": int(frontmatter.get("created_at") or 0),
         "updated_at": int(frontmatter.get("updated_at") or 0),
         "trashed_at": trashed_at,
-        "purge_after": (int(trashed_at) + const.RETENTION_MS) if trashed_at else None,
+        "purge_after": (int(trashed_at) + const.TRASH_RETENTION_MS) if trashed_at else None,
         "size_bytes": int(size_bytes),
         "content_sha256": str(frontmatter.get("content_sha256") or ""),
         "has_public_token": bool(token) if has_public_token is None else has_public_token,
@@ -2046,7 +2077,7 @@ def dir_job_conflict(owner_uuid: str, category_path: str, include_self: bool = T
     if not include_self and paths:
         paths = paths[:-1]
     for path in paths:
-        for job_type in ("move_dir", "trash_dir"):
+        for job_type in ("move_dir", "trash_dir", "delete_dir"):
             found = find_lock(owner_uuid, lock_key(job_type, path))
             if found:
                 return found

@@ -32,7 +32,7 @@ ROUTES = [
     ("cloudjian-get-dirs_list", "cloudjian-dirs-list-api", "GET /dirs", "JWT", []),
     ("cloudjian-post-dirs_create", "cloudjian-dirs-create-api", "POST /dirs", "JWT", []),
     ("cloudjian-patch-dirs_update", "cloudjian-dirs-update-api", "PATCH /dirs", "JWT", []),
-    ("cloudjian-delete-dirs_delete", "cloudjian-dirs-delete-api", "DELETE /dirs", "JWT", ["trash_dir"]),
+    ("cloudjian-delete-dirs_delete", "cloudjian-dirs-delete-api", "DELETE /dirs", "JWT", ["delete_dir"]),
     ("cloudjian-post-dirs_move", "cloudjian-dirs-move-api", "POST /dirs/move", "JWT", ["move_dir"]),
     ("cloudjian-post-dirs_restore", "cloudjian-dirs-restore-api", "POST /dirs/restore", "JWT", ["restore_dir"]),
     ("cloudjian-get-share_candidates", "cloudjian-share-candidates-api", "GET /share-candidates", "JWT", []),

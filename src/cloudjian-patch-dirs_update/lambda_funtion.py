@@ -31,6 +31,17 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "DIR_NOT_FOUND")
 
     desc_changed = False
+    icon_changed = False
+    if "icon" in body:
+        icon = body.get("icon")
+        if icon is not None:
+            if not isinstance(icon, str):
+                raise common.ApiError(400, "DIR_ICON_INVALID")
+            icon = common.normalize_text(icon).strip()
+            if len(icon) > 8:
+                raise common.ApiError(400, "DIR_ICON_INVALID")
+        meta["icon"] = icon or None
+        icon_changed = True
     if _DESC_KEY in body:
         desc = body.get(_DESC_KEY)
         if desc is not None:
@@ -45,10 +56,11 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     meta["schema_version"] = const.SCHEMA_VERSION
     common.write_dir_meta(user_uuid, path, meta)
 
-    common.attach_log(event, path_depth=len(path.split("/")), desc_changed=desc_changed)
+    common.attach_log(event, path_depth=len(path.split("/")), desc_changed=desc_changed, icon_changed=icon_changed)
     return common.ok(
         {
             "path": path,
+            "icon": meta.get("icon"),
             _DESC_KEY: meta.get(_DESC_KEY),
             "created_at": meta.get("created_at"),
         }

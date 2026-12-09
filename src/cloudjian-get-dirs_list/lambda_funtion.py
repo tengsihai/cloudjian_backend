@@ -50,6 +50,7 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
             {
                 "path": dir_path,
                 "name": _basename(dir_path),
+                "icon": meta.get("icon"),
                 "title": None,
                 "type": "dir",
                 "note_id": None,

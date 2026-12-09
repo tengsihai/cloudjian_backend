@@ -25,11 +25,20 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if common.head(common.note_key(user_uuid, "", name)) is not None or common.dir_exists(user_uuid, full_path):
         raise common.ApiError(409, "DIR_EXISTS")
 
+    icon = body.get("icon")
+    if icon is not None:
+        if not isinstance(icon, str):
+            raise common.ApiError(400, "DIR_ICON_INVALID")
+        icon = common.normalize_text(icon).strip()
+        if len(icon) > 8:
+            raise common.ApiError(400, "DIR_ICON_INVALID")
+
     now = common.now_ms()
     meta = {
         "schema_version": const.SCHEMA_VERSION,
         "path": full_path,
         "name": name,
+        "icon": icon or None,
         _DESC_KEY: None,
         "created_at": now,
         "updated_at": now,

@@ -268,7 +268,8 @@ def _trash_one_note(owner: str, key: str) -> None:
     now = common.now_ms()
     trashed = dict(frontmatter)
     trashed["trashed_at"] = now
-    trashed["purge_after"] = now + const.RETENTION_MS
+    trashed["purge_after"] = now + const.TRASH_RETENTION_MS
+    trashed["deleted_by"] = owner
     trashed["original_category"] = str(frontmatter.get("category") or "")
     trashed["original_slug"] = str(frontmatter.get("slug") or "")
     common.put_bytes(
@@ -330,12 +331,13 @@ def _job_trash_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int
     metas = _list_dir_meta_keys(owner, path)
     if metas:
         now = common.now_ms()
-        purge_after = now + const.RETENTION_MS
+        purge_after = now + const.TRASH_RETENTION_MS
         for dir_path in metas:
             try:
                 meta, _etag = common.dir_meta(owner, dir_path)
                 if meta is None:
                     continue
+                meta["deleted_by"] = owner
                 common.write_dir_meta(
                     owner,
                     dir_path,
@@ -348,6 +350,49 @@ def _job_trash_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int
                 failed.append(dir_path)
             processed += 1
     return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
+
+
+def _delete_dir_note_ids(owner: str, path: str) -> list[str]:
+    rows = common.read_index_rows(owner, missing_ok=True)
+    return [
+        note_id
+        for note_id, row in rows.items()
+        if row.get("state") == const.TARGET_ACTIVE and _under(str(row.get("category_path") or ""), path)
+    ]
+
+
+def _job_delete_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
+    """永久删除笔记本：笔记不进回收站，直接清理正文、版本、图片与共享。"""
+    scope = job.get("scope") or {}
+    path = str((scope.get("paths") or [""])[0] or "")
+    attempts = _attempts(cursor)
+    note_ids = _delete_dir_note_ids(owner, path)
+    pending = _pending(note_ids, attempts)
+    processed = 0
+    failed: list[str] = []
+    freed = 0
+    if pending:
+        batch = pending[:BATCH]
+        refs_doc = common.read_refs(owner)
+        for note_id in batch:
+            try:
+                freed += _purge_one(owner, note_id, refs_doc)
+            except Exception:  # noqa: BLE001
+                failed.append(note_id)
+            processed += 1
+        common.write_refs(owner, refs_doc)
+        _mark(attempts, batch)
+        if _pending(note_ids, attempts):
+            return processed, failed, False, {"cursor": {"attempts": attempts}}
+    result = dict(job.get("result") or {})
+    result["deleted"] = int(result.get("deleted") or 0) + processed - len(failed)
+    result["freed_bytes"] = int(result.get("freed_bytes") or 0) + freed
+    result["cursor"] = {"attempts": attempts}
+    if not failed:
+        for dir_path in _list_dir_meta_keys(owner, path):
+            common.delete_dir_meta(owner, dir_path)
+        result["shares_revoked"] = _revoke_shares_for_purge(owner, job)
+    return processed, failed, True, result
 
 
 def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
@@ -503,11 +548,30 @@ def _purge_note_ids(owner: str, job: Mapping[str, Any]) -> list[str]:
 
 def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
     freed = 0
+    active_body = ""
     pointer = common.get_note_map(owner, note_id)
     if pointer and pointer.get("state") == const.TARGET_ACTIVE:
         obj = common.get_object(str(pointer.get("key") or ""), missing_ok=True)
         if obj:
             freed += len(obj["body"])
+            try:
+                active_fm, active_body = common.document_from_bytes(obj["body"])
+                common.write_search_delete(
+                    owner,
+                    note_id,
+                    str(active_fm.get("title") or ""),
+                    list(active_fm.get("tags") or []),
+                    active_body,
+                )
+                if active_fm.get("public_token"):
+                    common.write_public_search_delete(
+                        note_id,
+                        str(active_fm.get("title") or ""),
+                        list(active_fm.get("tags") or []),
+                        active_body,
+                    )
+            except Exception:  # noqa: BLE001 - 正文损坏也继续删除
+                active_body = ""
         common.delete(str(pointer.get("key") or ""))
     versions = common.list_all(common.versions_prefix(owner, note_id))
     if versions:
@@ -538,6 +602,7 @@ def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
                 )
         except Exception:  # noqa: BLE001
             body_text = ""
+    body_text = body_text or active_body
     refs = refs_doc.setdefault("refs", {})
     for asset_id in dict.fromkeys(common.asset_placeholders(body_text)):
         note_ids = [str(value) for value in (refs.get(asset_id) or []) if value != note_id]
@@ -845,7 +910,7 @@ def _rebuild_scan_batch(
                 dirs_acc[common.scope_hash(original)] = {
                     "path": original,
                     "deleted_at": deleted_at,
-                    "purge_after": int(frontmatter.get("purge_after") or (deleted_at + const.RETENTION_MS)),
+                    "purge_after": int(frontmatter.get("purge_after") or (deleted_at + const.TRASH_RETENTION_MS)),
                 }
             if has_public_link:
                 public_rows.extend(common.search_postings_rows(note_id, "delete", title, tags, body))
@@ -999,6 +1064,8 @@ def _job_lock_value(job: Mapping[str, Any], owner: str) -> str | None:
         return common.lock_key("move_dir", str(scope.get("source_path") or ""))
     if job_type == "trash_dir":
         return common.lock_key("trash_dir", str((scope.get("paths") or [""])[0] or ""))
+    if job_type == "delete_dir":
+        return common.lock_key("delete_dir", str((scope.get("paths") or [""])[0] or ""))
     if job_type == "restore_dir":
         return "trash_ops"
     if job_type in const.PURGE_JOB_TYPES:
@@ -1056,6 +1123,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     handlers = {
         "move_dir": _job_move_dir,
         "trash_dir": _job_trash_dir,
+        "delete_dir": _job_delete_dir,
         "restore_dir": _job_restore_dir,
         "purge_note": _job_purge,
         "purge_notes": _job_purge,

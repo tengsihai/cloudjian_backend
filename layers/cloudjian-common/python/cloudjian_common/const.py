@@ -22,6 +22,8 @@ MAX_RESP_BYTES = 6 * 1024 * 1024
 # 时间
 MS_PER_SEC = 1000
 MS_PER_DAY = 86_400_000
+TRASH_RETENTION_DAYS = 14
+TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * MS_PER_DAY
 RETENTION_DAYS = 30
 RETENTION_MS = RETENTION_DAYS * MS_PER_DAY
 VERSION_MERGE_WINDOW_MS = 10 * 60 * 1000
@@ -92,6 +94,7 @@ TAG_RETENTION_1D = "1d"
 JOB_TYPES = (
     "move_dir",
     "trash_dir",
+    "delete_dir",
     "restore_dir",
     "purge_note",
     "purge_notes",
@@ -202,6 +205,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "DIR_PARAM_INVALID": (400, "参数不合法"),
     "DIR_NAME_INVALID": (400, "笔记本名不合法"),
     "DIR_DESCRIPTION_INVALID": (400, "笔记本备注不合法"),
+    "DIR_ICON_INVALID": (400, "笔记本图标不合法"),
     "DIR_NOT_FOUND": (404, "笔记本不存在"),
     "DIR_EXISTS": (409, "笔记本已存在"),
     "DIR_FORBIDDEN": (403, "没有该笔记本的操作权限"),

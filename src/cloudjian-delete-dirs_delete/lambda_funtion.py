@@ -1,4 +1,4 @@
-"""DELETE /dirs —— 笔记本整棵进回收站（cloudjian-dirs-delete-api）。"""
+"""DELETE /dirs —— 永久删除笔记本及其笔记（cloudjian-dirs-delete-api）。"""
 
 from __future__ import annotations
 
@@ -60,9 +60,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.job_running_error(conflict)
 
     total = len(notes)
-    job = common.create_job(user_uuid, "trash_dir", {"kind": "dir", "paths": [path]}, total, result={"trashed": 0})
+    job = common.create_job(user_uuid, "delete_dir", {"kind": "dir", "paths": [path]}, total, result={"deleted": 0})
     job_id = str(job["job_id"])
-    lock_value = common.lock_key("trash_dir", path)
+    lock_value = common.lock_key("delete_dir", path)
     busy = common.acquire_lock(user_uuid, lock_value, job_id)
     if busy:
         common.delete_job(user_uuid, job_id)

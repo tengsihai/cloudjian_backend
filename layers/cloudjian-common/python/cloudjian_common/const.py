@@ -59,8 +59,6 @@ DEFAULT_SLUG = "未命名笔记"
 # 对象 key 前缀（相对 users/{user_uuid}/）
 # ---------------------------------------------------------------------------
 USERS = "users/"
-REGISTRY = "users/_registry.msgpack"
-SHARE_INBOX = "users/_share_inbox.msgpack"
 WEB = "web/"
 PUBLINKS = "publinks/"
 PUBLINK_OWNERS = "publinks/_owners/"
@@ -68,7 +66,6 @@ PUBLIC_INDEX = "public_index/"
 EXPORTS = "exports/"
 
 PROFILE = "profile.json"
-NOTE_MAP = "note_map/"
 NOTES = "notes/"
 TRASH = "trash/"
 VERSIONS = "versions/"

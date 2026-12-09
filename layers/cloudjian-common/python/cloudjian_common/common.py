@@ -609,10 +609,6 @@ def user_key(user_uuid: str, relative: str) -> str:
     return f"{user_prefix(user_uuid)}{relative.lstrip('/')}"
 
 
-def note_map_key(user_uuid: str, note_id: str) -> str:
-    return user_key(user_uuid, f"{const.NOTE_MAP}{note_id}.json")
-
-
 def note_key(user_uuid: str, category_path: str, slug: str) -> str:
     relative = f"{const.NOTES}{category_path}/{slug}.md" if category_path else f"{const.NOTES}{slug}.md"
     return user_key(user_uuid, relative)

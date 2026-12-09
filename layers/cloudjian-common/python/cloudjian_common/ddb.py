@@ -75,7 +75,6 @@ def note_item_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
     slug = str(row.get("slug") or "")
     updated_at = _int(row.get("updated_at"))
     state = str(row.get("state") or const.TARGET_ACTIVE)
-    visibility = str(row.get("visibility") or "private")
     title = str(row.get("title") or "")
 
     item: dict[str, Any] = {
@@ -90,7 +89,6 @@ def note_item_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "category_path": category_path,
         "tags": [str(tag) for tag in (row.get("tags") or [])],
         "lang": str(row.get("lang") or "unknown"),
-        "visibility": visibility,
         "state": state,
         "version": _int(row.get("version"), 1),
         "created_at": _int(row.get("created_at")),
@@ -106,9 +104,6 @@ def note_item_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
     if state == const.TARGET_ACTIVE:
         item["gsi_category_pk"] = f"USER#{owner_uuid}#CAT#{category_path}"
         item["gsi_category_sk"] = item["gsi_owner_sk"]
-        if visibility == "public":
-            item["gsi_public_pk"] = "PUBLIC"
-            item["gsi_public_sk"] = item["gsi_owner_sk"]
     for name in ("trashed_at", "purge_after"):
         value = row.get(name)
         if value is not None:

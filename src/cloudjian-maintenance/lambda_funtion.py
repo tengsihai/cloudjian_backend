@@ -110,14 +110,10 @@ EXPECTED_FUNCTIONS = [
 def _daily_reconcile() -> dict[str, Any]:
     users = len(common.read_registry() or [])
     records = ddbx.scan_all_shares()
-    rows = [record for record in records if record.get("status") == const.TARGET_ACTIVE]
-    common.write_share_inbox(rows)
     return {
         "users": users,
         "shares_indexed": len(records),
-        "inbox_rows": len(rows),
-        "revoked_skipped": len(records) - len(rows),
-        "rebuilt": True,
+        "revoked_skipped": sum(1 for record in records if record.get("status") != const.TARGET_ACTIVE),
     }
 
 

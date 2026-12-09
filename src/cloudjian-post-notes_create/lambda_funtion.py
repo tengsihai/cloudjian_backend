@@ -60,16 +60,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(400, "NOTE_PATH_INVALID")
     share_id = raw_share_id.strip() if isinstance(raw_share_id, str) else None
     owner_uuid = _resolve_owner(caller_uuid, category_path, share_id)
-    # DynamoDB 模式下补齐祖先笔记本项，兼容「只有笔记路径、没有目录项」的历史数据。
+    # 确保目标笔记本项存在；单层路径下缺失时直接创建。
     common.ensure_ancestor_dirs(owner_uuid, category_path, caller_uuid)
     if not common.dir_exists(owner_uuid, category_path):
         raise common.ApiError(404, "DIR_NOT_FOUND")
     conflict = common.dir_job_conflict(owner_uuid, category_path)
     if conflict:
         raise common.job_running_error(conflict)
-
-    # 笔记不再有公开/私有状态；公开访问只通过分享链接。
-    visibility = "private"
 
     now = common.now_ms()
     note_id = common.new_ulid()
@@ -81,7 +78,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         category_path=category_path,
         tags=tags,
         lang=lang,
-        visibility=visibility,
         public_token=None,
         version=1,
         created_at=now,
@@ -131,8 +127,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         common.note_index_row(owner_uuid, {"note_id": note_id, "slug": used_slug, "category_path": category_path}, frontmatter, len(document.encode("utf-8"))),
     )
     common.write_search_upsert(owner_uuid, note_id, title, tags, content)
-    if visibility == "public":
-        common.write_public_search_upsert(note_id, title, tags, content)
 
     common.attach_log(
         event,

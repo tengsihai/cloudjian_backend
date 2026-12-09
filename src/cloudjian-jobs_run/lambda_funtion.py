@@ -662,13 +662,6 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
             if value:
                 common.delete(common.publish_key(str(value)))
     common.delete(common.publish_owner_key(owner))
-    try:
-        inbox = common.read_share_inbox()
-        filtered = [row for row in inbox if row.get("owner_uuid") != owner and row.get("grantee_uuid") != owner]
-        if len(filtered) != len(inbox):
-            common.write_share_inbox(filtered)
-    except Exception:  # noqa: BLE001
-        pass
 
     username = str((common.registry_row(owner) or {}).get("username") or "")
     if username:

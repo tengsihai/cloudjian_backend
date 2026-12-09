@@ -1288,10 +1288,6 @@ def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -
     return [row for row in rows if row.get("status") == const.TARGET_ACTIVE]
 
 
-def write_share_inbox(rows: Sequence[Mapping[str, Any]]) -> None:
-    """DDB 模式下共享记录由 write_share_record 落库，不再维护 S3 收件箱。"""
-
-
 # ---------------------------------------------------------------------------
 # 鉴权
 # ---------------------------------------------------------------------------
@@ -1365,7 +1361,6 @@ FRONTMATTER_ORDER = (
     "category",
     "tags",
     "lang",
-    "visibility",
     "public_token",
     "version",
     "created_at",
@@ -1462,7 +1457,6 @@ def build_frontmatter(
     category_path: str,
     tags: Sequence[str],
     lang: str,
-    visibility: str,
     public_token: str | None,
     version: int,
     created_at: int,
@@ -1479,7 +1473,6 @@ def build_frontmatter(
         "category": category_path,
         "tags": list(tags),
         "lang": lang,
-        "visibility": visibility,
         "public_token": public_token,
         "version": int(version),
         "created_at": int(created_at),
@@ -1546,7 +1539,6 @@ def get_trashed_note(owner_uuid: str, note_id: str) -> tuple[dict[str, Any], str
 
 
 def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None) -> dict[str, Any]:
-    visibility = str(frontmatter.get("visibility") or "private")
     token = frontmatter.get("public_token")
     category_path = str(frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path", ""))
     slug = str(frontmatter.get("slug") or pointer.get("slug") or "")
@@ -1559,7 +1551,6 @@ def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Map
         "key": str(pointer.get("key") or note_key(owner_uuid, category_path, slug)),
         "tags": list(frontmatter.get("tags") or []),
         "lang": str(frontmatter.get("lang") or "unknown"),
-        "visibility": visibility,
         "state": state or const.TARGET_ACTIVE,
         "version": int(frontmatter.get("version") or 1),
         "created_at": int(frontmatter.get("created_at") or 0),
@@ -1765,16 +1756,6 @@ def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool =
     return None, None
 
 
-def refresh_share_index(owner_uuid: str) -> None:
-    """DDB 模式下共享索引由共享表查询承载，无需刷新 S3 索引。"""
-
-
-def upsert_share_inbox(row: Mapping[str, Any]) -> None:
-    """DDB 模式下共享记录即共享表项，无需维护 S3 收件箱。"""
-
-
-def mark_inbox_revoked(share_id: str, revoked_at: int) -> None:
-    """DDB 模式下撤销状态写在共享表项上，无需同步 S3 收件箱。"""
 
 
 # ---------------------------------------------------------------------------
@@ -2513,7 +2494,7 @@ def search_score(fields: Mapping[tuple[str, str], int]) -> int:
 
 
 # ---------------------------------------------------------------------------
-# 全局公开索引 public_index/（只收 visibility=public 的笔记倒排）
+# 全局公开索引 public_index/（只收有公开链接 token 的笔记倒排）
 # ---------------------------------------------------------------------------
 
 

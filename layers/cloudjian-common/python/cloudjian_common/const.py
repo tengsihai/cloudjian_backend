@@ -61,7 +61,6 @@ DEFAULT_SLUG = "未命名笔记"
 USERS = "users/"
 REGISTRY = "users/_registry.msgpack"
 SHARE_INBOX = "users/_share_inbox.msgpack"
-TEAM_CONFIG = "users/_team_config.json"
 WEB = "web/"
 PUBLINKS = "publinks/"
 PUBLINK_OWNERS = "publinks/_owners/"
@@ -182,7 +181,6 @@ ERRORS: dict[str, tuple[int, str]] = {
     "NOTE_NOT_FOUND": (404, "笔记不存在或已删除"),
     "NOTE_CONFLICT": (412, "笔记已被他人修改，请处理冲突后再保存"),
     "NOTE_MOVE_SAME_DIR": (400, "笔记已在该笔记本中"),
-    "NOTE_VISIBILITY_FORBIDDEN": (400, "团队已开启强制私有，无法公开"),
     "NOTE_ROLLBACK_FORBIDDEN": (403, "没有回滚权限"),
     "DELETE_CONFLICT": (409, "笔记已被删除，无法继续操作"),
     "PUBLIC_NOTE_NOT_FOUND": (404, "链接无效或已失效"),
@@ -250,9 +248,6 @@ ERRORS: dict[str, tuple[int, str]] = {
     "PASSWORD_UNCHANGED": (400, "新密码不能与旧密码相同"),
     "PREVIOUS_PASSWORD_WRONG": (400, "旧密码不正确"),
     "COGNITO_ERROR": (500, "账号服务异常，请重试"),
-    "TEAM_CONFIG_NOT_FOUND": (404, "团队配置不存在"),
-    "TEAM_CONFIG_FIELD_INVALID": (400, "团队配置项不合法"),
-    "TEAM_CONFIG_CONFLICT": (409, "团队配置已被修改，请刷新"),
     # 导出与任务
     "EXPORT_SCOPE_INVALID": (400, "导出范围不合法"),
     "EXPORT_SCOPE_AMBIGUOUS": (400, "导出范围不明确"),

@@ -102,7 +102,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             common.revoke_publink(owner_uuid, str(token))
             _write_owner_index(owner_uuid, str(token), note_id, False)
         new_fm["public_token"] = None
-        new_fm["visibility"] = "private"
         new_fm["updated_at"] = common.now_ms()
         new_fm["updated_by"] = user_uuid
         document = common.render_document(new_fm, body_text)
@@ -140,7 +139,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     expires_at = _expires_at(str(expires_in))
     _write_publink(owner_uuid, note_id, token, expires_at)
     new_fm["public_token"] = token
-    new_fm["visibility"] = "private"
     new_fm["updated_at"] = common.now_ms()
     new_fm["updated_by"] = user_uuid
     document = common.render_document(new_fm, body_text)

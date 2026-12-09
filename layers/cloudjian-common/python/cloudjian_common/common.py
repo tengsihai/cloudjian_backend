@@ -1634,7 +1634,7 @@ def share_access_detail(
 ) -> dict[str, Any]:
     """返回命中的共享详情：level / share_id / revoked / target_type / target_dir。
 
-    level=owner 表示本人；None 表示无授权。revoked=True 表示存在匹配但已撤销的共享。
+    level=owner 表示笔记归当前用户所有；None 表示无授权。revoked=True 表示存在匹配但已撤销的共享。
     """
     if caller_uuid == owner_uuid:
         return {"level": "owner", "share_id": None, "revoked": False, "target_type": None, "target_dir": None}

@@ -60,7 +60,7 @@ def _prepare_note(owner_uuid: str, note_id: str, zip_mode: bool) -> tuple[str, l
 
 
 def _selected_note_ids(user_uuid: str, values: Any) -> list[str]:
-    """校验多选导出：逐个确认存在、属于本人且未删除，去重后返回。"""
+    """校验多选导出：逐个确认存在、属于当前用户且未删除，去重后返回。"""
     if not isinstance(values, list) or not values:
         raise common.ApiError(400, "EXPORT_SCOPE_INVALID")
     note_ids: list[str] = []

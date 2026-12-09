@@ -107,7 +107,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if not terms:
         raise common.ApiError(400, "SEARCH_QUERY_TOO_SHORT")
 
-    # 搜索范围固定：本人 + 有效共享（读各 owner 的 search/）+ 全局 public_index（公开）
+    # 搜索范围固定：当前用户与有效共享（读各 owner 的 search/）+ 全局 public_index（公开）
     grants_by_owner = _shared_grants(user_uuid)
     public_links = _public_links()
     owners: set[str] = {user_uuid} | set(grants_by_owner)
@@ -155,7 +155,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                         "public_token": None,
                     }
                 else:
-                    # 公开结果只走全局 public_index（见下方独立分支），owner 前缀只读本人 + 共享
+                    # 公开结果只走全局 public_index（见下方独立分支），owner 前缀只读当前用户前缀与共享前缀
                     continue
             candidates[note_id] = (row, owner_uuid, origin, None if origin == "own" else _owner_name(owner_uuid), access)
             scores[note_id] = common.search_score(fields)

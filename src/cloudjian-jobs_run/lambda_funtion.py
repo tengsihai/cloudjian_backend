@@ -549,6 +549,7 @@ def _purge_note_ids(owner: str, job: Mapping[str, Any]) -> list[str]:
 def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
     freed = 0
     active_body = ""
+    active_fm: dict[str, Any] = {}
     pointer = common.get_note_map(owner, note_id)
     if pointer and pointer.get("state") == const.TARGET_ACTIVE:
         obj = common.get_object(str(pointer.get("key") or ""), missing_ok=True)
@@ -603,6 +604,9 @@ def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
         except Exception:  # noqa: BLE001
             body_text = ""
     body_text = body_text or active_body
+    public_token = str(purge_fm.get("public_token") or active_fm.get("public_token") or "")
+    if public_token:
+        common.revoke_publink(owner, public_token)
     refs = refs_doc.setdefault("refs", {})
     for asset_id in dict.fromkeys(common.asset_placeholders(body_text)):
         note_ids = [str(value) for value in (refs.get(asset_id) or []) if value != note_id]

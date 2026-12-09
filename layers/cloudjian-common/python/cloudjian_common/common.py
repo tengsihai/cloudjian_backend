@@ -2187,7 +2187,7 @@ def asset_public_url(owner_uuid: str, meta: Mapping[str, Any]) -> str | None:
 
 
 def asset_url_for_meta(owner_uuid: str, meta: Mapping[str, Any]) -> str:
-    return cdn_url(str(meta.get("storage_key") or ""))
+    return asset_public_url(owner_uuid, meta) or ""
 
 
 def asset_key_matches(owner_uuid: str, note_id: str, asset_id: str, filename: str, key: str) -> bool:

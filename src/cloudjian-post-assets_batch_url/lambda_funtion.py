@@ -57,12 +57,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if not meta or meta.get("state") != "active":
             failed.append({"asset_id": asset_id, "code": "ASSET_NOT_FOUND"})
             continue
-        if meta.get("visibility") == "public":
-            url = common.asset_public_url(owner_uuid, meta) or common.asset_url_for_meta(owner_uuid, meta)
-            expires_at = now + 365 * const.MS_PER_DAY
-        else:
-            url = common.asset_url_for_meta(owner_uuid, meta)
-            expires_at = now + const.ASSET_PRESIGN_SEC * 1000
+        url = common.asset_public_url(owner_uuid, meta) or common.asset_url_for_meta(owner_uuid, meta)
+        expires_at = now + 365 * const.MS_PER_DAY
         items.append({"asset_id": asset_id, "url": url, "expires_at": expires_at})
 
     if not items:

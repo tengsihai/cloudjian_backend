@@ -47,6 +47,8 @@ def dir_item_from_meta(
         "name": name,
         "parent_path": parent_path,
         "description": meta.get("description"),
+        "icon": meta.get("icon"),
+        "deleted_by": meta.get("deleted_by"),
         "created_at": _int(meta.get("created_at")),
         "updated_at": _int(meta.get("updated_at")),
         "created_by": meta.get("created_by"),
@@ -72,6 +74,8 @@ def dir_meta_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
             "path": str(item.get("path") or ""),
             "name": str(item.get("name") or ""),
             "description": item.get("description"),
+            "icon": item.get("icon"),
+            "deleted_by": item.get("deleted_by"),
             "created_at": _int(item.get("created_at")),
             "updated_at": _int(item.get("updated_at")),
             "created_by": item.get("created_by"),
@@ -510,55 +514,6 @@ def put_profile_item(
     expected_version: int | None = None,
 ) -> bool:
     kwargs: dict[str, Any] = {"Item": profile_item_from_doc(user_uuid, profile)}
-    if expected_version is None:
-        kwargs["ConditionExpression"] = "attribute_not_exists(pk)"
-    else:
-        kwargs["ConditionExpression"] = "#v = :v"
-        kwargs["ExpressionAttributeNames"] = {"#v": "version"}
-        kwargs["ExpressionAttributeValues"] = {":v": expected_version}
-    try:
-        _table_for(const.ENV_USERS_TABLE).put_item(**kwargs)
-        return True
-    except ClientError as exc:
-        code = str((exc.response or {}).get("Error", {}).get("Code") or "")
-        if code == "ConditionalCheckFailedException":
-            return False
-        raise
-
-
-def team_config_item_from_doc(config: Mapping[str, Any]) -> dict[str, Any]:
-    item = {
-        "pk": "TEAM#CONFIG",
-        "sk": _META_SK,
-        "schema_version": const.SCHEMA_VERSION,
-        "default_note_visibility": config.get("default_note_visibility"),
-        "force_private": bool(config.get("force_private")),
-        "version": config.get("version"),
-        "updated_at": config.get("updated_at"),
-        "updated_by": config.get("updated_by"),
-    }
-    return _drop_none(item)
-
-
-def get_team_config_item(consistent: bool = True) -> dict[str, Any] | None:
-    response = _table_for(const.ENV_USERS_TABLE).get_item(
-        Key={"pk": "TEAM#CONFIG", "sk": _META_SK},
-        ConsistentRead=consistent,
-    )
-    item = response.get("Item")
-    if not isinstance(item, dict):
-        return None
-    return _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
-
-
-def delete_team_config_item() -> None:
-    _table_for(const.ENV_USERS_TABLE).delete_item(
-        Key={"pk": "TEAM#CONFIG", "sk": _META_SK}
-    )
-
-
-def put_team_config_item(config: Mapping[str, Any], expected_version: int | None = None) -> bool:
-    kwargs: dict[str, Any] = {"Item": team_config_item_from_doc(config)}
     if expected_version is None:
         kwargs["ConditionExpression"] = "attribute_not_exists(pk)"
     else:

@@ -7,10 +7,11 @@ from typing import Any, Mapping
 from cloudjian_common import common, const
 
 
-def _trash_document(frontmatter: Mapping[str, Any], body: str, now: int) -> str:
+def _trash_document(frontmatter: Mapping[str, Any], body: str, now: int, deleted_by: str) -> str:
     trashed = dict(frontmatter)
     trashed["trashed_at"] = now
-    trashed["purge_after"] = now + const.RETENTION_MS
+    trashed["purge_after"] = now + const.TRASH_RETENTION_MS
+    trashed["deleted_by"] = deleted_by
     trashed["original_category"] = str(frontmatter.get("category") or "")
     trashed["original_slug"] = str(frontmatter.get("slug") or "")
     return common.render_document(trashed, body)
@@ -91,7 +92,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     now = common.now_ms()
     common.put_bytes(
         common.trash_key(owner_uuid, note_id),
-        _trash_document(frontmatter, body, now).encode("utf-8"),
+        _trash_document(frontmatter, body, now, caller_uuid).encode("utf-8"),
         const.MARKDOWN_CONTENT_TYPE,
         if_none_match=True,
         tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D},

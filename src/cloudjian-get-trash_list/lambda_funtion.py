@@ -12,7 +12,7 @@ def _days_left(purge_after: int | None, now: int) -> int:
     if not purge_after:
         return 0
     days = math.ceil((int(purge_after) - now) / const.MS_PER_DAY)
-    return max(0, min(const.RETENTION_DAYS, int(days)))
+    return max(0, min(const.TRASH_RETENTION_DAYS, int(days)))
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -53,7 +53,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         full_path = f"{category}/{slug}" if category else str(slug)
         purge_after = frontmatter.get("purge_after")
         if purge_after is None and frontmatter.get("trashed_at"):
-            purge_after = int(frontmatter["trashed_at"]) + const.RETENTION_MS
+            purge_after = int(frontmatter["trashed_at"]) + const.TRASH_RETENTION_MS
         entries.append(
             {
                 "type": "note",
@@ -61,6 +61,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 "name": str(slug),
                 "note_id": frontmatter.get("note_id") or key.rsplit("/", 1)[-1][:-3],
                 "deleted_at": int(frontmatter.get("trashed_at") or 0),
+                "deleted_by": str(frontmatter.get("deleted_by") or ""),
                 "purge_after": int(purge_after or 0),
             }
         )
@@ -76,6 +77,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 "name": dir_path.rsplit("/", 1)[-1],
                 "note_id": None,
                 "deleted_at": int(value.get("trashed_at") or 0),
+                "deleted_by": str(value.get("deleted_by") or ""),
                 "purge_after": int(value.get("purge_after") or 0),
             }
         )
@@ -97,10 +99,18 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                     "name": parts[index - 1],
                     "note_id": None,
                     "deleted_at": entry.get("deleted_at") or 0,
+                    "deleted_by": entry.get("deleted_by") or "",
                     "purge_after": entry.get("purge_after") or 0,
                 }
             )
     entries.extend(synthetic)
+
+    operator_names: dict[str, str] = {}
+    for value in {str(entry.get("deleted_by") or "") for entry in entries}:
+        if not value:
+            continue
+        row = common.registry_row(value) or {}
+        operator_names[value] = str(row.get("username") or "")
 
     if depth == 0:
         common.attach_log(event, depth=depth, path_depth=len(path.split("/")) if path else 0, items=0, total=note_total, corrupt=corrupt)
@@ -136,6 +146,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 "name": entry["name"],
                 "note_id": entry["note_id"],
                 "deleted_at": entry["deleted_at"],
+                "operator_name": operator_names.get(str(entry.get("deleted_by") or ""), ""),
                 "days_left": _days_left(entry.get("purge_after"), now),
                 "has_children": bool(has_children),
             }

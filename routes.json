@@ -163,7 +163,7 @@
       "folder": "cloudjian-delete-dirs_delete",
       "auth": "JWT",
       "job_types": [
-        "trash_dir"
+        "delete_dir"
       ],
       "worker": false
     },

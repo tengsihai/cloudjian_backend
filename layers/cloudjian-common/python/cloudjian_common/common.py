@@ -19,6 +19,7 @@ import re
 import secrets
 import time
 import unicodedata
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -384,7 +385,7 @@ def parse_query(event: Mapping[str, Any], code: str = "NOTE_QUERY_INVALID") -> d
         if len(values) != 1:
             raise ApiError(400, code)
         result[key] = values[0]
-    # 兼容直接调用（测试/控制台）时只给了 queryStringParameters
+    # 直接调用（测试/控制台）时只给 queryStringParameters 也支持
     if not pairs and event.get("queryStringParameters"):
         for key, value in (event.get("queryStringParameters") or {}).items():
             result[str(key)] = "" if value is None else str(value)
@@ -609,10 +610,6 @@ def user_key(user_uuid: str, relative: str) -> str:
     return f"{user_prefix(user_uuid)}{relative.lstrip('/')}"
 
 
-def note_map_key(user_uuid: str, note_id: str) -> str:
-    return user_key(user_uuid, f"{const.NOTE_MAP}{note_id}.json")
-
-
 def note_key(user_uuid: str, category_path: str, slug: str) -> str:
     relative = f"{const.NOTES}{category_path}/{slug}.md" if category_path else f"{const.NOTES}{slug}.md"
     return user_key(user_uuid, relative)
@@ -668,9 +665,8 @@ def asset_meta_key(user_uuid: str, asset_id: str) -> str:
     return user_key(user_uuid, f"{const.ASSETS_BY_ASSET}{asset_id}/_meta.json")
 
 
-def asset_object_key(user_uuid: str, visibility: str, note_id: str, asset_id: str, filename: str) -> str:
-    zone = const.ASSETS_PUBLIC if visibility == "public" else const.ASSETS_PRIVATE
-    return user_key(user_uuid, f"{zone}{note_id}/{asset_id}/{filename}")
+def asset_object_key(user_uuid: str, note_id: str, asset_id: str, filename: str) -> str:
+    return user_key(user_uuid, f"{const.ASSETS_PUBLIC}{note_id}/{asset_id}/{filename}")
 
 
 def asset_trash_key(user_uuid: str, note_id: str, asset_id: str, filename: str) -> str:
@@ -1188,23 +1184,53 @@ _IP_REGION_RULES: tuple[tuple[str, str], ...] = (
 
 _PRIVATE_PREFIXES = ("10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
 
+_IP_REGION_CACHE: dict[str, str] = {}
+_IP_REGION_TIMEOUT = 1.2
+
+
+def _lookup_public_region(ip: str) -> str:
+    """公开 IP 归属地：ipwho.is，短超时 + 进程内缓存；失败返回未知地区。"""
+    cached = _IP_REGION_CACHE.get(ip)
+    if cached:
+        return cached
+    try:
+        url = f"https://ipwho.is/{quote(ip)}?lang=zh-CN"
+        request = urllib.request.Request(url, headers={"User-Agent": "CloudJian/1.0"})
+        with urllib.request.urlopen(request, timeout=_IP_REGION_TIMEOUT) as response:
+            data = json.loads(response.read(4096).decode("utf-8", "replace"))
+        if not isinstance(data, dict) or not data.get("success"):
+            return "未知地区"
+        country = str(data.get("country") or "").strip()
+        region = str(data.get("region") or "").strip()
+        city = str(data.get("city") or "").strip()
+        if not country:
+            return "未知地区"
+        detail = city or region
+        location = f"{country} · {detail}" if detail and detail != country else country
+    except Exception:  # noqa: BLE001 - 归属地只作展示，网络失败不影响主流程
+        return "未知地区"
+    if len(_IP_REGION_CACHE) >= 256:
+        _IP_REGION_CACHE.clear()
+    _IP_REGION_CACHE[ip] = location
+    return location
+
 
 def region_of_ip(ip: str | None) -> str:
-    """离线 IP 归属地：只覆盖演示网段与内网，未命中返回「未知地区」。
+    """IP 归属地：本机/内网即时判断，公开 IP 调 ipwho.is 查询。
 
-    服务端不做外部地理查询；该值只作展示，不能用于安全判定。
+    结果只作展示，不能用于安全判定；查询失败返回「未知地区」。
     """
     value = str(ip or "").strip()
     if not value:
         return "未知地区"
     if value in ("127.0.0.1", "::1"):
         return "本机"
-    if value.startswith(_PRIVATE_PREFIXES):
+    if value.startswith(_PRIVATE_PREFIXES) or value.lower().startswith(("fc", "fd", "fe80:")):
         return "内网"
     for prefix, region in _IP_REGION_RULES:
         if value.startswith(prefix):
             return region
-    return "未知地区"
+    return _lookup_public_region(value)
 
 
 def client_app(event: Mapping[str, Any]) -> str:
@@ -1249,7 +1275,7 @@ def _upsert_access_log(
 def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip: str | None = None) -> None:
     """把 AccessToken 的 iat 与来源 IP 记为最近登录，并追加一条访问记录。
 
-    iat 前进时写一次；同一 iat 但注册表里还没有 IP 时补写一次（兼容先上时间、后上 IP 的过渡）。
+    iat 前进时写一次；同一 iat 但注册表里还没有 IP 时补写一次。
     同一会话的后续请求 iat 不变且已有 IP，不再写。写失败只记日志，不阻断本次请求。
     """
     try:
@@ -1286,10 +1312,6 @@ def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -
         else ddbx.scan_all_shares()
     )
     return [row for row in rows if row.get("status") == const.TARGET_ACTIVE]
-
-
-def write_share_inbox(rows: Sequence[Mapping[str, Any]]) -> None:
-    """DDB 模式下共享记录由 write_share_record 落库，不再维护 S3 收件箱。"""
 
 
 # ---------------------------------------------------------------------------
@@ -1365,7 +1387,6 @@ FRONTMATTER_ORDER = (
     "category",
     "tags",
     "lang",
-    "visibility",
     "public_token",
     "version",
     "created_at",
@@ -1462,7 +1483,6 @@ def build_frontmatter(
     category_path: str,
     tags: Sequence[str],
     lang: str,
-    visibility: str,
     public_token: str | None,
     version: int,
     created_at: int,
@@ -1479,7 +1499,6 @@ def build_frontmatter(
         "category": category_path,
         "tags": list(tags),
         "lang": lang,
-        "visibility": visibility,
         "public_token": public_token,
         "version": int(version),
         "created_at": int(created_at),
@@ -1546,7 +1565,6 @@ def get_trashed_note(owner_uuid: str, note_id: str) -> tuple[dict[str, Any], str
 
 
 def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None) -> dict[str, Any]:
-    visibility = str(frontmatter.get("visibility") or "private")
     token = frontmatter.get("public_token")
     category_path = str(frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path", ""))
     slug = str(frontmatter.get("slug") or pointer.get("slug") or "")
@@ -1559,13 +1577,12 @@ def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Map
         "key": str(pointer.get("key") or note_key(owner_uuid, category_path, slug)),
         "tags": list(frontmatter.get("tags") or []),
         "lang": str(frontmatter.get("lang") or "unknown"),
-        "visibility": visibility,
         "state": state or const.TARGET_ACTIVE,
         "version": int(frontmatter.get("version") or 1),
         "created_at": int(frontmatter.get("created_at") or 0),
         "updated_at": int(frontmatter.get("updated_at") or 0),
         "trashed_at": trashed_at,
-        "purge_after": (int(trashed_at) + const.RETENTION_MS) if trashed_at else None,
+        "purge_after": (int(trashed_at) + const.TRASH_RETENTION_MS) if trashed_at else None,
         "size_bytes": int(size_bytes),
         "content_sha256": str(frontmatter.get("content_sha256") or ""),
         "has_public_token": bool(token) if has_public_token is None else has_public_token,
@@ -1648,7 +1665,7 @@ def share_access_detail(
 ) -> dict[str, Any]:
     """返回命中的共享详情：level / share_id / revoked / target_type / target_dir。
 
-    level=owner 表示本人；None 表示无授权。revoked=True 表示存在匹配但已撤销的共享。
+    level=owner 表示笔记归当前用户所有；None 表示无授权。revoked=True 表示存在匹配但已撤销的共享。
     """
     if caller_uuid == owner_uuid:
         return {"level": "owner", "share_id": None, "revoked": False, "target_type": None, "target_dir": None}
@@ -1765,16 +1782,6 @@ def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool =
     return None, None
 
 
-def refresh_share_index(owner_uuid: str) -> None:
-    """DDB 模式下共享索引由共享表查询承载，无需刷新 S3 索引。"""
-
-
-def upsert_share_inbox(row: Mapping[str, Any]) -> None:
-    """DDB 模式下共享记录即共享表项，无需维护 S3 收件箱。"""
-
-
-def mark_inbox_revoked(share_id: str, revoked_at: int) -> None:
-    """DDB 模式下撤销状态写在共享表项上，无需同步 S3 收件箱。"""
 
 
 # ---------------------------------------------------------------------------
@@ -1854,7 +1861,6 @@ def ensure_ancestor_dirs(owner_uuid: str, category_path: str, created_by: str | 
             "created_at": now,
             "updated_at": now,
             "created_by": created_by or owner_uuid,
-            "shared_with": None,
         }
         try:
             write_dir_meta(owner_uuid, ancestor, meta, if_none_match=True)
@@ -2071,7 +2077,7 @@ def dir_job_conflict(owner_uuid: str, category_path: str, include_self: bool = T
     if not include_self and paths:
         paths = paths[:-1]
     for path in paths:
-        for job_type in ("move_dir", "trash_dir"):
+        for job_type in ("move_dir", "trash_dir", "delete_dir"):
             found = find_lock(owner_uuid, lock_key(job_type, path))
             if found:
                 return found
@@ -2212,15 +2218,11 @@ def asset_public_url(owner_uuid: str, meta: Mapping[str, Any]) -> str | None:
 
 
 def asset_url_for_meta(owner_uuid: str, meta: Mapping[str, Any]) -> str:
-    visibility = str(meta.get("visibility") or "private")
-    storage_key = str(meta.get("storage_key") or "")
-    if visibility == "public":
-        return cdn_url(storage_key)
-    return presign_get(storage_key, const.ASSET_PRESIGN_SEC)
+    return asset_public_url(owner_uuid, meta) or ""
 
 
-def asset_key_matches(owner_uuid: str, note_id: str, asset_id: str, filename: str, key: str, visibility: str) -> bool:
-    expected = asset_object_key(owner_uuid, visibility, note_id, asset_id, filename)
+def asset_key_matches(owner_uuid: str, note_id: str, asset_id: str, filename: str, key: str) -> bool:
+    expected = asset_object_key(owner_uuid, note_id, asset_id, filename)
     return key == expected
 
 
@@ -2513,7 +2515,7 @@ def search_score(fields: Mapping[tuple[str, str], int]) -> int:
 
 
 # ---------------------------------------------------------------------------
-# 全局公开索引 public_index/（只收 visibility=public 的笔记倒排）
+# 全局公开索引 public_index/（只收有公开链接 token 的笔记倒排）
 # ---------------------------------------------------------------------------
 
 

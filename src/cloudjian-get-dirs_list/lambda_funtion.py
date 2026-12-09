@@ -1,6 +1,6 @@
 """GET /dirs —— 笔记本列表（cloudjian-dirs-list-api）。
 
-scope=mine：本人索引推导的树。
+scope=mine：当前用户的笔记索引推导的树。
 scope=shared：不传 path 回共享根与 note 级共享条目；传 path + share_id 展开 owner 的真实子树。
 所有条目统一带 relative_path / share_root_name / share_id / owner_name / level。
 """
@@ -50,6 +50,7 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
             {
                 "path": dir_path,
                 "name": _basename(dir_path),
+                "icon": meta.get("icon"),
                 "title": None,
                 "type": "dir",
                 "note_id": None,

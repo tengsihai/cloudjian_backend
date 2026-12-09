@@ -22,6 +22,8 @@ MAX_RESP_BYTES = 6 * 1024 * 1024
 # 时间
 MS_PER_SEC = 1000
 MS_PER_DAY = 86_400_000
+TRASH_RETENTION_DAYS = 14
+TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * MS_PER_DAY
 RETENTION_DAYS = 30
 RETENTION_MS = RETENTION_DAYS * MS_PER_DAY
 VERSION_MERGE_WINDOW_MS = 10 * 60 * 1000
@@ -59,9 +61,6 @@ DEFAULT_SLUG = "未命名笔记"
 # 对象 key 前缀（相对 users/{user_uuid}/）
 # ---------------------------------------------------------------------------
 USERS = "users/"
-REGISTRY = "users/_registry.msgpack"
-SHARE_INBOX = "users/_share_inbox.msgpack"
-TEAM_CONFIG = "users/_team_config.json"
 WEB = "web/"
 PUBLINKS = "publinks/"
 PUBLINK_OWNERS = "publinks/_owners/"
@@ -69,13 +68,11 @@ PUBLIC_INDEX = "public_index/"
 EXPORTS = "exports/"
 
 PROFILE = "profile.json"
-NOTE_MAP = "note_map/"
 NOTES = "notes/"
 TRASH = "trash/"
 VERSIONS = "versions/"
 ASSETS = "assets/"
 ASSETS_PUBLIC = "assets/public/"
-ASSETS_PRIVATE = "assets/private/"
 ASSETS_BY_ASSET = "assets/by_asset/"
 ASSETS_REFS = "assets/_refs.msgpack"
 ASSETS_TRASH = "assets/_trash/"
@@ -97,6 +94,7 @@ TAG_RETENTION_1D = "1d"
 JOB_TYPES = (
     "move_dir",
     "trash_dir",
+    "delete_dir",
     "restore_dir",
     "purge_note",
     "purge_notes",
@@ -182,7 +180,6 @@ ERRORS: dict[str, tuple[int, str]] = {
     "NOTE_NOT_FOUND": (404, "笔记不存在或已删除"),
     "NOTE_CONFLICT": (412, "笔记已被他人修改，请处理冲突后再保存"),
     "NOTE_MOVE_SAME_DIR": (400, "笔记已在该笔记本中"),
-    "NOTE_VISIBILITY_FORBIDDEN": (400, "团队已开启强制私有，无法公开"),
     "NOTE_ROLLBACK_FORBIDDEN": (403, "没有回滚权限"),
     "DELETE_CONFLICT": (409, "笔记已被删除，无法继续操作"),
     "PUBLIC_NOTE_NOT_FOUND": (404, "链接无效或已失效"),
@@ -208,6 +205,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "DIR_PARAM_INVALID": (400, "参数不合法"),
     "DIR_NAME_INVALID": (400, "笔记本名不合法"),
     "DIR_DESCRIPTION_INVALID": (400, "笔记本备注不合法"),
+    "DIR_ICON_INVALID": (400, "笔记本图标不合法"),
     "DIR_NOT_FOUND": (404, "笔记本不存在"),
     "DIR_EXISTS": (409, "笔记本已存在"),
     "DIR_FORBIDDEN": (403, "没有该笔记本的操作权限"),
@@ -250,9 +248,6 @@ ERRORS: dict[str, tuple[int, str]] = {
     "PASSWORD_UNCHANGED": (400, "新密码不能与旧密码相同"),
     "PREVIOUS_PASSWORD_WRONG": (400, "旧密码不正确"),
     "COGNITO_ERROR": (500, "账号服务异常，请重试"),
-    "TEAM_CONFIG_NOT_FOUND": (404, "团队配置不存在"),
-    "TEAM_CONFIG_FIELD_INVALID": (400, "团队配置项不合法"),
-    "TEAM_CONFIG_CONFLICT": (409, "团队配置已被修改，请刷新"),
     # 导出与任务
     "EXPORT_SCOPE_INVALID": (400, "导出范围不合法"),
     "EXPORT_SCOPE_AMBIGUOUS": (400, "导出范围不明确"),

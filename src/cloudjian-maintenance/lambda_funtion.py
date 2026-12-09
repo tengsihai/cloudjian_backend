@@ -107,13 +107,63 @@ EXPECTED_FUNCTIONS = [
 ]
 
 
+def _queue_expired_trash_purges() -> dict[str, int]:
+    """回收站超过 14 天的笔记交给 purge_notes 任务彻底删除。"""
+    now = common.now_ms()
+    users = 0
+    notes = 0
+    for row in common.read_registry() or []:
+        owner = str(row.get("user_uuid") or "")
+        if not owner:
+            continue
+        expired: list[str] = []
+        for item in common.list_all(common.user_key(owner, const.TRASH)):
+            key = item["key"]
+            if not key.endswith(".md"):
+                continue
+            obj = common.get_object(key, missing_ok=True)
+            if obj is None:
+                continue
+            try:
+                frontmatter, _body = common.document_from_bytes(obj["body"])
+            except Exception:  # noqa: BLE001
+                continue
+            note_id = str(frontmatter.get("note_id") or key.rsplit("/", 1)[-1][:-3])
+            purge_after = int(frontmatter.get("purge_after") or 0)
+            trashed_at = int(frontmatter.get("trashed_at") or 0)
+            if not purge_after and trashed_at:
+                purge_after = trashed_at + const.TRASH_RETENTION_MS
+            if purge_after and purge_after <= now:
+                expired.append(note_id)
+        if not expired:
+            continue
+        job = common.create_job(owner, "purge_notes", {"kind": "notes", "note_ids": expired}, len(expired))
+        job_id = str(job["job_id"])
+        busy = common.acquire_lock(owner, "trash_ops", job_id)
+        if busy:
+            common.delete_job(owner, job_id)
+            continue
+        try:
+            common.invoke_job_worker(job_id, "start", owner)
+        except Exception:  # noqa: BLE001
+            common.delete_job(owner, job_id)
+            common.release_lock(owner, "trash_ops", job_id)
+            continue
+        users += 1
+        notes += len(expired)
+    return {"users": users, "notes": notes}
+
+
 def _daily_reconcile() -> dict[str, Any]:
     users = len(common.read_registry() or [])
     records = ddbx.scan_all_shares()
+    purge = _queue_expired_trash_purges()
     return {
         "users": users,
         "shares_indexed": len(records),
         "revoked_skipped": sum(1 for record in records if record.get("status") != const.TARGET_ACTIVE),
+        "trash_purge_users": purge["users"],
+        "trash_purge_notes": purge["notes"],
     }
 
 

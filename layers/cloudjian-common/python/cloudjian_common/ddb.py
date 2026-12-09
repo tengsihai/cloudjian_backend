@@ -120,8 +120,6 @@ def note_row_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
         "gsi_owner_sk",
         "gsi_category_pk",
         "gsi_category_sk",
-        "gsi_public_pk",
-        "gsi_public_sk",
         "title_fold",
     }
     row = {name: value for name, value in item.items() if name not in skip}

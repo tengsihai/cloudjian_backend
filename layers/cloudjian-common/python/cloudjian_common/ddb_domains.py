@@ -509,3 +509,87 @@ def put_profile_item(
         if code == "ConditionalCheckFailedException":
             return False
         raise
+
+
+# ---------------------------------------------------------------------------
+# 用户文件库 cloudjian-users（pk=USER#{uuid} / sk=FILE#{file_id}）
+# ---------------------------------------------------------------------------
+
+
+def file_item_from_doc(owner_uuid: str, file: Mapping[str, Any]) -> dict[str, Any]:
+    file_id = str(file.get("file_id") or "")
+    return _drop_none(
+        {
+            "pk": f"USER#{owner_uuid}",
+            "sk": f"FILE#{file_id}",
+            "schema_version": const.SCHEMA_VERSION,
+            "file_id": file_id,
+            "owner_uuid": owner_uuid,
+            "filename": file.get("filename"),
+            "size": file.get("size"),
+            "content_type": file.get("content_type"),
+            "storage_key": file.get("storage_key"),
+            "created_at": file.get("created_at"),
+        }
+    )
+
+
+def put_file_item(owner_uuid: str, file: Mapping[str, Any]) -> None:
+    item = file_item_from_doc(owner_uuid, file)
+    # 反向项让任意登录用户都能按 file_id 取到元数据；文件链接只要求登录。
+    reverse = {**item, "pk": f"FILE#{item.get('file_id')}", "sk": "META"}
+    table = _table_for(const.ENV_USERS_TABLE)
+    table.meta.client.transact_write_items(
+        TransactItems=[
+            {"Put": {"TableName": table.name, "Item": item}},
+            {"Put": {"TableName": table.name, "Item": reverse}},
+        ]
+    )
+
+
+def get_file_item(file_id: str) -> dict[str, Any] | None:
+    response = _table_for(const.ENV_USERS_TABLE).get_item(
+        Key={"pk": f"FILE#{file_id}", "sk": "META"},
+        ConsistentRead=True,
+    )
+    item = response.get("Item")
+    if not isinstance(item, dict):
+        return None
+    return _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
+
+
+def query_file_items(owner_uuid: str) -> list[dict[str, Any]]:
+    table = _table_for(const.ENV_USERS_TABLE)
+    kwargs: dict[str, Any] = {
+        "KeyConditionExpression": Key("pk").eq(f"USER#{owner_uuid}") & Key("sk").begins_with("FILE#")
+    }
+    items: list[dict[str, Any]] = []
+    while True:
+        response = table.query(**kwargs)
+        items.extend(
+            _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
+            for item in response.get("Items") or []
+            if isinstance(item, dict)
+        )
+        last = response.get("LastEvaluatedKey")
+        if not last:
+            break
+        kwargs["ExclusiveStartKey"] = last
+    return items
+
+
+def delete_file_item(owner_uuid: str, file_id: str) -> None:
+    table = _table_for(const.ENV_USERS_TABLE)
+    table.meta.client.transact_write_items(
+        TransactItems=[
+            {"Delete": {"TableName": table.name, "Key": {"pk": f"USER#{owner_uuid}", "sk": f"FILE#{file_id}"}}},
+            {"Delete": {"TableName": table.name, "Key": {"pk": f"FILE#{file_id}", "sk": "META"}}},
+        ]
+    )
+
+
+def delete_all_file_items(owner_uuid: str) -> None:
+    for item in query_file_items(owner_uuid):
+        file_id = str(item.get("file_id") or "")
+        if file_id:
+            delete_file_item(owner_uuid, file_id)

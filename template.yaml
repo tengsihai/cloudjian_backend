@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
   cloudjian_backend —— 云笺后端 Lambda 工程。
-  47 个函数（45 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、
+  52 个函数（50 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、
   调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。
 
 Parameters:
@@ -1794,6 +1794,271 @@ Resources:
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref AssetsDeleteAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  FilesPresign:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-files-presign-api
+      CodeUri: src/cloudjian-post-files_presign/
+      Role: !Ref LambdaRoleArn
+
+  FilesPresignLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${FilesPresign}"
+      RetentionInDays: 30
+
+  FilesPresignVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref FilesPresign
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  FilesPresignAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref FilesPresign
+      FunctionVersion: !GetAtt FilesPresignVersion.Version
+      Name: !Ref LambdaAlias
+
+  FilesPresignIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-files-presign-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  FilesPresignRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /files/presign"
+      Target: !Sub "integrations/${FilesPresignIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  FilesPresignPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FilesPresignAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  FilesRegister:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-files-register-api
+      CodeUri: src/cloudjian-post-files_register/
+      Role: !Ref LambdaRoleArn
+
+  FilesRegisterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${FilesRegister}"
+      RetentionInDays: 30
+
+  FilesRegisterVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref FilesRegister
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  FilesRegisterAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref FilesRegister
+      FunctionVersion: !GetAtt FilesRegisterVersion.Version
+      Name: !Ref LambdaAlias
+
+  FilesRegisterIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-files-register-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  FilesRegisterRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /files/register"
+      Target: !Sub "integrations/${FilesRegisterIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  FilesRegisterPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FilesRegisterAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  FilesList:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-files-list-api
+      CodeUri: src/cloudjian-get-files_list/
+      Role: !Ref LambdaRoleArn
+
+  FilesListLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${FilesList}"
+      RetentionInDays: 30
+
+  FilesListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref FilesList
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  FilesListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref FilesList
+      FunctionVersion: !GetAtt FilesListVersion.Version
+      Name: !Ref LambdaAlias
+
+  FilesListIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-files-list-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  FilesListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /files"
+      Target: !Sub "integrations/${FilesListIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  FilesListPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FilesListAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  FilesUrl:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-files-url-api
+      CodeUri: src/cloudjian-get-files_url/
+      Role: !Ref LambdaRoleArn
+
+  FilesUrlLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${FilesUrl}"
+      RetentionInDays: 30
+
+  FilesUrlVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref FilesUrl
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  FilesUrlAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref FilesUrl
+      FunctionVersion: !GetAtt FilesUrlVersion.Version
+      Name: !Ref LambdaAlias
+
+  FilesUrlIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-files-url-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  FilesUrlRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /files/{file_id}/url"
+      Target: !Sub "integrations/${FilesUrlIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  FilesUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FilesUrlAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  FilesDelete:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-files-delete-api
+      CodeUri: src/cloudjian-delete-files_delete/
+      Role: !Ref LambdaRoleArn
+
+  FilesDeleteLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${FilesDelete}"
+      RetentionInDays: 30
+
+  FilesDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref FilesDelete
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  FilesDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref FilesDelete
+      FunctionVersion: !GetAtt FilesDeleteVersion.Version
+      Name: !Ref LambdaAlias
+
+  FilesDeleteIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-files-delete-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  FilesDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "DELETE /files/{file_id}"
+      Target: !Sub "integrations/${FilesDeleteIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  FilesDeletePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FilesDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"

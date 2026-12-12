@@ -29,6 +29,7 @@ VERSION_MERGE_WINDOW_MS = 10 * 60 * 1000
 JOB_EXPIRES_MS = 7 * MS_PER_DAY
 EXPORT_PRESIGN_SEC = 300
 ASSET_PRESIGN_SEC = 300
+FILE_PRESIGN_SEC = 300
 
 # 分页
 DEFAULT_PAGE_SIZE = 20
@@ -47,6 +48,7 @@ MAX_PATH_BYTES = 512
 MAX_FILENAME_LEN = 120
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_ASSET_BYTES = 10 * 1024 * 1024
+MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_ASSET_BATCH = 50
 MAX_PURGE_BATCH = 200
 MAX_VERSIONS = 50
@@ -66,6 +68,7 @@ EXPORTS = "exports/"
 NOTES = "notes/"
 TRASH = "trash/"
 VERSIONS = "versions/"
+FILES = "files/"
 ASSETS_PUBLIC = "assets/public/"
 ASSETS_BY_ASSET = "assets/by_asset/"
 ASSETS_REFS = "assets/_refs.msgpack"
@@ -211,6 +214,12 @@ ERRORS: dict[str, tuple[int, str]] = {
     "ASSET_BATCH_TOO_LARGE": (400, "批量超过上限（≤50）"),
     "ASSET_IN_USE": (409, "图片仍被笔记引用，无法删除"),
     "ASSET_PARAM_INVALID": (400, "参数不合法"),
+    "FILE_PARAM_INVALID": (400, "文件参数不合法"),
+    "FILE_TOO_LARGE": (413, "文件超过大小限制（50MB）"),
+    "FILE_NOT_UPLOADED": (400, "文件尚未上传完成"),
+    "FILE_KEY_MISMATCH": (400, "文件登记信息不匹配"),
+    "FILE_ALREADY_REGISTERED": (409, "文件已登记"),
+    "FILE_NOT_FOUND": (404, "文件不存在"),
     # 管理后台
     "USER_PARAM_INVALID": (400, "参数不合法"),
     "USER_INVALID": (400, "用户信息不合法"),

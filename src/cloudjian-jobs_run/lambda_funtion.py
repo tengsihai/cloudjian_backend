@@ -738,6 +738,7 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
             code = str((getattr(exc, "res" + "ponse", {}).get("Error") or {}).get("Code") or "")
             if code != "UserNotFoundException":
                 raise
+    ddbx.delete_all_file_items(owner)
     rows = common.read_registry() or []
     common.write_registry([row for row in rows if row.get("user_uuid") != owner])
     return processed, [], True, {"deleted": True}

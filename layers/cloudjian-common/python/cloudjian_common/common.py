@@ -624,6 +624,24 @@ def search_compaction_key(user_uuid: str) -> str:
     return user_key(user_uuid, const.SEARCH_COMPACTION)
 
 
+def files_prefix(user_uuid: str) -> str:
+    return user_key(user_uuid, const.FILES)
+
+
+def file_key(user_uuid: str, file_id: str, filename: str) -> str:
+    return user_key(user_uuid, f"{const.FILES}{file_id}/{filename}")
+
+
+def file_view(meta: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "file_id": str(meta.get("file_id") or ""),
+        "filename": str(meta.get("filename") or ""),
+        "size": int(meta.get("size") or 0),
+        "content_type": str(meta.get("content_type") or "application/octet-stream"),
+        "created_at": int(meta.get("created_at") or 0),
+    }
+
+
 def asset_meta_key(user_uuid: str, asset_id: str) -> str:
     return user_key(user_uuid, f"{const.ASSETS_BY_ASSET}{asset_id}/_meta.json")
 

@@ -559,14 +559,23 @@ def get_file_item(file_id: str) -> dict[str, Any] | None:
 
 
 def query_file_items(owner_uuid: str) -> list[dict[str, Any]]:
-    response = _table_for(const.ENV_USERS_TABLE).query(
-        KeyConditionExpression=Key("pk").eq(f"USER#{owner_uuid}") & Key("sk").begins_with("FILE#")
-    )
-    return [
-        _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
-        for item in response.get("Items") or []
-        if isinstance(item, dict)
-    ]
+    table = _table_for(const.ENV_USERS_TABLE)
+    kwargs: dict[str, Any] = {
+        "KeyConditionExpression": Key("pk").eq(f"USER#{owner_uuid}") & Key("sk").begins_with("FILE#")
+    }
+    items: list[dict[str, Any]] = []
+    while True:
+        response = table.query(**kwargs)
+        items.extend(
+            _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
+            for item in response.get("Items") or []
+            if isinstance(item, dict)
+        )
+        last = response.get("LastEvaluatedKey")
+        if not last:
+            break
+        kwargs["ExclusiveStartKey"] = last
+    return items
 
 
 def delete_file_item(owner_uuid: str, file_id: str) -> None:

@@ -536,15 +536,14 @@ def file_item_from_doc(owner_uuid: str, file: Mapping[str, Any]) -> dict[str, An
 
 def put_file_item(owner_uuid: str, file: Mapping[str, Any]) -> None:
     item = file_item_from_doc(owner_uuid, file)
-    table = _table_for(const.ENV_USERS_TABLE)
-    table.put_item(Item=item)
     # 反向项让任意登录用户都能按 file_id 取到元数据；文件链接只要求登录。
-    table.put_item(
-        Item={
-            **item,
-            "pk": f"FILE#{item.get('file_id')}",
-            "sk": "META",
-        }
+    reverse = {**item, "pk": f"FILE#{item.get('file_id')}", "sk": "META"}
+    table = _table_for(const.ENV_USERS_TABLE)
+    table.meta.client.transact_write_items(
+        TransactItems=[
+            {"Put": {"TableName": table.name, "Item": item}},
+            {"Put": {"TableName": table.name, "Item": reverse}},
+        ]
     )
 
 
@@ -572,8 +571,12 @@ def query_file_items(owner_uuid: str) -> list[dict[str, Any]]:
 
 def delete_file_item(owner_uuid: str, file_id: str) -> None:
     table = _table_for(const.ENV_USERS_TABLE)
-    table.delete_item(Key={"pk": f"USER#{owner_uuid}", "sk": f"FILE#{file_id}"})
-    table.delete_item(Key={"pk": f"FILE#{file_id}", "sk": "META"})
+    table.meta.client.transact_write_items(
+        TransactItems=[
+            {"Delete": {"TableName": table.name, "Key": {"pk": f"USER#{owner_uuid}", "sk": f"FILE#{file_id}"}}},
+            {"Delete": {"TableName": table.name, "Key": {"pk": f"FILE#{file_id}", "sk": "META"}}},
+        ]
+    )
 
 
 def delete_all_file_items(owner_uuid: str) -> None:

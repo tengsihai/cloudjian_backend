@@ -268,6 +268,46 @@
       "worker": false
     },
     {
+      "route_key": "POST /files/presign",
+      "function": "cloudjian-files-presign-api",
+      "folder": "cloudjian-post-files_presign",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /files/register",
+      "function": "cloudjian-files-register-api",
+      "folder": "cloudjian-post-files_register",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /files",
+      "function": "cloudjian-files-list-api",
+      "folder": "cloudjian-get-files_list",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /files/{file_id}/url",
+      "function": "cloudjian-files-url-api",
+      "folder": "cloudjian-get-files_url",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "DELETE /files/{file_id}",
+      "function": "cloudjian-files-delete-api",
+      "folder": "cloudjian-delete-files_delete",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
       "route_key": "GET /admin/users",
       "function": "cloudjian-admin-users-list-api",
       "folder": "cloudjian-get-admin_users_list",

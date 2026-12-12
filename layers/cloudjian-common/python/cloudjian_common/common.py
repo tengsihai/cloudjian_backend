@@ -99,16 +99,6 @@ def err(
     )
 
 
-def raise_err(
-    status: int,
-    code: str,
-    message: str | None = None,
-    headers: Mapping[str, str] | None = None,
-    log_code: str | None = None,
-) -> None:
-    raise ApiError(status, code, message, headers, log_code)
-
-
 def error_code(name: str) -> tuple[int, str]:
     return const.ERRORS.get(name, (500, const.ERRORS["INTERNAL_ERROR"][1]))
 
@@ -217,13 +207,6 @@ def cdn_domain() -> str:
 
 def user_pool_id() -> str:
     value = os.environ.get(const.ENV_USER_POOL_ID)
-    if not value:
-        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
-    return value
-
-
-def client_id() -> str:
-    value = os.environ.get(const.ENV_CLIENT_ID)
     if not value:
         raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
     return value
@@ -350,14 +333,6 @@ def is_public_token(value: Any) -> bool:
 def request_id(event: Mapping[str, Any]) -> str:
     ctx = (event.get("requestContext") or {}) if isinstance(event, Mapping) else {}
     return str((ctx.get("requestId") or ctx.get("requestId") or ""))
-
-
-def http_method(event: Mapping[str, Any]) -> str:
-    return str((((event.get("requestContext") or {}).get("http") or {}).get("method") or "").upper())
-
-
-def raw_path(event: Mapping[str, Any]) -> str:
-    return str(event.get("rawPath") or (event.get("requestContext") or {}).get("http", {}).get("path") or "")
 
 
 def path_params(event: Mapping[str, Any]) -> dict[str, str]:
@@ -633,24 +608,12 @@ def version_key(user_uuid: str, note_id: str, ts: str) -> str:
     return user_key(user_uuid, f"{const.VERSIONS}{note_id}/{ts}.md")
 
 
-def profile_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.PROFILE)
-
-
 def job_key(user_uuid: str, job_id: str) -> str:
     return user_key(user_uuid, f"{const.JOBS}{job_id}.msgpack")
 
 
-def jobs_prefix(user_uuid: str) -> str:
-    return user_key(user_uuid, const.JOBS)
-
-
 def lock_key_file(user_uuid: str, lock_key: str) -> str:
     return user_key(user_uuid, f"{const.LOCKS}{lock_key}.json")
-
-
-def search_base_prefix(user_uuid: str) -> str:
-    return user_key(user_uuid, const.SEARCH_BASE)
 
 
 def search_segments_prefix(user_uuid: str) -> str:
@@ -940,10 +903,6 @@ def put_doc(
     return put_msgpack(key, value, if_match, if_none_match, tags, cache_control, metadata)
 
 
-def delete_doc(key: str, missing_ok: bool = True) -> None:
-    delete(key, missing_ok=missing_ok)
-
-
 def delete(key: str, missing_ok: bool = True) -> None:
     try:
         s3().delete_object(Bucket=bucket(), Key=key)
@@ -1044,20 +1003,6 @@ def cdn_url(key: str) -> str:
     return f"https://{cdn_domain()}/{quote(key, safe='/')}"
 
 
-def s3_url(key: str) -> str:
-    return f"https://{bucket()}.s3.{region()}.amazonaws.com/{quote(key, safe='/')}"
-
-
-def map_s3(exc: Exception, missing_code: str = "INTERNAL_ERROR", conflict_code: str = "INTERNAL_ERROR") -> ApiError:
-    if isinstance(exc, S3NotFound):
-        return ApiError(404, missing_code)
-    if isinstance(exc, S3Conflict):
-        return ApiError(412, conflict_code)
-    if isinstance(exc, ClientError) and _is_not_found(exc):
-        return ApiError(404, missing_code)
-    return ApiError(500, "INTERNAL_ERROR")
-
-
 # ---------------------------------------------------------------------------
 # Parquet
 # ---------------------------------------------------------------------------
@@ -1150,14 +1095,6 @@ def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
 
 def registry_row(user_uuid: str) -> dict[str, Any] | None:
     return ddbx.get_registry_item(user_uuid)
-
-
-def registry_by_username(username_lower: str) -> dict[str, Any] | None:
-    rows = read_registry() or []
-    for row in rows:
-        if row.get("username_lower") == username_lower:
-            return row
-    return None
 
 
 def client_ip(event: Mapping[str, Any]) -> str | None:
@@ -1305,15 +1242,6 @@ def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip:
         attach_log(event, last_login_error=type(exc).__name__)
 
 
-def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -> list[dict[str, Any]]:
-    rows = (
-        ddbx.query_shares_by_grantee(grantee_uuid)
-        if grantee_uuid
-        else ddbx.scan_all_shares()
-    )
-    return [row for row in rows if row.get("status") == const.TARGET_ACTIVE]
-
-
 # ---------------------------------------------------------------------------
 # 鉴权
 # ---------------------------------------------------------------------------
@@ -1363,11 +1291,6 @@ def auth_guard(
     if isinstance(event, dict):
         event.setdefault("_cloudjian", {})["caller"] = caller
     return caller
-
-
-def caller_from(event: Mapping[str, Any]) -> dict[str, Any] | None:
-    state = event.get("_cloudjian") if isinstance(event, Mapping) else None
-    return state.get("caller") if isinstance(state, dict) else None
 
 
 def attach_log(event: Mapping[str, Any], **fields: Any) -> None:
@@ -1556,14 +1479,6 @@ def get_note(owner_uuid: str, note_id: str, missing_ok: bool = True) -> tuple[di
     return pointer, frontmatter, body, obj["body"].decode("utf-8"), obj.get("etag")
 
 
-def get_trashed_note(owner_uuid: str, note_id: str) -> tuple[dict[str, Any], str, str | None] | None:
-    obj = get_object(trash_key(owner_uuid, note_id), missing_ok=True)
-    if obj is None:
-        return None
-    frontmatter, body = document_from_bytes(obj["body"])
-    return frontmatter, obj["body"].decode("utf-8"), obj.get("etag")
-
-
 def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None) -> dict[str, Any]:
     token = frontmatter.get("public_token")
     category_path = str(frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path", ""))
@@ -1651,10 +1566,6 @@ def find_note_owner(caller_uuid: str, note_id: str) -> str | None:
     item = ddb.get_note_item(note_id)
     owner_uuid = str(item.get("owner_uuid") or "") if item else ""
     return owner_uuid or None
-
-
-def _share_record_active(owner_uuid: str, share: Mapping[str, Any]) -> bool:
-    return str(share.get("status") or "") == const.TARGET_ACTIVE
 
 
 def share_access_detail(
@@ -1780,8 +1691,6 @@ def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool =
             continue
         return str(record.get("owner_uuid") or ""), str(record.get("share_id") or "")
     return None, None
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -2100,16 +2009,6 @@ def job_running_error(found: Mapping[str, Any]) -> ApiError:
     job = found.get("job") or {}
     message = const.ERRORS["JOB_RUNNING"][1]
     return ApiError(409, "JOB_RUNNING", message, headers={"X-Job-Id": str(job.get("job_id") or "")}, log_code="JOB_RUNNING")
-
-
-def require_no_job(owner_uuid: str, note_id: str | None = None, category_path: str | None = None) -> None:
-    found = None
-    if note_id:
-        found = note_job_conflict(owner_uuid, note_id)
-    if found is None and category_path is not None:
-        found = dir_job_conflict(owner_uuid, category_path)
-    if found:
-        raise job_running_error(found)
 
 
 # ---------------------------------------------------------------------------

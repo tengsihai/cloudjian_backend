@@ -134,6 +134,14 @@
       "worker": false
     },
     {
+      "route_key": "GET /graph",
+      "function": "cloudjian-graph-api",
+      "folder": "cloudjian-get-graph_get",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
       "route_key": "GET /dirs",
       "function": "cloudjian-dirs-list-api",
       "folder": "cloudjian-get-dirs_list",

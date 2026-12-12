@@ -29,6 +29,7 @@ ROUTES = [
     ("cloudjian-post-versions_restore", "cloudjian-versions-restore-api", "POST /notes/{note_id}/versions/{ts}/restore", "JWT", []),
     ("cloudjian-delete-versions_delete", "cloudjian-versions-delete-api", "DELETE /notes/{note_id}/versions/{ts}", "JWT", []),
     ("cloudjian-get-search_query", "cloudjian-search-query-api", "GET /search", "JWT", []),
+    ("cloudjian-get-graph_get", "cloudjian-graph-api", "GET /graph", "JWT", []),
     ("cloudjian-get-dirs_list", "cloudjian-dirs-list-api", "GET /dirs", "JWT", []),
     ("cloudjian-post-dirs_create", "cloudjian-dirs-create-api", "POST /dirs", "JWT", []),
     ("cloudjian-patch-dirs_update", "cloudjian-dirs-update-api", "PATCH /dirs", "JWT", []),

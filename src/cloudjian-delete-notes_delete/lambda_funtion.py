@@ -114,6 +114,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         active_share_count=int(existing_row.get("active_share_count") or 0),
         state=const.TARGET_TRASHED,
         trashed_at=now,
+        links=existing_row.get("links"),
     )
     common.append_index_row(owner_uuid, row)
     common.write_search_delete(

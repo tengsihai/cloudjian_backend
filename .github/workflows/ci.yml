@@ -26,6 +26,10 @@ jobs:
         with:
           python-version: "3.14"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Python 语法检查
         run: python -m compileall -q src layers
 

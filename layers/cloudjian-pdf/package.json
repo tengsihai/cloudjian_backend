@@ -1,0 +1,13 @@
+{
+  "name": "cloudjian-pdf-layer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "cloudjian-pdf 层的 Node 依赖：Puppeteer 与无头 Chromium（只挂 PDF 渲染函数）",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@sparticuz/chromium": "158.0.1",
+    "puppeteer-core": "26.1.0"
+  }
+}

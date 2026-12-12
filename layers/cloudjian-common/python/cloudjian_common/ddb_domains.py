@@ -434,12 +434,6 @@ def delete_registry_item(user_uuid: str) -> None:
     )
 
 
-def delete_username_item(username_lower: str) -> None:
-    _table_for(const.ENV_USERS_TABLE).delete_item(
-        Key={"pk": f"USERNAME#{username_lower}", "sk": _META_SK}
-    )
-
-
 def scan_registry_rows() -> list[dict[str, Any]]:
     table = _table_for(const.ENV_USERS_TABLE)
     rows: list[dict[str, Any]] = []
@@ -462,19 +456,6 @@ def scan_registry_rows() -> list[dict[str, Any]]:
         if not start:
             break
     return rows
-
-
-def put_username_item(username_lower: str, user_uuid: str) -> None:
-    _table_for(const.ENV_USERS_TABLE).put_item(
-        Item={
-            "pk": f"USERNAME#{username_lower}",
-            "sk": _META_SK,
-            "schema_version": const.SCHEMA_VERSION,
-            "username_lower": username_lower,
-            "user_uuid": user_uuid,
-        },
-        ConditionExpression="attribute_not_exists(pk)",
-    )
 
 
 def profile_item_from_doc(user_uuid: str, profile: Mapping[str, Any]) -> dict[str, Any]:

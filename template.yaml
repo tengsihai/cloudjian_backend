@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
   cloudjian_backend —— 云笺后端 Lambda 工程。
-  52 个函数（50 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、
+  53 个函数（51 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、
   调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。
 
 Parameters:
@@ -946,6 +946,59 @@ Resources:
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref SearchQueryAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  Graph:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-graph-api
+      CodeUri: src/cloudjian-get-graph_get/
+      Role: !Ref LambdaRoleArn
+
+  GraphLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${Graph}"
+      RetentionInDays: 30
+
+  GraphVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref Graph
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  GraphAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref Graph
+      FunctionVersion: !GetAtt GraphVersion.Version
+      Name: !Ref LambdaAlias
+
+  GraphIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-graph-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  GraphRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /graph"
+      Target: !Sub "integrations/${GraphIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  GraphPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref GraphAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"

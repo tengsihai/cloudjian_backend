@@ -124,7 +124,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     )
     common.append_index_row(
         owner_uuid,
-        common.note_index_row(owner_uuid, {"note_id": note_id, "slug": used_slug, "category_path": category_path}, frontmatter, len(document.encode("utf-8"))),
+        common.note_index_row(
+            owner_uuid,
+            {"note_id": note_id, "slug": used_slug, "category_path": category_path},
+            frontmatter,
+            len(document.encode("utf-8")),
+            links=common.parse_wiki_links(content),
+        ),
     )
     common.write_search_upsert(owner_uuid, note_id, title, tags, content)
 

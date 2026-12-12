@@ -1417,6 +1417,28 @@ def _decode_value(value_text: str) -> Any:
     return value_text
 
 
+WIKI_LINK_RE = re.compile(r"\[\[([^\[\]\n]{1,300})\]\]")
+
+
+def parse_wiki_links(text: str) -> list[str]:
+    """提取 [[标题]] / [[标题|显示]] / [[笔记本/标题]] 的目标，去重保序。"""
+    links: list[str] = []
+    seen: set[str] = set()
+    for match in WIKI_LINK_RE.finditer(text or ""):
+        target = match.group(1).split("|", 1)[0].split("#", 1)[0].strip()
+        if not target:
+            continue
+        target = unicodedata.normalize("NFC", target)
+        key = target.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        links.append(target)
+        if len(links) >= 200:
+            break
+    return links
+
+
 def build_frontmatter(
     note_id: str,
     title: str,
@@ -1497,7 +1519,7 @@ def get_note(owner_uuid: str, note_id: str, missing_ok: bool = True) -> tuple[di
     return pointer, frontmatter, body, obj["body"].decode("utf-8"), obj.get("etag")
 
 
-def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None) -> dict[str, Any]:
+def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None, links: Sequence[str] | None = None) -> dict[str, Any]:
     token = frontmatter.get("public_token")
     category_path = str(frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path", ""))
     slug = str(frontmatter.get("slug") or pointer.get("slug") or "")
@@ -1509,6 +1531,7 @@ def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Map
         "category_path": category_path,
         "key": str(pointer.get("key") or note_key(owner_uuid, category_path, slug)),
         "tags": list(frontmatter.get("tags") or []),
+        "links": None if links is None else [str(target) for target in links],
         "lang": str(frontmatter.get("lang") or "unknown"),
         "state": state or const.TARGET_ACTIVE,
         "version": int(frontmatter.get("version") or 1),

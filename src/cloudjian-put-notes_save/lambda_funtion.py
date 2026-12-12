@@ -118,6 +118,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         len(document.encode("utf-8")),
         active_share_count=int(existing_row.get("active_share_count") or 0),
         has_public_token=bool(new_frontmatter.get("public_token")),
+        links=common.parse_wiki_links(content),
     )
     common.append_index_row(owner_uuid, row)
     common.write_search_update(

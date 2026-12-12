@@ -42,4 +42,8 @@ EOF
 
 find "${LIB_DIR}/python" -name '__pycache__' -type d -prune -exec rm -rf {} +
 find "${ROOT}/layers/cloudjian-common" -name '__pycache__' -type d -prune -exec rm -rf {} +
-echo "layers built: cloudjian-common, cloudjian-lib"
+
+# cloudjian-pdf：Node 渲染层，只挂 cloudjian-pdf-render-api。
+bash "${ROOT}/scripts/build_pdf_layer.sh"
+
+echo "layers built: cloudjian-common, cloudjian-lib, cloudjian-pdf"

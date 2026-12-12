@@ -15,7 +15,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(400, "EXPORT_PARAM_INVALID")
     job_id = job_id.upper()
     job = common.get_job(user_uuid, job_id)
-    if job is None or job.get("type") != "export_dir":
+    if job is None or job.get("type") not in ("export_dir", "export_pdf"):
         raise common.ApiError(404, "EXPORT_NOT_FOUND")
     if int(job.get("expires_at") or 0) and int(job.get("expires_at") or 0) < common.now_ms():
         raise common.ApiError(410, "EXPORT_EXPIRED")
@@ -24,10 +24,18 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     download_url = None
     expires_at = None
     if status == "done":
-        key = common.export_bundle_key(user_uuid, job_id)
-        if common.head(key) is not None:
-            download_url = common.presign_get(key, const.EXPORT_PRESIGN_SEC, "CloudJian-export.zip")
-            expires_at = common.now_ms() + const.EXPORT_PRESIGN_SEC * 1000
+        if job.get("type") == "export_pdf":
+            result = job.get("result") or {}
+            key = str(result.get("key") or "")
+            filename = str(result.get("filename") or "CloudJian-export.pdf")
+            if key and common.head(key) is not None:
+                download_url = common.presign_get(key, const.EXPORT_PRESIGN_SEC, filename)
+                expires_at = common.now_ms() + const.EXPORT_PRESIGN_SEC * 1000
+        else:
+            key = common.export_bundle_key(user_uuid, job_id)
+            if common.head(key) is not None:
+                download_url = common.presign_get(key, const.EXPORT_PRESIGN_SEC, "CloudJian-export.zip")
+                expires_at = common.now_ms() + const.EXPORT_PRESIGN_SEC * 1000
     common.attach_log(event, job_status=status, progress=int(job.get("progress") or 0), signed=download_url is not None)
     return common.ok(
         {

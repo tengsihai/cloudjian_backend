@@ -373,7 +373,8 @@
       "folder": "cloudjian-post-exports_create",
       "auth": "JWT",
       "job_types": [
-        "export_dir"
+        "export_dir",
+        "export_pdf"
       ],
       "worker": false
     },
@@ -432,6 +433,22 @@
       "auth": "NONE",
       "job_types": [],
       "worker": true
+    },
+    {
+      "route_key": null,
+      "function": "cloudjian-export-pdf-run-api",
+      "folder": "cloudjian-export-pdf_run",
+      "auth": "NONE",
+      "job_types": [],
+      "worker": true
+    },
+    {
+      "route_key": null,
+      "function": "cloudjian-pdf-render-api",
+      "folder": "cloudjian-pdf-render",
+      "auth": "NONE",
+      "job_types": [],
+      "worker": false
     },
     {
       "route_key": null,

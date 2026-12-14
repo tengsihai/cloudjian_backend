@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
   cloudjian_backend —— 云笺后端 Lambda 工程。
-  53 个函数（51 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、
+  55 个函数（51 条路由 + jobs-run + export-pdf-run + pdf-render + maintenance），三个层；路由、别名、日志组、
   调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。
 
 Parameters:
@@ -55,6 +55,12 @@ Parameters:
   JobsWorkerFunction:
     Type: String
     Default: cloudjian-jobs-run-api
+  PdfWorkerFunction:
+    Type: String
+    Default: cloudjian-export-pdf-run-api
+  PdfRenderFunction:
+    Type: String
+    Default: cloudjian-pdf-render-api
 
 Globals:
   Function:
@@ -76,6 +82,8 @@ Globals:
         API_ID: !Ref ApiId
         LAMBDA_ALIAS: !Ref LambdaAlias
         JOBS_WORKER_FUNCTION: !Ref JobsWorkerFunction
+        PDF_WORKER_FUNCTION: !Ref PdfWorkerFunction
+        PDF_RENDER_FUNCTION: !Ref PdfRenderFunction
         NOTES_TABLE: !Ref NotesTable
         DIRS_TABLE: !Ref DirsTable
         SHARES_TABLE: !Ref SharesTable
@@ -101,6 +109,16 @@ Resources:
       ContentUri: layers/cloudjian-lib/build/
       CompatibleRuntimes:
         - python3.14
+      RetentionPolicy: Retain
+
+  PdfLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: cloudjian-pdf
+      Description: Puppeteer + 无头 Chromium + 字体与图表资产（只挂 pdf-render）
+      ContentUri: layers/cloudjian-pdf/build/
+      CompatibleRuntimes:
+        - nodejs22.x
       RetentionPolicy: Retain
 
   NotesList:
@@ -2861,8 +2879,72 @@ Resources:
       FunctionVersion: !GetAtt MaintenanceVersion.Version
       Name: !Ref LambdaAlias
 
+  ExportPdfRun:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-export-pdf-run-api
+      CodeUri: src/cloudjian-export-pdf_run/
+      Role: !Ref LambdaRoleArn
+      MemorySize: 2048
+      Timeout: 60
+
+  ExportPdfRunLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ExportPdfRun}"
+      RetentionInDays: 30
+
+  ExportPdfRunVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ExportPdfRun
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  ExportPdfRunAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ExportPdfRun
+      FunctionVersion: !GetAtt ExportPdfRunVersion.Version
+      Name: !Ref LambdaAlias
+
+  PdfRender:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-pdf-render-api
+      CodeUri: src/cloudjian-pdf-render/
+      Role: !Ref LambdaRoleArn
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Layers:
+        - !Ref PdfLayer
+      MemorySize: 2048
+      Timeout: 60
+      EphemeralStorage:
+        Size: 1024
+
+  PdfRenderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${PdfRender}"
+      RetentionInDays: 30
+
+  PdfRenderVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref PdfRender
+      Description: !Sub "code=${CodeVersion} layers=${PdfLayer}"
+
+  PdfRenderAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref PdfRender
+      FunctionVersion: !GetAtt PdfRenderVersion.Version
+      Name: !Ref LambdaAlias
+
 Outputs:
   CommonLayerVersion:
     Value: !Ref CommonLayer
   LibLayerVersion:
     Value: !Ref LibLayer
+  PdfLayerVersion:
+    Value: !Ref PdfLayer

@@ -15,6 +15,7 @@ from __future__ import annotations
 SCHEMA_VERSION = 1
 JSON_CONTENT_TYPE = "application/json; charset=utf-8"
 MARKDOWN_CONTENT_TYPE = "text/markdown; charset=utf-8"
+PDF_CONTENT_TYPE = "application/pdf"
 NO_STORE = {"Cache-Control": "private, no-store"}
 PUBLIC_SHORT_CACHE = {"Cache-Control": "public, max-age=60"}
 
@@ -104,6 +105,8 @@ ENV_USER_POOL_ID = "USER_POOL_ID"
 ENV_API_ID = "API_ID"
 ENV_LAMBDA_ALIAS = "LAMBDA_ALIAS"
 ENV_JOBS_WORKER_FUNCTION = "JOBS_WORKER_FUNCTION"
+ENV_PDF_WORKER_FUNCTION = "PDF_WORKER_FUNCTION"
+ENV_PDF_RENDER_FUNCTION = "PDF_RENDER_FUNCTION"
 ENV_NOTES_TABLE = "NOTES_TABLE"
 ENV_DIRS_TABLE = "DIRS_TABLE"
 ENV_SHARES_TABLE = "SHARES_TABLE"
@@ -236,6 +239,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     # 导出与任务
     "EXPORT_SCOPE_INVALID": (400, "导出范围不合法"),
     "EXPORT_SCOPE_AMBIGUOUS": (400, "导出范围不明确"),
+    "EXPORT_FORMAT_INVALID": (400, "导出格式不支持"),
     "EXPORT_FORBIDDEN": (403, "不能导出共享内容"),
     "EXPORT_NOT_FOUND": (404, "导出任务不存在"),
     "EXPORT_EXPIRED": (410, "下载链接已过期"),

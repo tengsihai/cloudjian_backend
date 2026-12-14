@@ -188,6 +188,7 @@ def _json_default(value: Any) -> Any:
 
 _s3_client: Any = None
 _lambda_client: Any = None
+_pdf_render_client: Any = None
 _cognito_client: Any = None
 
 
@@ -223,6 +224,20 @@ def jobs_worker_function() -> str:
     return value
 
 
+def pdf_worker_function() -> str:
+    value = os.environ.get(const.ENV_PDF_WORKER_FUNCTION)
+    if not value:
+        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
+    return value
+
+
+def pdf_render_function() -> str:
+    value = os.environ.get(const.ENV_PDF_RENDER_FUNCTION)
+    if not value:
+        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
+    return value
+
+
 def region() -> str:
     return os.environ.get("AWS_REGION") or "ap-northeast-1"
 
@@ -252,6 +267,18 @@ def lambda_client() -> Any:
             config=Config(retries={"max_attempts": 2, "mode": "standard"}, connect_timeout=3, read_timeout=10),
         )
     return _lambda_client
+
+
+def render_lambda_client() -> Any:
+    """同步调用 PDF 渲染函数专用：读超时覆盖渲染函数的 60 秒上限。"""
+    global _pdf_render_client
+    if _pdf_render_client is None:
+        _pdf_render_client = boto3.client(
+            "lambda",
+            region_name=region(),
+            config=Config(retries={"max_attempts": 0, "mode": "standard"}, connect_timeout=3, read_timeout=55),
+        )
+    return _pdf_render_client
 
 
 def cognito() -> Any:
@@ -691,6 +718,14 @@ def revoke_publink(owner_uuid: str, token: str, now: int | None = None) -> None:
 
 def export_single_key(user_uuid: str, note_id: str, ts: str) -> str:
     return f"{const.EXPORTS}{user_uuid}/{note_id}-{ts}.md"
+
+
+def export_pdf_key(user_uuid: str, note_id: str, ts: str) -> str:
+    return f"{const.EXPORTS}{user_uuid}/{note_id}-{ts}.pdf"
+
+
+def export_html_key(user_uuid: str, job_id: str) -> str:
+    return f"{const.EXPORTS}{user_uuid}/tmp/{job_id}.html"
 
 
 def export_bundle_key(user_uuid: str, job_id: str) -> str:
@@ -1984,6 +2019,37 @@ def invoke_job_worker(job_id: str, reason: str = "start", owner_uuid: str | None
         Payload=payload,
         Qualifier=lambda_alias(),
     )
+
+
+def invoke_pdf_worker(job_id: str, owner_uuid: str) -> None:
+    payload = json.dumps({"job_id": job_id, "user_uuid": owner_uuid}, ensure_ascii=False).encode("utf-8")
+    lambda_client().invoke(
+        FunctionName=pdf_worker_function(),
+        InvocationType="Event",
+        Payload=payload,
+        Qualifier=lambda_alias(),
+    )
+
+
+def invoke_pdf_renderer(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """同步调用渲染函数；失败统一抛 EXPORT_JOB_FAILED，由调用方写 job。"""
+    response = render_lambda_client().invoke(
+        FunctionName=pdf_render_function(),
+        InvocationType="RequestResponse",
+        Payload=json.dumps(dict(payload), ensure_ascii=False).encode("utf-8"),
+        Qualifier=lambda_alias(),
+    )
+    if response.get("FunctionError"):
+        raise ApiError(500, "EXPORT_JOB_FAILED", log_code="PDF_RENDER_FAILED")
+    stream = response.get("Payload")
+    raw = stream.read() if stream is not None else b""
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(500, "EXPORT_JOB_FAILED", log_code="PDF_RENDER_BAD_RESPONSE") from exc
+    return data if isinstance(data, dict) else {}
 
 
 def acquire_lock(owner_uuid: str, lock_key_value: str, job_id: str) -> str | None:

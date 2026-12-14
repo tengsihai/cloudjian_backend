@@ -4,3 +4,8 @@
 # 按方案 A 不再引入；标题排序降级为大小写不敏感的码点序。
 pyarrow==22.0.0
 msgpack==1.2.4
+# PDF 导出：Markdown 转 HTML、代码高亮与白名单清洗（cloudjian-export-pdf-run-api 使用）
+markdown==3.11.4
+pygments==2.21.0
+bleach==6.4.0
+defusedxml==0.7.1

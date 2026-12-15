@@ -205,6 +205,11 @@ def main() -> None:
     ) -> None:
         add(f"  {logical}:")
         add("    Type: AWS::Serverless::Function")
+        if layers:
+            # SAM Globals 的列表属性是「全局 + 局部」拼接，不是覆盖；不忽略 Layers 会把
+            # CommonLayer/LibLayer（约 155MB）一起挂上，PdfRender 超过 Lambda 250MB 上限。
+            add("    IgnoreGlobals:")
+            add("      - Layers")
         add("    Properties:")
         add(f"      FunctionName: {function}")
         add(f"      CodeUri: src/{folder}/")

@@ -2909,6 +2909,8 @@ Resources:
 
   PdfRender:
     Type: AWS::Serverless::Function
+    IgnoreGlobals:
+      - Layers
     Properties:
       FunctionName: cloudjian-pdf-render-api
       CodeUri: src/cloudjian-pdf-render/

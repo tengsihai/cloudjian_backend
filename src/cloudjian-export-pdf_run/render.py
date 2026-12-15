@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 import bleach
 import markdown
 from defusedxml import ElementTree as SafeET
+from markdown.extensions import Extension
+from markdown.inlinepatterns import SimpleTagInlineProcessor
 from pygments.formatters import HtmlFormatter
 
 _MERMAID_RE = re.compile(r"^[ \t]*```mermaid[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.S | re.M)
@@ -22,10 +24,19 @@ _IMG_RE = re.compile(r"<img\b[^>]*>", re.I)
 _SRC_RE = re.compile(r'\bsrc\s*=\s*"([^"]*)"', re.I)
 _ALT_RE = re.compile(r'\balt\s*=\s*"([^"]*)"', re.I)
 _TASK_RE = re.compile(r"<li>\s*\[([ xX])\]\s*")
+_HIGHLIGHT_RE = r"(==)(?!=)([^=\n]+?)(?<!=)==(?!==)"
+
+
+class _HighlightExtension(Extension):
+    """文字高亮 ==文字== 转 <mark>，与前端预览同口径（三连等号与跨行不匹配）。"""
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:  # noqa: N802 - python-markdown 约定
+        md.inlinePatterns.register(SimpleTagInlineProcessor(_HIGHLIGHT_RE, "mark"), "highlight", 65)
+
 
 _ALLOWED_TAGS = [
     "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
-    "strong", "b", "em", "i", "del", "s", "blockquote",
+    "strong", "b", "em", "i", "del", "s", "mark", "blockquote",
     "ul", "ol", "li", "code", "pre", "span", "div",
     "table", "thead", "tbody", "tr", "th", "td",
     "a", "img", "figure", "figcaption", "sup", "sub", "input",
@@ -150,6 +161,7 @@ figcaption { font-size: 8.5pt; color: #6b7280; margin-top: 1mm; }
 pre.mermaid { background: none; border: 0; padding: 0; margin: 0; }
 .mermaid svg { max-width: 100%; height: auto; }
 .wikilink { color: #2563eb; }
+mark { background: rgba(255, 149, 0, 0.3); color: inherit; padding: 0 2px; border-radius: 2px; }
 .img-alt { color: #6b7280; font-size: 9pt; }
 a { color: #2563eb; text-decoration: none; }
 hr { border: 0; border-top: 1px solid #e5e7eb; margin: 4mm 0; }
@@ -314,7 +326,7 @@ def build_html(title: str, source: str, cdn_domain: str) -> str:
 
     rendered = markdown.markdown(
         text,
-        extensions=["extra", "sane_lists", "codehilite"],
+        extensions=["extra", "sane_lists", "codehilite", _HighlightExtension()],
         extension_configs={"codehilite": {"guess_lang": False, "css_class": "codehilite"}},
         output_format="html5",
     )

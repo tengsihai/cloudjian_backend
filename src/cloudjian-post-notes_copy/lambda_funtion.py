@@ -110,6 +110,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             active_share_count=0,
             has_public_token=False,
             links=common.parse_wiki_links(source_body),
+            files=common.parse_file_refs(source_body),
         ),
     )
     common.write_search_upsert(owner_uuid, note_id, title, tags, source_body)

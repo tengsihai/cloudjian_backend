@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any, Mapping
 
-from cloudjian_common import common, const
+from cloudjian_common import common, const, ddb_domains as ddbx
 
 _RATE_WINDOW_SEC = 60
 _RATE_LIMIT = 120
@@ -68,8 +68,32 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         url_by_asset[asset_id] = url
         images.append({"asset_id": asset_id, "url": url})
 
+    media_urls: dict[str, str] = {}
+    for file_id in common.media_file_ids(body):
+        meta = ddbx.get_file_item(file_id)
+        if not meta or str(meta.get("owner_uuid") or "") != owner_uuid:
+            continue
+        content_type = str(meta.get("content_type") or "").lower()
+        if not (content_type.startswith("video/") or content_type.startswith("audio/")):
+            continue
+        storage_key = str(meta.get("storage_key") or "")
+        if not storage_key:
+            continue
+        media_urls[file_id] = common.presign_get(
+            storage_key,
+            const.FILE_MEDIA_PRESIGN_SEC,
+            str(meta.get("filename") or "media"),
+            inline=True,
+        )
+
     content = common.replace_asset_placeholders(body, lambda asset_id: url_by_asset.get(asset_id))
-    common.attach_log(event, token_len=len(token), images=len(images))
+    content = common.replace_media_file_srcs(content, media_urls)
+    common.attach_log(
+        event,
+        token_len=len(token),
+        images=len(images),
+        media=len(media_urls),
+    )
     return common.ok(
         {
             "title": frontmatter.get("title"),

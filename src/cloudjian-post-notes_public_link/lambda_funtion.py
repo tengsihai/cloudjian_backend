@@ -65,6 +65,7 @@ def _update_index(owner_uuid: str, note_id: str, pointer: Mapping[str, Any], fro
         active_share_count=int(existing.get("active_share_count") or 0),
         has_public_token=bool(frontmatter.get("public_token")),
         links=existing.get("links"),
+        files=existing.get("files"),
     )
     common.append_index_row(owner_uuid, row)
 

@@ -1037,10 +1037,17 @@ def list_common_prefixes(prefix: str) -> list[str]:
     return [p.get("Prefix") or "" for p in (page_result.get("CommonPrefixes") or [])]
 
 
-def presign_get(key: str, expires_sec: int = const.EXPORT_PRESIGN_SEC, filename: str | None = None) -> str:
+def presign_get(
+    key: str,
+    expires_sec: int = const.EXPORT_PRESIGN_SEC,
+    filename: str | None = None,
+    *,
+    inline: bool = False,
+) -> str:
     params: dict[str, Any] = {"Bucket": bucket(), "Key": key}
     if filename:
-        params["ResponseContentDisposition"] = f'attachment; filename="{quote(filename)}"'
+        disposition = "inline" if inline else "attachment"
+        params["ResponseContentDisposition"] = f'{disposition}; filename="{quote(filename)}"'
     return s3().generate_presigned_url("get_object", Params=params, ExpiresIn=expires_sec)
 
 
@@ -1453,6 +1460,26 @@ def _decode_value(value_text: str) -> Any:
 
 
 WIKI_LINK_RE = re.compile(r"\[\[([^\[\]\n]{1,300})\]\]")
+# 正文里指向文件库的引用：Markdown 链接 `[..](/files/{id})` 或 HTML `src|href="/files/{id}"`
+_FILE_REF_RE = re.compile(
+    r"""(?:\]\(\s*|(?:src|href)\s*=\s*["']\s*)/files/([0-9A-Za-z]{26})(?![0-9A-Za-z])""",
+    re.IGNORECASE,
+)
+
+
+def parse_file_refs(text: str) -> list[str]:
+    """提取正文引用的附件 file_id，去重保序、统一大写，最多 200 个。"""
+    refs: list[str] = []
+    seen: set[str] = set()
+    for match in _FILE_REF_RE.finditer(text or ""):
+        file_id = match.group(1).upper()
+        if file_id in seen:
+            continue
+        seen.add(file_id)
+        refs.append(file_id)
+        if len(refs) >= 200:
+            break
+    return refs
 
 
 def parse_wiki_links(text: str) -> list[str]:
@@ -1554,7 +1581,7 @@ def get_note(owner_uuid: str, note_id: str, missing_ok: bool = True) -> tuple[di
     return pointer, frontmatter, body, obj["body"].decode("utf-8"), obj.get("etag")
 
 
-def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None, links: Sequence[str] | None = None) -> dict[str, Any]:
+def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None, links: Sequence[str] | None = None, files: Sequence[str] | None = None) -> dict[str, Any]:
     token = frontmatter.get("public_token")
     category_path = str(frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path", ""))
     slug = str(frontmatter.get("slug") or pointer.get("slug") or "")
@@ -1567,6 +1594,7 @@ def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Map
         "key": str(pointer.get("key") or note_key(owner_uuid, category_path, slug)),
         "tags": list(frontmatter.get("tags") or []),
         "links": None if links is None else [str(target) for target in links],
+        "files": None if files is None else [str(file_id) for file_id in files],
         "lang": str(frontmatter.get("lang") or "unknown"),
         "state": state or const.TARGET_ACTIVE,
         "version": int(frontmatter.get("version") or 1),
@@ -2209,6 +2237,27 @@ def replace_asset_placeholders(content: str, resolver: Callable[[str], str | Non
         return url if url else match.group(0)
 
     return _ASSET_PLACEHOLDER_RE.sub(_replace, content or "")
+
+
+# 正文音频/视频嵌入中指向文件库的 src：<video|audio|source src="/files/{file_id}">
+_MEDIA_FILE_SRC_RE = re.compile(
+    r"""(<(?:video|audio|source)\b[^>]*?\bsrc\s*=\s*["'])/files/([0-9A-Za-z]{26})(["'])""",
+    re.IGNORECASE,
+)
+
+
+def media_file_ids(source: str) -> list[str]:
+    return list(dict.fromkeys(match.group(2).upper() for match in _MEDIA_FILE_SRC_RE.finditer(source or "")))
+
+
+def replace_media_file_srcs(source: str, url_by_file: Mapping[str, str]) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        url = url_by_file.get(match.group(2).upper())
+        if not url:
+            return match.group(0)
+        return f"{match.group(1)}{url}{match.group(3)}"
+
+    return _MEDIA_FILE_SRC_RE.sub(_replace, source or "")
 
 
 def asset_meta(owner_uuid: str, asset_id: str) -> tuple[dict[str, Any] | None, str | None]:

@@ -130,6 +130,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             frontmatter,
             len(document.encode("utf-8")),
             links=common.parse_wiki_links(content),
+            files=common.parse_file_refs(content),
         ),
     )
     common.write_search_upsert(owner_uuid, note_id, title, tags, content)

@@ -115,6 +115,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         state=const.TARGET_TRASHED,
         trashed_at=now,
         links=existing_row.get("links"),
+        files=existing_row.get("files"),
     )
     common.append_index_row(owner_uuid, row)
     common.write_search_delete(

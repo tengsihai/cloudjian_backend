@@ -17,17 +17,24 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if not meta:
         raise common.ApiError(404, "FILE_NOT_FOUND")
 
+    query = common.parse_query(event, code="FILE_PARAM_INVALID")
+    want_inline = str(query.get("inline") or "").lower() in {"1", "true"}
+    content_type = str(meta.get("content_type") or "").lower()
+    is_media = content_type.startswith("video/") or content_type.startswith("audio/")
+    inline = want_inline and is_media
+    expires_sec = const.FILE_MEDIA_PRESIGN_SEC if inline else const.FILE_PRESIGN_SEC
     url = common.presign_get(
         str(meta.get("storage_key") or ""),
-        const.FILE_PRESIGN_SEC,
+        expires_sec,
         str(meta.get("filename") or "file"),
+        inline=inline,
     )
-    common.attach_log(event, file_id_tail=file_id[-5:])
+    common.attach_log(event, file_id_tail=file_id[-5:], inline=inline)
     return common.ok(
         {
             **common.file_view(meta),
             "url": url,
-            "expires_at": common.now_ms() + const.FILE_PRESIGN_SEC * 1000,
+            "expires_at": common.now_ms() + expires_sec * 1000,
         }
     )
 

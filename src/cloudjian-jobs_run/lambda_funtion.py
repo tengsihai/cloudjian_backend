@@ -104,6 +104,7 @@ def _update_index(user_uuid: str, note_id: str, frontmatter: Mapping[str, Any], 
         trashed_at=trashed_at,
         has_public_token=bool(frontmatter.get("public_token")),
         links=existing.get("links"),
+        files=existing.get("files"),
     )
     common.append_index_row(user_uuid, row)
 
@@ -901,6 +902,7 @@ def _rebuild_scan_batch(
             state=state,
             trashed_at=frontmatter.get("trashed_at"),
             links=common.parse_wiki_links(body),
+            files=common.parse_file_refs(body),
         )
         common.append_index_row(owner, row)
         for asset_id in dict.fromkeys(common.asset_placeholders(body)):

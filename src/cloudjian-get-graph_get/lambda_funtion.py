@@ -18,17 +18,25 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if not note_id:
             continue
         links = row.get("links")
-        if links is None:
+        files = row.get("files")
+        if links is None or files is None:
             note = common.get_note(user_uuid, note_id)
-            links = common.parse_wiki_links(note[2]) if note else []
+            body = note[2] if note else ""
+            if links is None:
+                links = common.parse_wiki_links(body)
+            if files is None:
+                files = common.parse_file_refs(body)
         notes.append(
             {
                 "note_id": note_id,
                 "title": str(row.get("title") or ""),
                 "slug": str(row.get("slug") or ""),
                 "category_path": str(row.get("category_path") or ""),
+                "tags": [str(tag) for tag in (row.get("tags") or [])],
+                "created_at": int(row.get("created_at") or 0),
                 "updated_at": int(row.get("updated_at") or 0),
                 "links": [str(target) for target in (links or [])],
+                "files": [str(file_id) for file_id in (files or [])],
             }
         )
     notes.sort(key=lambda item: item["note_id"])

@@ -103,6 +103,8 @@ def note_item_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
     }
     if row.get("links") is not None:
         item["links"] = [str(target) for target in (row.get("links") or [])]
+    if row.get("files") is not None:
+        item["files"] = [str(file_id) for file_id in (row.get("files") or [])]
     if state == const.TARGET_ACTIVE:
         item["gsi_category_pk"] = f"USER#{owner_uuid}#CAT#{category_path}"
         item["gsi_category_sk"] = item["gsi_owner_sk"]
@@ -131,6 +133,8 @@ def note_row_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
     row["tags"] = [str(tag) for tag in (row.get("tags") or [])]
     if "links" in row:
         row["links"] = [str(target) for target in (row.get("links") or [])]
+    if "files" in row:
+        row["files"] = [str(file_id) for file_id in (row.get("files") or [])]
     row["has_public_token"] = bool(row.get("has_public_token"))
     return row
 

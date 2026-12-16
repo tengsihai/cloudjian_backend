@@ -27,11 +27,10 @@ cloudjian_backend/
 │   ├── cloudjian-common/python/cloudjian_common/   # const.py + common.py（全部公共方法）
 │   └── cloudjian-lib/                              # pyarrow（固定版本；PyICU 因 PyPI 无 wheel 不引入）
 ├── src/cloudjian-<method>-<action>/lambda_funtion.py
-├── routes.json                                     # 44 条路由 + 2 个无路由函数
+├── routes.json                                     # 45 条路由 + 2 个无路由函数
 ├── template.yaml                                   # 由 scripts/generate_template.py 生成
 ├── scripts/generate_template.py                    # 路由表 → template.yaml + routes.json
 ├── scripts/build_layers.sh                         # 构建两个 Layer
-└── tests/                                          # 本地冒烟测试（moto）
 
 
 首次使用需在仓库 Settings → Environments 建 `release`，加变量：
@@ -85,8 +84,8 @@ cloudjian_backend/
 python scripts/bootstrap_admin.py --username admin
 ```
 
-脚本会创建 Cognito 用户（`FORCE_CHANGE_PASSWORD`）、加入 `admin` 组、写 `users/_registry.parquet`
-与空的 `users/{uuid}/index.parquet`，并打印一次性临时密码；首次登录强制改密。
+脚本会创建 Cognito 用户（`FORCE_CHANGE_PASSWORD`）、加入 `admin` 组、写 DynamoDB 用户注册表，
+并打印一次性临时密码；首次登录强制改密。
 已有 admin 行时脚本拒绝重复执行。这是唯一需要直接写生产数据的入口，其余仍走 PR + CI。
 
 ## 本地校验
@@ -94,10 +93,6 @@ python scripts/bootstrap_admin.py --username admin
 ```bash
 python -m compileall -q src layers
 python -m pyflakes layers src
-python -I tests/smoke_test.py      # 笔记 / 目录 / 共享 / 图床 / 导出 / 搜索 / 个人设置
-python -I tests/worker_test.py     # 10 类异步任务的执行
-python -I tests/admin_test.py      # 管理后台用户与团队配置
-python -I tests/maintenance_test.py # 定时维护任务
 bash scripts/build_layers.sh       # 需要 Linux x86_64 + Python 3.14（CI 中执行）
 python scripts/generate_template.py
 sam validate --lint --region ap-northeast-1

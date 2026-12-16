@@ -19,6 +19,7 @@ import re
 import secrets
 import time
 import unicodedata
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -96,16 +97,6 @@ def err(
         error_code=code,
         log_code=log_code or code,
     )
-
-
-def raise_err(
-    status: int,
-    code: str,
-    message: str | None = None,
-    headers: Mapping[str, str] | None = None,
-    log_code: str | None = None,
-) -> None:
-    raise ApiError(status, code, message, headers, log_code)
 
 
 def error_code(name: str) -> tuple[int, str]:
@@ -197,6 +188,7 @@ def _json_default(value: Any) -> Any:
 
 _s3_client: Any = None
 _lambda_client: Any = None
+_pdf_render_client: Any = None
 _cognito_client: Any = None
 
 
@@ -221,19 +213,26 @@ def user_pool_id() -> str:
     return value
 
 
-def client_id() -> str:
-    value = os.environ.get(const.ENV_CLIENT_ID)
-    if not value:
-        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
-    return value
-
-
 def lambda_alias() -> str:
     return os.environ.get(const.ENV_LAMBDA_ALIAS) or "live"
 
 
 def jobs_worker_function() -> str:
     value = os.environ.get(const.ENV_JOBS_WORKER_FUNCTION)
+    if not value:
+        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
+    return value
+
+
+def pdf_worker_function() -> str:
+    value = os.environ.get(const.ENV_PDF_WORKER_FUNCTION)
+    if not value:
+        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
+    return value
+
+
+def pdf_render_function() -> str:
+    value = os.environ.get(const.ENV_PDF_RENDER_FUNCTION)
     if not value:
         raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
     return value
@@ -268,6 +267,18 @@ def lambda_client() -> Any:
             config=Config(retries={"max_attempts": 2, "mode": "standard"}, connect_timeout=3, read_timeout=10),
         )
     return _lambda_client
+
+
+def render_lambda_client() -> Any:
+    """同步调用 PDF 渲染函数专用：读超时覆盖渲染函数的 60 秒上限。"""
+    global _pdf_render_client
+    if _pdf_render_client is None:
+        _pdf_render_client = boto3.client(
+            "lambda",
+            region_name=region(),
+            config=Config(retries={"max_attempts": 0, "mode": "standard"}, connect_timeout=3, read_timeout=55),
+        )
+    return _pdf_render_client
 
 
 def cognito() -> Any:
@@ -351,14 +362,6 @@ def request_id(event: Mapping[str, Any]) -> str:
     return str((ctx.get("requestId") or ctx.get("requestId") or ""))
 
 
-def http_method(event: Mapping[str, Any]) -> str:
-    return str((((event.get("requestContext") or {}).get("http") or {}).get("method") or "").upper())
-
-
-def raw_path(event: Mapping[str, Any]) -> str:
-    return str(event.get("rawPath") or (event.get("requestContext") or {}).get("http", {}).get("path") or "")
-
-
 def path_params(event: Mapping[str, Any]) -> dict[str, str]:
     return dict(event.get("pathParameters") or {})
 
@@ -384,7 +387,7 @@ def parse_query(event: Mapping[str, Any], code: str = "NOTE_QUERY_INVALID") -> d
         if len(values) != 1:
             raise ApiError(400, code)
         result[key] = values[0]
-    # 兼容直接调用（测试/控制台）时只给了 queryStringParameters
+    # 直接调用（测试/控制台）时只给 queryStringParameters 也支持
     if not pairs and event.get("queryStringParameters"):
         for key, value in (event.get("queryStringParameters") or {}).items():
             result[str(key)] = "" if value is None else str(value)
@@ -609,10 +612,6 @@ def user_key(user_uuid: str, relative: str) -> str:
     return f"{user_prefix(user_uuid)}{relative.lstrip('/')}"
 
 
-def note_map_key(user_uuid: str, note_id: str) -> str:
-    return user_key(user_uuid, f"{const.NOTE_MAP}{note_id}.json")
-
-
 def note_key(user_uuid: str, category_path: str, slug: str) -> str:
     relative = f"{const.NOTES}{category_path}/{slug}.md" if category_path else f"{const.NOTES}{slug}.md"
     return user_key(user_uuid, relative)
@@ -636,24 +635,12 @@ def version_key(user_uuid: str, note_id: str, ts: str) -> str:
     return user_key(user_uuid, f"{const.VERSIONS}{note_id}/{ts}.md")
 
 
-def profile_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.PROFILE)
-
-
 def job_key(user_uuid: str, job_id: str) -> str:
     return user_key(user_uuid, f"{const.JOBS}{job_id}.msgpack")
 
 
-def jobs_prefix(user_uuid: str) -> str:
-    return user_key(user_uuid, const.JOBS)
-
-
 def lock_key_file(user_uuid: str, lock_key: str) -> str:
     return user_key(user_uuid, f"{const.LOCKS}{lock_key}.json")
-
-
-def search_base_prefix(user_uuid: str) -> str:
-    return user_key(user_uuid, const.SEARCH_BASE)
 
 
 def search_segments_prefix(user_uuid: str) -> str:
@@ -664,13 +651,30 @@ def search_compaction_key(user_uuid: str) -> str:
     return user_key(user_uuid, const.SEARCH_COMPACTION)
 
 
+def files_prefix(user_uuid: str) -> str:
+    return user_key(user_uuid, const.FILES)
+
+
+def file_key(user_uuid: str, file_id: str, filename: str) -> str:
+    return user_key(user_uuid, f"{const.FILES}{file_id}/{filename}")
+
+
+def file_view(meta: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "file_id": str(meta.get("file_id") or ""),
+        "filename": str(meta.get("filename") or ""),
+        "size": int(meta.get("size") or 0),
+        "content_type": str(meta.get("content_type") or "application/octet-stream"),
+        "created_at": int(meta.get("created_at") or 0),
+    }
+
+
 def asset_meta_key(user_uuid: str, asset_id: str) -> str:
     return user_key(user_uuid, f"{const.ASSETS_BY_ASSET}{asset_id}/_meta.json")
 
 
-def asset_object_key(user_uuid: str, visibility: str, note_id: str, asset_id: str, filename: str) -> str:
-    zone = const.ASSETS_PUBLIC if visibility == "public" else const.ASSETS_PRIVATE
-    return user_key(user_uuid, f"{zone}{note_id}/{asset_id}/{filename}")
+def asset_object_key(user_uuid: str, note_id: str, asset_id: str, filename: str) -> str:
+    return user_key(user_uuid, f"{const.ASSETS_PUBLIC}{note_id}/{asset_id}/{filename}")
 
 
 def asset_trash_key(user_uuid: str, note_id: str, asset_id: str, filename: str) -> str:
@@ -714,6 +718,14 @@ def revoke_publink(owner_uuid: str, token: str, now: int | None = None) -> None:
 
 def export_single_key(user_uuid: str, note_id: str, ts: str) -> str:
     return f"{const.EXPORTS}{user_uuid}/{note_id}-{ts}.md"
+
+
+def export_pdf_key(user_uuid: str, note_id: str, ts: str) -> str:
+    return f"{const.EXPORTS}{user_uuid}/{note_id}-{ts}.pdf"
+
+
+def export_html_key(user_uuid: str, job_id: str) -> str:
+    return f"{const.EXPORTS}{user_uuid}/tmp/{job_id}.html"
 
 
 def export_bundle_key(user_uuid: str, job_id: str) -> str:
@@ -944,10 +956,6 @@ def put_doc(
     return put_msgpack(key, value, if_match, if_none_match, tags, cache_control, metadata)
 
 
-def delete_doc(key: str, missing_ok: bool = True) -> None:
-    delete(key, missing_ok=missing_ok)
-
-
 def delete(key: str, missing_ok: bool = True) -> None:
     try:
         s3().delete_object(Bucket=bucket(), Key=key)
@@ -1029,10 +1037,17 @@ def list_common_prefixes(prefix: str) -> list[str]:
     return [p.get("Prefix") or "" for p in (page_result.get("CommonPrefixes") or [])]
 
 
-def presign_get(key: str, expires_sec: int = const.EXPORT_PRESIGN_SEC, filename: str | None = None) -> str:
+def presign_get(
+    key: str,
+    expires_sec: int = const.EXPORT_PRESIGN_SEC,
+    filename: str | None = None,
+    *,
+    inline: bool = False,
+) -> str:
     params: dict[str, Any] = {"Bucket": bucket(), "Key": key}
     if filename:
-        params["ResponseContentDisposition"] = f'attachment; filename="{quote(filename)}"'
+        disposition = "inline" if inline else "attachment"
+        params["ResponseContentDisposition"] = f'{disposition}; filename="{quote(filename)}"'
     return s3().generate_presigned_url("get_object", Params=params, ExpiresIn=expires_sec)
 
 
@@ -1046,20 +1061,6 @@ def presign_put(key: str, content_type: str, expires_sec: int = const.ASSET_PRES
 
 def cdn_url(key: str) -> str:
     return f"https://{cdn_domain()}/{quote(key, safe='/')}"
-
-
-def s3_url(key: str) -> str:
-    return f"https://{bucket()}.s3.{region()}.amazonaws.com/{quote(key, safe='/')}"
-
-
-def map_s3(exc: Exception, missing_code: str = "INTERNAL_ERROR", conflict_code: str = "INTERNAL_ERROR") -> ApiError:
-    if isinstance(exc, S3NotFound):
-        return ApiError(404, missing_code)
-    if isinstance(exc, S3Conflict):
-        return ApiError(412, conflict_code)
-    if isinstance(exc, ClientError) and _is_not_found(exc):
-        return ApiError(404, missing_code)
-    return ApiError(500, "INTERNAL_ERROR")
 
 
 # ---------------------------------------------------------------------------
@@ -1156,14 +1157,6 @@ def registry_row(user_uuid: str) -> dict[str, Any] | None:
     return ddbx.get_registry_item(user_uuid)
 
 
-def registry_by_username(username_lower: str) -> dict[str, Any] | None:
-    rows = read_registry() or []
-    for row in rows:
-        if row.get("username_lower") == username_lower:
-            return row
-    return None
-
-
 def client_ip(event: Mapping[str, Any]) -> str | None:
     """取网关看到的来源 IP：payload 2.0 的 requestContext.http.sourceIp，退回 X-Forwarded-For 首段。"""
     ctx = event.get("requestContext") if isinstance(event, Mapping) else None
@@ -1188,23 +1181,53 @@ _IP_REGION_RULES: tuple[tuple[str, str], ...] = (
 
 _PRIVATE_PREFIXES = ("10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
 
+_IP_REGION_CACHE: dict[str, str] = {}
+_IP_REGION_TIMEOUT = 1.2
+
+
+def _lookup_public_region(ip: str) -> str:
+    """公开 IP 归属地：ipwho.is，短超时 + 进程内缓存；失败返回未知地区。"""
+    cached = _IP_REGION_CACHE.get(ip)
+    if cached:
+        return cached
+    try:
+        url = f"https://ipwho.is/{quote(ip)}?lang=zh-CN"
+        request = urllib.request.Request(url, headers={"User-Agent": "CloudJian/1.0"})
+        with urllib.request.urlopen(request, timeout=_IP_REGION_TIMEOUT) as response:
+            data = json.loads(response.read(4096).decode("utf-8", "replace"))
+        if not isinstance(data, dict) or not data.get("success"):
+            return "未知地区"
+        country = str(data.get("country") or "").strip()
+        region = str(data.get("region") or "").strip()
+        city = str(data.get("city") or "").strip()
+        if not country:
+            return "未知地区"
+        detail = city or region
+        location = f"{country} · {detail}" if detail and detail != country else country
+    except Exception:  # noqa: BLE001 - 归属地只作展示，网络失败不影响主流程
+        return "未知地区"
+    if len(_IP_REGION_CACHE) >= 256:
+        _IP_REGION_CACHE.clear()
+    _IP_REGION_CACHE[ip] = location
+    return location
+
 
 def region_of_ip(ip: str | None) -> str:
-    """离线 IP 归属地：只覆盖演示网段与内网，未命中返回「未知地区」。
+    """IP 归属地：本机/内网即时判断，公开 IP 调 ipwho.is 查询。
 
-    服务端不做外部地理查询；该值只作展示，不能用于安全判定。
+    结果只作展示，不能用于安全判定；查询失败返回「未知地区」。
     """
     value = str(ip or "").strip()
     if not value:
         return "未知地区"
     if value in ("127.0.0.1", "::1"):
         return "本机"
-    if value.startswith(_PRIVATE_PREFIXES):
+    if value.startswith(_PRIVATE_PREFIXES) or value.lower().startswith(("fc", "fd", "fe80:")):
         return "内网"
     for prefix, region in _IP_REGION_RULES:
         if value.startswith(prefix):
             return region
-    return "未知地区"
+    return _lookup_public_region(value)
 
 
 def client_app(event: Mapping[str, Any]) -> str:
@@ -1249,7 +1272,7 @@ def _upsert_access_log(
 def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip: str | None = None) -> None:
     """把 AccessToken 的 iat 与来源 IP 记为最近登录，并追加一条访问记录。
 
-    iat 前进时写一次；同一 iat 但注册表里还没有 IP 时补写一次（兼容先上时间、后上 IP 的过渡）。
+    iat 前进时写一次；同一 iat 但注册表里还没有 IP 时补写一次。
     同一会话的后续请求 iat 不变且已有 IP，不再写。写失败只记日志，不阻断本次请求。
     """
     try:
@@ -1277,19 +1300,6 @@ def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip:
         attach_log(event, last_login_at=iat_ms, last_login_ip=ip, access_logs=len(logs))
     except Exception as exc:  # 最近登录只是展示信息
         attach_log(event, last_login_error=type(exc).__name__)
-
-
-def read_share_inbox(grantee_uuid: str | None = None, missing_ok: bool = True) -> list[dict[str, Any]]:
-    rows = (
-        ddbx.query_shares_by_grantee(grantee_uuid)
-        if grantee_uuid
-        else ddbx.scan_all_shares()
-    )
-    return [row for row in rows if row.get("status") == const.TARGET_ACTIVE]
-
-
-def write_share_inbox(rows: Sequence[Mapping[str, Any]]) -> None:
-    """DDB 模式下共享记录由 write_share_record 落库，不再维护 S3 收件箱。"""
 
 
 # ---------------------------------------------------------------------------
@@ -1343,11 +1353,6 @@ def auth_guard(
     return caller
 
 
-def caller_from(event: Mapping[str, Any]) -> dict[str, Any] | None:
-    state = event.get("_cloudjian") if isinstance(event, Mapping) else None
-    return state.get("caller") if isinstance(state, dict) else None
-
-
 def attach_log(event: Mapping[str, Any], **fields: Any) -> None:
     if isinstance(event, dict):
         event.setdefault("_cloudjian", {}).setdefault("log", {}).update(fields)
@@ -1365,7 +1370,6 @@ FRONTMATTER_ORDER = (
     "category",
     "tags",
     "lang",
-    "visibility",
     "public_token",
     "version",
     "created_at",
@@ -1455,6 +1459,48 @@ def _decode_value(value_text: str) -> Any:
     return value_text
 
 
+WIKI_LINK_RE = re.compile(r"\[\[([^\[\]\n]{1,300})\]\]")
+# 正文里指向文件库的引用：Markdown 链接 `[..](/files/{id})` 或 HTML `src|href="/files/{id}"`
+_FILE_REF_RE = re.compile(
+    r"""(?:\]\(\s*|(?:src|href)\s*=\s*["']\s*)/files/([0-9A-Za-z]{26})(?![0-9A-Za-z])""",
+    re.IGNORECASE,
+)
+
+
+def parse_file_refs(text: str) -> list[str]:
+    """提取正文引用的附件 file_id，去重保序、统一大写，最多 200 个。"""
+    refs: list[str] = []
+    seen: set[str] = set()
+    for match in _FILE_REF_RE.finditer(text or ""):
+        file_id = match.group(1).upper()
+        if file_id in seen:
+            continue
+        seen.add(file_id)
+        refs.append(file_id)
+        if len(refs) >= 200:
+            break
+    return refs
+
+
+def parse_wiki_links(text: str) -> list[str]:
+    """提取 [[标题]] / [[标题|显示]] / [[笔记本/标题]] 的目标，去重保序。"""
+    links: list[str] = []
+    seen: set[str] = set()
+    for match in WIKI_LINK_RE.finditer(text or ""):
+        target = match.group(1).split("|", 1)[0].split("#", 1)[0].strip()
+        if not target:
+            continue
+        target = unicodedata.normalize("NFC", target)
+        key = target.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        links.append(target)
+        if len(links) >= 200:
+            break
+    return links
+
+
 def build_frontmatter(
     note_id: str,
     title: str,
@@ -1462,7 +1508,6 @@ def build_frontmatter(
     category_path: str,
     tags: Sequence[str],
     lang: str,
-    visibility: str,
     public_token: str | None,
     version: int,
     created_at: int,
@@ -1479,7 +1524,6 @@ def build_frontmatter(
         "category": category_path,
         "tags": list(tags),
         "lang": lang,
-        "visibility": visibility,
         "public_token": public_token,
         "version": int(version),
         "created_at": int(created_at),
@@ -1537,16 +1581,7 @@ def get_note(owner_uuid: str, note_id: str, missing_ok: bool = True) -> tuple[di
     return pointer, frontmatter, body, obj["body"].decode("utf-8"), obj.get("etag")
 
 
-def get_trashed_note(owner_uuid: str, note_id: str) -> tuple[dict[str, Any], str, str | None] | None:
-    obj = get_object(trash_key(owner_uuid, note_id), missing_ok=True)
-    if obj is None:
-        return None
-    frontmatter, body = document_from_bytes(obj["body"])
-    return frontmatter, obj["body"].decode("utf-8"), obj.get("etag")
-
-
-def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None) -> dict[str, Any]:
-    visibility = str(frontmatter.get("visibility") or "private")
+def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], size_bytes: int, active_share_count: int = 0, state: str | None = None, trashed_at: int | None = None, has_public_token: bool | None = None, links: Sequence[str] | None = None, files: Sequence[str] | None = None) -> dict[str, Any]:
     token = frontmatter.get("public_token")
     category_path = str(frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path", ""))
     slug = str(frontmatter.get("slug") or pointer.get("slug") or "")
@@ -1558,14 +1593,15 @@ def note_index_row(owner_uuid: str, pointer: Mapping[str, Any], frontmatter: Map
         "category_path": category_path,
         "key": str(pointer.get("key") or note_key(owner_uuid, category_path, slug)),
         "tags": list(frontmatter.get("tags") or []),
+        "links": None if links is None else [str(target) for target in links],
+        "files": None if files is None else [str(file_id) for file_id in files],
         "lang": str(frontmatter.get("lang") or "unknown"),
-        "visibility": visibility,
         "state": state or const.TARGET_ACTIVE,
         "version": int(frontmatter.get("version") or 1),
         "created_at": int(frontmatter.get("created_at") or 0),
         "updated_at": int(frontmatter.get("updated_at") or 0),
         "trashed_at": trashed_at,
-        "purge_after": (int(trashed_at) + const.RETENTION_MS) if trashed_at else None,
+        "purge_after": (int(trashed_at) + const.TRASH_RETENTION_MS) if trashed_at else None,
         "size_bytes": int(size_bytes),
         "content_sha256": str(frontmatter.get("content_sha256") or ""),
         "has_public_token": bool(token) if has_public_token is None else has_public_token,
@@ -1636,10 +1672,6 @@ def find_note_owner(caller_uuid: str, note_id: str) -> str | None:
     return owner_uuid or None
 
 
-def _share_record_active(owner_uuid: str, share: Mapping[str, Any]) -> bool:
-    return str(share.get("status") or "") == const.TARGET_ACTIVE
-
-
 def share_access_detail(
     caller_uuid: str,
     owner_uuid: str,
@@ -1648,7 +1680,7 @@ def share_access_detail(
 ) -> dict[str, Any]:
     """返回命中的共享详情：level / share_id / revoked / target_type / target_dir。
 
-    level=owner 表示本人；None 表示无授权。revoked=True 表示存在匹配但已撤销的共享。
+    level=owner 表示笔记归当前用户所有；None 表示无授权。revoked=True 表示存在匹配但已撤销的共享。
     """
     if caller_uuid == owner_uuid:
         return {"level": "owner", "share_id": None, "revoked": False, "target_type": None, "target_dir": None}
@@ -1765,18 +1797,6 @@ def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool =
     return None, None
 
 
-def refresh_share_index(owner_uuid: str) -> None:
-    """DDB 模式下共享索引由共享表查询承载，无需刷新 S3 索引。"""
-
-
-def upsert_share_inbox(row: Mapping[str, Any]) -> None:
-    """DDB 模式下共享记录即共享表项，无需维护 S3 收件箱。"""
-
-
-def mark_inbox_revoked(share_id: str, revoked_at: int) -> None:
-    """DDB 模式下撤销状态写在共享表项上，无需同步 S3 收件箱。"""
-
-
 # ---------------------------------------------------------------------------
 # 笔记本
 # ---------------------------------------------------------------------------
@@ -1854,7 +1874,6 @@ def ensure_ancestor_dirs(owner_uuid: str, category_path: str, created_by: str | 
             "created_at": now,
             "updated_at": now,
             "created_by": created_by or owner_uuid,
-            "shared_with": None,
         }
         try:
             write_dir_meta(owner_uuid, ancestor, meta, if_none_match=True)
@@ -2030,6 +2049,37 @@ def invoke_job_worker(job_id: str, reason: str = "start", owner_uuid: str | None
     )
 
 
+def invoke_pdf_worker(job_id: str, owner_uuid: str) -> None:
+    payload = json.dumps({"job_id": job_id, "user_uuid": owner_uuid}, ensure_ascii=False).encode("utf-8")
+    lambda_client().invoke(
+        FunctionName=pdf_worker_function(),
+        InvocationType="Event",
+        Payload=payload,
+        Qualifier=lambda_alias(),
+    )
+
+
+def invoke_pdf_renderer(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """同步调用渲染函数；失败统一抛 EXPORT_JOB_FAILED，由调用方写 job。"""
+    response = render_lambda_client().invoke(
+        FunctionName=pdf_render_function(),
+        InvocationType="RequestResponse",
+        Payload=json.dumps(dict(payload), ensure_ascii=False).encode("utf-8"),
+        Qualifier=lambda_alias(),
+    )
+    if response.get("FunctionError"):
+        raise ApiError(500, "EXPORT_JOB_FAILED", log_code="PDF_RENDER_FAILED")
+    stream = response.get("Payload")
+    raw = stream.read() if stream is not None else b""
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(500, "EXPORT_JOB_FAILED", log_code="PDF_RENDER_BAD_RESPONSE") from exc
+    return data if isinstance(data, dict) else {}
+
+
 def acquire_lock(owner_uuid: str, lock_key_value: str, job_id: str) -> str | None:
     """成功获取返回 None；已被占用返回现有 job_id。"""
 
@@ -2071,7 +2121,7 @@ def dir_job_conflict(owner_uuid: str, category_path: str, include_self: bool = T
     if not include_self and paths:
         paths = paths[:-1]
     for path in paths:
-        for job_type in ("move_dir", "trash_dir"):
+        for job_type in ("move_dir", "trash_dir", "delete_dir"):
             found = find_lock(owner_uuid, lock_key(job_type, path))
             if found:
                 return found
@@ -2094,16 +2144,6 @@ def job_running_error(found: Mapping[str, Any]) -> ApiError:
     job = found.get("job") or {}
     message = const.ERRORS["JOB_RUNNING"][1]
     return ApiError(409, "JOB_RUNNING", message, headers={"X-Job-Id": str(job.get("job_id") or "")}, log_code="JOB_RUNNING")
-
-
-def require_no_job(owner_uuid: str, note_id: str | None = None, category_path: str | None = None) -> None:
-    found = None
-    if note_id:
-        found = note_job_conflict(owner_uuid, note_id)
-    if found is None and category_path is not None:
-        found = dir_job_conflict(owner_uuid, category_path)
-    if found:
-        raise job_running_error(found)
 
 
 # ---------------------------------------------------------------------------
@@ -2199,6 +2239,27 @@ def replace_asset_placeholders(content: str, resolver: Callable[[str], str | Non
     return _ASSET_PLACEHOLDER_RE.sub(_replace, content or "")
 
 
+# 正文音频/视频嵌入中指向文件库的 src：<video|audio|source src="/files/{file_id}">
+_MEDIA_FILE_SRC_RE = re.compile(
+    r"""(<(?:video|audio|source)\b[^>]*?\bsrc\s*=\s*["'])/files/([0-9A-Za-z]{26})(["'])""",
+    re.IGNORECASE,
+)
+
+
+def media_file_ids(source: str) -> list[str]:
+    return list(dict.fromkeys(match.group(2).upper() for match in _MEDIA_FILE_SRC_RE.finditer(source or "")))
+
+
+def replace_media_file_srcs(source: str, url_by_file: Mapping[str, str]) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        url = url_by_file.get(match.group(2).upper())
+        if not url:
+            return match.group(0)
+        return f"{match.group(1)}{url}{match.group(3)}"
+
+    return _MEDIA_FILE_SRC_RE.sub(_replace, source or "")
+
+
 def asset_meta(owner_uuid: str, asset_id: str) -> tuple[dict[str, Any] | None, str | None]:
     value, etag = get_json(asset_meta_key(owner_uuid, asset_id), missing_ok=True)
     return (value if isinstance(value, dict) else None), etag
@@ -2212,15 +2273,11 @@ def asset_public_url(owner_uuid: str, meta: Mapping[str, Any]) -> str | None:
 
 
 def asset_url_for_meta(owner_uuid: str, meta: Mapping[str, Any]) -> str:
-    visibility = str(meta.get("visibility") or "private")
-    storage_key = str(meta.get("storage_key") or "")
-    if visibility == "public":
-        return cdn_url(storage_key)
-    return presign_get(storage_key, const.ASSET_PRESIGN_SEC)
+    return asset_public_url(owner_uuid, meta) or ""
 
 
-def asset_key_matches(owner_uuid: str, note_id: str, asset_id: str, filename: str, key: str, visibility: str) -> bool:
-    expected = asset_object_key(owner_uuid, visibility, note_id, asset_id, filename)
+def asset_key_matches(owner_uuid: str, note_id: str, asset_id: str, filename: str, key: str) -> bool:
+    expected = asset_object_key(owner_uuid, note_id, asset_id, filename)
     return key == expected
 
 
@@ -2513,7 +2570,7 @@ def search_score(fields: Mapping[tuple[str, str], int]) -> int:
 
 
 # ---------------------------------------------------------------------------
-# 全局公开索引 public_index/（只收 visibility=public 的笔记倒排）
+# 全局公开索引 public_index/（只收有公开链接 token 的笔记倒排）
 # ---------------------------------------------------------------------------
 
 

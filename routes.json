@@ -134,6 +134,14 @@
       "worker": false
     },
     {
+      "route_key": "GET /graph",
+      "function": "cloudjian-graph-api",
+      "folder": "cloudjian-get-graph_get",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
       "route_key": "GET /dirs",
       "function": "cloudjian-dirs-list-api",
       "folder": "cloudjian-get-dirs_list",
@@ -163,7 +171,7 @@
       "folder": "cloudjian-delete-dirs_delete",
       "auth": "JWT",
       "job_types": [
-        "trash_dir"
+        "delete_dir"
       ],
       "worker": false
     },
@@ -268,6 +276,46 @@
       "worker": false
     },
     {
+      "route_key": "POST /files/presign",
+      "function": "cloudjian-files-presign-api",
+      "folder": "cloudjian-post-files_presign",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /files/register",
+      "function": "cloudjian-files-register-api",
+      "folder": "cloudjian-post-files_register",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /files",
+      "function": "cloudjian-files-list-api",
+      "folder": "cloudjian-get-files_list",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "GET /files/{file_id}/url",
+      "function": "cloudjian-files-url-api",
+      "folder": "cloudjian-get-files_url",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "DELETE /files/{file_id}",
+      "function": "cloudjian-files-delete-api",
+      "folder": "cloudjian-delete-files_delete",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
       "route_key": "GET /admin/users",
       "function": "cloudjian-admin-users-list-api",
       "folder": "cloudjian-get-admin_users_list",
@@ -325,7 +373,8 @@
       "folder": "cloudjian-post-exports_create",
       "auth": "JWT",
       "job_types": [
-        "export_dir"
+        "export_dir",
+        "export_pdf"
       ],
       "worker": false
     },
@@ -384,6 +433,22 @@
       "auth": "NONE",
       "job_types": [],
       "worker": true
+    },
+    {
+      "route_key": null,
+      "function": "cloudjian-export-pdf-run-api",
+      "folder": "cloudjian-export-pdf_run",
+      "auth": "NONE",
+      "job_types": [],
+      "worker": true
+    },
+    {
+      "route_key": null,
+      "function": "cloudjian-pdf-render-api",
+      "folder": "cloudjian-pdf-render",
+      "auth": "NONE",
+      "job_types": [],
+      "worker": false
     },
     {
       "route_key": null,

@@ -47,16 +47,14 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
     _p, _frontmatter, _body, _text, _etag = note
     # 图片不分类型，统一存公开区：正文与导出都直接引用 CDN 地址。
-    visibility = "public"
-
     asset_id = common.new_ulid()
-    key = common.asset_object_key(owner_uuid, visibility, note_id, asset_id, filename)
+    key = common.asset_object_key(owner_uuid, note_id, asset_id, filename)
     try:
         upload_url = common.presign_put(key, str(content_type), const.ASSET_PRESIGN_SEC)
     except Exception as exc:  # noqa: BLE001
         raise common.ApiError(500, "INTERNAL_ERROR") from exc
 
-    common.attach_log(event, content_type=content_type, size=size, visibility=visibility)
+    common.attach_log(event, content_type=content_type, size=size)
     return common.ok(
         {
             "asset_id": asset_id,
@@ -66,8 +64,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             "headers": {"Content-Type": content_type},
             "expires_in": const.ASSET_PRESIGN_SEC,
             "expires_at": common.now_ms() + const.ASSET_PRESIGN_SEC * 1000,
-            "asset_visibility": visibility,
-            "visibility": visibility,
         }
     )
 

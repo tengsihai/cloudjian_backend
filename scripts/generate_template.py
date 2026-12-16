@@ -29,10 +29,11 @@ ROUTES = [
     ("cloudjian-post-versions_restore", "cloudjian-versions-restore-api", "POST /notes/{note_id}/versions/{ts}/restore", "JWT", []),
     ("cloudjian-delete-versions_delete", "cloudjian-versions-delete-api", "DELETE /notes/{note_id}/versions/{ts}", "JWT", []),
     ("cloudjian-get-search_query", "cloudjian-search-query-api", "GET /search", "JWT", []),
+    ("cloudjian-get-graph_get", "cloudjian-graph-api", "GET /graph", "JWT", []),
     ("cloudjian-get-dirs_list", "cloudjian-dirs-list-api", "GET /dirs", "JWT", []),
     ("cloudjian-post-dirs_create", "cloudjian-dirs-create-api", "POST /dirs", "JWT", []),
     ("cloudjian-patch-dirs_update", "cloudjian-dirs-update-api", "PATCH /dirs", "JWT", []),
-    ("cloudjian-delete-dirs_delete", "cloudjian-dirs-delete-api", "DELETE /dirs", "JWT", ["trash_dir"]),
+    ("cloudjian-delete-dirs_delete", "cloudjian-dirs-delete-api", "DELETE /dirs", "JWT", ["delete_dir"]),
     ("cloudjian-post-dirs_move", "cloudjian-dirs-move-api", "POST /dirs/move", "JWT", ["move_dir"]),
     ("cloudjian-post-dirs_restore", "cloudjian-dirs-restore-api", "POST /dirs/restore", "JWT", ["restore_dir"]),
     ("cloudjian-get-share_candidates", "cloudjian-share-candidates-api", "GET /share-candidates", "JWT", []),
@@ -45,13 +46,18 @@ ROUTES = [
     ("cloudjian-post-assets_batch_url", "cloudjian-assets-batch-url-api", "POST /assets/urls", "JWT", []),
     ("cloudjian-get-assets_list", "cloudjian-assets-list-api", "GET /assets", "JWT", []),
     ("cloudjian-delete-assets_delete", "cloudjian-assets-delete-api", "DELETE /assets/{asset_id}", "JWT", []),
+    ("cloudjian-post-files_presign", "cloudjian-files-presign-api", "POST /files/presign", "JWT", []),
+    ("cloudjian-post-files_register", "cloudjian-files-register-api", "POST /files/register", "JWT", []),
+    ("cloudjian-get-files_list", "cloudjian-files-list-api", "GET /files", "JWT", []),
+    ("cloudjian-get-files_url", "cloudjian-files-url-api", "GET /files/{file_id}/url", "JWT", []),
+    ("cloudjian-delete-files_delete", "cloudjian-files-delete-api", "DELETE /files/{file_id}", "JWT", []),
     ("cloudjian-get-admin_users_list", "cloudjian-admin-users-list-api", "GET /admin/users", "JWT", []),
     ("cloudjian-post-admin_users_create", "cloudjian-admin-users-create-api", "POST /admin/users", "JWT", []),
     ("cloudjian-patch-admin_users_update", "cloudjian-admin-users-update-api", "PATCH /admin/users/{sub}", "JWT", []),
     ("cloudjian-delete-admin_users_delete", "cloudjian-admin-users-delete-api", "DELETE /admin/users/{sub}", "JWT", ["delete_user"]),
     ("cloudjian-post-admin_users_reset", "cloudjian-admin-users-reset-api", "POST /admin/users/{sub}/reset", "JWT", []),
     ("cloudjian-post-admin_index_rebuild", "cloudjian-admin-index-rebuild-api", "POST /admin/index-rebuild", "JWT", ["rebuild_index"]),
-    ("cloudjian-post-exports_create", "cloudjian-exports-create-api", "POST /exports", "JWT", ["export_dir"]),
+    ("cloudjian-post-exports_create", "cloudjian-exports-create-api", "POST /exports", "JWT", ["export_dir", "export_pdf"]),
     ("cloudjian-get-exports_get", "cloudjian-exports-get-api", "GET /exports/{job_id}", "JWT", []),
     ("cloudjian-get-jobs_get", "cloudjian-jobs-get-api", "GET /jobs/{job_id}", "JWT", []),
     ("cloudjian-get-profile_get", "cloudjian-profile-get-api", "GET /profile", "JWT", []),
@@ -63,8 +69,11 @@ ROUTES = [
 WORKERS = [
     # 账号并发上限过低（部署报 UnreservedConcurrentExecution < 10），先不设保留并发；
     # 账号配额提到 ≥12 后把 2 加回（见 docs/backend 共同设计 02 §1）
-    ("cloudjian-jobs_run", "cloudjian-jobs-run-api", 1024, 900, None, False),
-    ("cloudjian-maintenance", "cloudjian-maintenance-api", 1024, 900, None, True),
+    # (文件夹, 函数名, 内存, 超时, 保留并发, 是否维护角色, 运行时, 层, Handler, 临时存储)
+    ("cloudjian-jobs_run", "cloudjian-jobs-run-api", 1024, 900, None, False, None, None, None, None),
+    ("cloudjian-maintenance", "cloudjian-maintenance-api", 1024, 900, None, True, None, None, None, None),
+    ("cloudjian-export-pdf_run", "cloudjian-export-pdf-run-api", 2048, 60, None, False, None, None, None, None),
+    ("cloudjian-pdf-render", "cloudjian-pdf-render-api", 2048, 60, None, False, "nodejs22.x", ["PdfLayer"], "index.handler", 1024),
 ]
 
 
@@ -81,7 +90,7 @@ def main() -> None:
     add("Transform: AWS::Serverless-2016-10-31")
     add("Description: >")
     add("  cloudjian_backend —— 云笺后端 Lambda 工程。")
-    add(f"  {len(ROUTES) + 2} 个函数（{len(ROUTES)} 条路由 + jobs-run + maintenance），两个层；路由、别名、日志组、")
+    add(f"  {len(ROUTES) + 4} 个函数（{len(ROUTES)} 条路由 + jobs-run + export-pdf-run + pdf-render + maintenance），三个层；路由、别名、日志组、")
     add("  调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。")
     add("")
     add("Parameters:")
@@ -114,6 +123,12 @@ def main() -> None:
     add("  JobsWorkerFunction:")
     add("    Type: String")
     add("    Default: cloudjian-jobs-run-api")
+    add("  PdfWorkerFunction:")
+    add("    Type: String")
+    add("    Default: cloudjian-export-pdf-run-api")
+    add("  PdfRenderFunction:")
+    add("    Type: String")
+    add("    Default: cloudjian-pdf-render-api")
     add("")
     add("Globals:")
     add("  Function:")
@@ -135,6 +150,8 @@ def main() -> None:
     add("        API_ID: !Ref ApiId")
     add("        LAMBDA_ALIAS: !Ref LambdaAlias")
     add("        JOBS_WORKER_FUNCTION: !Ref JobsWorkerFunction")
+    add("        PDF_WORKER_FUNCTION: !Ref PdfWorkerFunction")
+    add("        PDF_RENDER_FUNCTION: !Ref PdfRenderFunction")
     add("        NOTES_TABLE: !Ref NotesTable")
     add("        DIRS_TABLE: !Ref DirsTable")
     add("        SHARES_TABLE: !Ref SharesTable")
@@ -162,18 +179,56 @@ def main() -> None:
     add("        - python3.14")
     add("      RetentionPolicy: Retain")
     add("")
+    add("  PdfLayer:")
+    add("    Type: AWS::Serverless::LayerVersion")
+    add("    Properties:")
+    add("      LayerName: cloudjian-pdf")
+    add("      Description: Puppeteer + 无头 Chromium + 字体与图表资产（只挂 pdf-render）")
+    add("      ContentUri: layers/cloudjian-pdf/build/")
+    add("      CompatibleRuntimes:")
+    add("        - nodejs22.x")
+    add("      RetentionPolicy: Retain")
+    add("")
 
-    def function_block(logical: str, folder: str, function: str, role: str, memory: int | None = None, timeout: int | None = None, concurrency: int | None = None) -> None:
+    def function_block(
+        logical: str,
+        folder: str,
+        function: str,
+        role: str,
+        memory: int | None = None,
+        timeout: int | None = None,
+        concurrency: int | None = None,
+        runtime: str | None = None,
+        layers: list[str] | None = None,
+        handler: str | None = None,
+        ephemeral: int | None = None,
+    ) -> None:
         add(f"  {logical}:")
         add("    Type: AWS::Serverless::Function")
+        if layers:
+            # SAM Globals 的列表属性是「全局 + 局部」拼接，不是覆盖；不忽略 Layers 会把
+            # CommonLayer/LibLayer（约 155MB）一起挂上，PdfRender 超过 Lambda 250MB 上限。
+            add("    IgnoreGlobals:")
+            add("      - Layers")
         add("    Properties:")
         add(f"      FunctionName: {function}")
         add(f"      CodeUri: src/{folder}/")
         add(f"      Role: !Ref {role}")
+        if runtime:
+            add(f"      Runtime: {runtime}")
+        if handler:
+            add(f"      Handler: {handler}")
+        if layers:
+            add("      Layers:")
+            for layer in layers:
+                add(f"        - !Ref {layer}")
         if memory:
             add(f"      MemorySize: {memory}")
         if timeout:
             add(f"      Timeout: {timeout}")
+        if ephemeral:
+            add("      EphemeralStorage:")
+            add(f"        Size: {ephemeral}")
         if concurrency:
             add(f"      ReservedConcurrentExecutions: {concurrency}")
         add("")
@@ -187,11 +242,13 @@ def main() -> None:
         # Version 的属性里只有 Description 能随发布变化（SAM 函数不暴露 CodeSha256 属性）：
         # 放 CodeVersion + 层 ARN，缺了它 CFN 认为 Version 没变，别名 live 会一直停在
         # 首个版本，后续发布只更新 $LATEST（线上实际跑旧代码）。
+        version_layers = layers or ["CommonLayer", "LibLayer"]
+        layers_refs = " ".join(f"${{{layer}}}" for layer in version_layers)
         add(f"  {logical}Version:")
         add("    Type: AWS::Lambda::Version")
         add("    Properties:")
         add(f"      FunctionName: !Ref {logical}")
-        add('      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"')
+        add(f'      Description: !Sub "code=${{CodeVersion}} layers={layers_refs}"')
         add("")
         add(f"  {logical}Alias:")
         add("    Type: AWS::Lambda::Alias")
@@ -234,16 +291,18 @@ def main() -> None:
         add("      SourceArn: !Sub \"arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*\"")
         add("")
 
-    for folder, function, memory, timeout, concurrency, is_maintenance in WORKERS:
+    for folder, function, memory, timeout, concurrency, is_maintenance, runtime, layers, handler, ephemeral in WORKERS:
         logical = logical_id(function)
         role = "MaintenanceRoleArn" if is_maintenance else "LambdaRoleArn"
-        function_block(logical, folder, function, role, memory, timeout, concurrency)
+        function_block(logical, folder, function, role, memory, timeout, concurrency, runtime, layers, handler, ephemeral)
 
     add("Outputs:")
     add("  CommonLayerVersion:")
     add("    Value: !Ref CommonLayer")
     add("  LibLayerVersion:")
     add("    Value: !Ref LibLayer")
+    add("  PdfLayerVersion:")
+    add("    Value: !Ref PdfLayer")
     add("")
 
     (ROOT / "template.yaml").write_text("\n".join(lines), encoding="utf-8")
@@ -260,6 +319,8 @@ def main() -> None:
         for folder, function, route_key, auth, jobs in ROUTES
     ]
     routes.append({"route_key": None, "function": "cloudjian-jobs-run-api", "folder": "cloudjian-jobs_run", "auth": "NONE", "job_types": [], "worker": True})
+    routes.append({"route_key": None, "function": "cloudjian-export-pdf-run-api", "folder": "cloudjian-export-pdf_run", "auth": "NONE", "job_types": [], "worker": True})
+    routes.append({"route_key": None, "function": "cloudjian-pdf-render-api", "folder": "cloudjian-pdf-render", "auth": "NONE", "job_types": [], "worker": False})
     routes.append({"route_key": None, "function": "cloudjian-maintenance-api", "folder": "cloudjian-maintenance", "auth": "NONE", "job_types": [], "worker": False})
     (ROOT / "routes.json").write_text(json.dumps({"routes": routes}, ensure_ascii=False, indent=2), encoding="utf-8")
 

@@ -77,8 +77,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     lang = common.validate_lang(source_fm.get("lang"))
 
     # 复制出的笔记不带分享链接。
-    visibility = "private"
-
     now = common.now_ms()
     note_id = common.new_ulid()
     slug = common.ensure_unique_slug(owner_uuid, target, title)
@@ -89,7 +87,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         category_path=target,
         tags=tags,
         lang=lang,
-        visibility=visibility,
         public_token=None,
         version=1,
         created_at=now,
@@ -112,6 +109,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             len(document.encode("utf-8")),
             active_share_count=0,
             has_public_token=False,
+            links=common.parse_wiki_links(source_body),
+            files=common.parse_file_refs(source_body),
         ),
     )
     common.write_search_upsert(owner_uuid, note_id, title, tags, source_body)

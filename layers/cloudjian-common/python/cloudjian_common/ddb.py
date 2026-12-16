@@ -75,7 +75,6 @@ def note_item_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
     slug = str(row.get("slug") or "")
     updated_at = _int(row.get("updated_at"))
     state = str(row.get("state") or const.TARGET_ACTIVE)
-    visibility = str(row.get("visibility") or "private")
     title = str(row.get("title") or "")
 
     item: dict[str, Any] = {
@@ -90,7 +89,6 @@ def note_item_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "category_path": category_path,
         "tags": [str(tag) for tag in (row.get("tags") or [])],
         "lang": str(row.get("lang") or "unknown"),
-        "visibility": visibility,
         "state": state,
         "version": _int(row.get("version"), 1),
         "created_at": _int(row.get("created_at")),
@@ -103,12 +101,13 @@ def note_item_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "gsi_owner_pk": f"USER#{owner_uuid}",
         "gsi_owner_sk": f"UPDATED#{updated_at:013d}#{note_id}",
     }
+    if row.get("links") is not None:
+        item["links"] = [str(target) for target in (row.get("links") or [])]
+    if row.get("files") is not None:
+        item["files"] = [str(file_id) for file_id in (row.get("files") or [])]
     if state == const.TARGET_ACTIVE:
         item["gsi_category_pk"] = f"USER#{owner_uuid}#CAT#{category_path}"
         item["gsi_category_sk"] = item["gsi_owner_sk"]
-        if visibility == "public":
-            item["gsi_public_pk"] = "PUBLIC"
-            item["gsi_public_sk"] = item["gsi_owner_sk"]
     for name in ("trashed_at", "purge_after"):
         value = row.get(name)
         if value is not None:
@@ -125,8 +124,6 @@ def note_row_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
         "gsi_owner_sk",
         "gsi_category_pk",
         "gsi_category_sk",
-        "gsi_public_pk",
-        "gsi_public_sk",
         "title_fold",
     }
     row = {name: value for name, value in item.items() if name not in skip}
@@ -134,6 +131,10 @@ def note_row_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
         if name in row and isinstance(row[name], Decimal):
             row[name] = int(row[name])
     row["tags"] = [str(tag) for tag in (row.get("tags") or [])]
+    if "links" in row:
+        row["links"] = [str(target) for target in (row.get("links") or [])]
+    if "files" in row:
+        row["files"] = [str(file_id) for file_id in (row.get("files") or [])]
     row["has_public_token"] = bool(row.get("has_public_token"))
     return row
 

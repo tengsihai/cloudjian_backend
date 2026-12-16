@@ -14,7 +14,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     items = [entry for entry in (row.get("access_logs") or []) if isinstance(entry, dict)]
     items.sort(key=lambda entry: int(entry.get("accessed_at") or 0), reverse=True)
-    # 同一 IP 只展示最近一次；历史里已写入的重复记录也在读取侧折叠。
+    # 同一 IP 只展示最近一次；重复记录在读取侧折叠。
     deduped: list[dict[str, Any]] = []
     seen_ips: set[str] = set()
     for entry in items:

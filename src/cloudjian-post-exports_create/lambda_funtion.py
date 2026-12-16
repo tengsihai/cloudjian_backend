@@ -52,9 +52,7 @@ def _prepare_note(owner_uuid: str, note_id: str, zip_mode: bool) -> tuple[str, l
             rel = f"{meta.get('note_id')}/{asset_id}/{filename}"
             files.append((f"public/{rel}", str(meta.get("storage_key") or "")))
             return f"{_asset_prefix(depth)}public/{rel}"
-        if meta.get("visibility") == "public":
-            return common.asset_public_url(owner_uuid, meta)
-        return common.asset_url_for_meta(owner_uuid, meta)
+        return common.asset_public_url(owner_uuid, meta) or common.asset_url_for_meta(owner_uuid, meta)
 
     content = common.replace_asset_placeholders(body, resolver)
     # 导出只给正文，不带 YAML Frontmatter（note_id、公开 token 等元数据不外泄）。
@@ -62,7 +60,7 @@ def _prepare_note(owner_uuid: str, note_id: str, zip_mode: bool) -> tuple[str, l
 
 
 def _selected_note_ids(user_uuid: str, values: Any) -> list[str]:
-    """校验多选导出：逐个确认存在、属于本人且未删除，去重后返回。"""
+    """校验多选导出：逐个确认存在、属于当前用户且未删除，去重后返回。"""
     if not isinstance(values, list) or not values:
         raise common.ApiError(400, "EXPORT_SCOPE_INVALID")
     note_ids: list[str] = []
@@ -99,6 +97,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if not has_note and not has_notes and not has_dir:
         raise common.ApiError(400, "EXPORT_SCOPE_INVALID")
 
+    format_value = body.get("format") or "md"
+    if format_value not in ("md", "pdf"):
+        raise common.ApiError(400, "EXPORT_FORMAT_INVALID")
+    if format_value == "pdf" and not has_note:
+        raise common.ApiError(400, "EXPORT_FORMAT_INVALID")
+
     if has_note:
         raw_note_id = body.get("note_id")
         if not common.is_ulid(raw_note_id):
@@ -116,6 +120,26 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if note is None:
             raise common.ApiError(404, "NOTE_NOT_FOUND")
         _p, frontmatter, _body, _text, _etag = note
+        if format_value == "pdf":
+            title = str(frontmatter.get("title") or frontmatter.get("slug") or note_id)
+            ts = common.ts13(common.now_ms())
+            key = common.export_pdf_key(user_uuid, note_id, ts)
+            filename = f"{common.safe_filename(title)}.pdf"
+            job = common.create_job(
+                user_uuid,
+                "export_pdf",
+                {"kind": "note", "note_id": note_id, "key": key, "filename": filename, "title": title},
+                1,
+                result={},
+            )
+            job_id = str(job["job_id"])
+            try:
+                common.invoke_pdf_worker(job_id, user_uuid)
+            except Exception as exc:  # noqa: BLE001
+                common.delete_job(user_uuid, job_id)
+                raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
+            common.attach_log(event, scope="note", mode="async", format="pdf", notes=1)
+            return common.ok({"job_id": job_id}, status=202)
         document, _files = _prepare_note(owner_uuid, note_id, zip_mode=False)
         ts = common.ts13(common.now_ms())
         key = common.export_single_key(user_uuid, note_id, ts)

@@ -100,7 +100,7 @@ def _sort_rows(
             reverse=reverse,
         )
         return rows
-    # 方案 A：PyPI 的 PyICU 无 wheel，排序降级为大小写不敏感的码点序（locale 仅保留参数兼容）
+    # 方案 A：PyPI 的 PyICU 无 wheel，排序降级为大小写不敏感的码点序（locale 仅校验、不参与定序）
     rows.sort(key=lambda row: str(row.get("note_id") or ""), reverse=True)
     rows.sort(
         key=lambda row: (not str(row.get("title") or ""), str(row.get("title") or "").casefold()),

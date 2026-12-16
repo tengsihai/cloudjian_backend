@@ -15,25 +15,28 @@ from __future__ import annotations
 SCHEMA_VERSION = 1
 JSON_CONTENT_TYPE = "application/json; charset=utf-8"
 MARKDOWN_CONTENT_TYPE = "text/markdown; charset=utf-8"
+PDF_CONTENT_TYPE = "application/pdf"
 NO_STORE = {"Cache-Control": "private, no-store"}
 PUBLIC_SHORT_CACHE = {"Cache-Control": "public, max-age=60"}
-MAX_RESP_BYTES = 6 * 1024 * 1024
 
 # 时间
 MS_PER_SEC = 1000
 MS_PER_DAY = 86_400_000
+TRASH_RETENTION_DAYS = 14
+TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * MS_PER_DAY
 RETENTION_DAYS = 30
 RETENTION_MS = RETENTION_DAYS * MS_PER_DAY
 VERSION_MERGE_WINDOW_MS = 10 * 60 * 1000
 JOB_EXPIRES_MS = 7 * MS_PER_DAY
 EXPORT_PRESIGN_SEC = 300
-EXPORT_ZIP_PRESIGN_SEC = 600
 ASSET_PRESIGN_SEC = 300
+FILE_PRESIGN_SEC = 300
+# 音频/视频附件内联播放的预签名有效期（需要支持拖动进度条等长时请求）
+FILE_MEDIA_PRESIGN_SEC = 3600
 
 # 分页
 DEFAULT_PAGE_SIZE = 20
 PAGE_SIZES = (20, 50, 100)
-SEARCH_PAGE_SIZE_MAX = 20
 SHARE_CANDIDATE_PAGE_SIZE_MAX = 50
 
 # 文本与路径上限
@@ -48,6 +51,7 @@ MAX_PATH_BYTES = 512
 MAX_FILENAME_LEN = 120
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_ASSET_BYTES = 10 * 1024 * 1024
+MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_ASSET_BATCH = 50
 MAX_PURGE_BATCH = 200
 MAX_VERSIONS = 50
@@ -59,29 +63,21 @@ DEFAULT_SLUG = "未命名笔记"
 # 对象 key 前缀（相对 users/{user_uuid}/）
 # ---------------------------------------------------------------------------
 USERS = "users/"
-REGISTRY = "users/_registry.msgpack"
-SHARE_INBOX = "users/_share_inbox.msgpack"
-TEAM_CONFIG = "users/_team_config.json"
-WEB = "web/"
 PUBLINKS = "publinks/"
 PUBLINK_OWNERS = "publinks/_owners/"
 PUBLIC_INDEX = "public_index/"
 EXPORTS = "exports/"
 
-PROFILE = "profile.json"
-NOTE_MAP = "note_map/"
 NOTES = "notes/"
 TRASH = "trash/"
 VERSIONS = "versions/"
-ASSETS = "assets/"
+FILES = "files/"
 ASSETS_PUBLIC = "assets/public/"
-ASSETS_PRIVATE = "assets/private/"
 ASSETS_BY_ASSET = "assets/by_asset/"
 ASSETS_REFS = "assets/_refs.msgpack"
 ASSETS_TRASH = "assets/_trash/"
 JOBS = "jobs/"
 LOCKS = "jobs/_locks/"
-SEARCH = "search/"
 SEARCH_BASE = "search/base/"
 SEARCH_SEGMENTS = "search/segments/"
 SEARCH_COMPACTION = "search/compaction.json"
@@ -94,20 +90,7 @@ TAG_RETENTION_1D = "1d"
 # ---------------------------------------------------------------------------
 # 任务
 # ---------------------------------------------------------------------------
-JOB_TYPES = (
-    "move_dir",
-    "trash_dir",
-    "restore_dir",
-    "purge_note",
-    "purge_notes",
-    "purge_dir",
-    "purge_all",
-    "delete_user",
-    "export_dir",
-    "rebuild_index",
-)
 PURGE_JOB_TYPES = ("purge_note", "purge_notes", "purge_dir", "purge_all")
-JOBS_CONCURRENCY = 2
 JOB_BATCH_SIZE = 100
 LOCK_TTL_SEC = 900
 JOB_STATUS_RUNNING = "running"
@@ -121,10 +104,11 @@ JOB_STATUS_PARTIAL = "partial"
 ENV_DATA_BUCKET = "DATA_BUCKET"
 ENV_CDN_DOMAIN = "CDN_DOMAIN"
 ENV_USER_POOL_ID = "USER_POOL_ID"
-ENV_CLIENT_ID = "CLIENT_ID"
 ENV_API_ID = "API_ID"
 ENV_LAMBDA_ALIAS = "LAMBDA_ALIAS"
 ENV_JOBS_WORKER_FUNCTION = "JOBS_WORKER_FUNCTION"
+ENV_PDF_WORKER_FUNCTION = "PDF_WORKER_FUNCTION"
+ENV_PDF_RENDER_FUNCTION = "PDF_RENDER_FUNCTION"
 ENV_NOTES_TABLE = "NOTES_TABLE"
 ENV_DIRS_TABLE = "DIRS_TABLE"
 ENV_SHARES_TABLE = "SHARES_TABLE"
@@ -139,7 +123,6 @@ SORTS = ("updated", "created", "title")
 LOCALES = ("zh-CN", "en", "ja")
 THEMES = ("system", "light", "dark")
 EDITOR_MODES = ("ir", "wysiwyg", "sv")
-UI_LANGS = ("zh-CN", "en", "ja")
 LIST_SORTS = ("updated", "created", "title")
 ASSET_TYPES = {
     "image/png": "png",
@@ -148,7 +131,6 @@ ASSET_TYPES = {
     "image/gif": "gif",
     "image/webp": "webp",
 }
-ASSET_EXTENSIONS = ("png", "jpg", "jpeg", "gif", "webp")
 SHARE_LEVELS = ("read", "edit")
 SHARE_TARGET_TYPES = ("note", "dir")
 USER_ROLES = ("admin", "user")
@@ -182,7 +164,6 @@ ERRORS: dict[str, tuple[int, str]] = {
     "NOTE_NOT_FOUND": (404, "笔记不存在或已删除"),
     "NOTE_CONFLICT": (412, "笔记已被他人修改，请处理冲突后再保存"),
     "NOTE_MOVE_SAME_DIR": (400, "笔记已在该笔记本中"),
-    "NOTE_VISIBILITY_FORBIDDEN": (400, "团队已开启强制私有，无法公开"),
     "NOTE_ROLLBACK_FORBIDDEN": (403, "没有回滚权限"),
     "DELETE_CONFLICT": (409, "笔记已被删除，无法继续操作"),
     "PUBLIC_NOTE_NOT_FOUND": (404, "链接无效或已失效"),
@@ -208,6 +189,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "DIR_PARAM_INVALID": (400, "参数不合法"),
     "DIR_NAME_INVALID": (400, "笔记本名不合法"),
     "DIR_DESCRIPTION_INVALID": (400, "笔记本备注不合法"),
+    "DIR_ICON_INVALID": (400, "笔记本图标不合法"),
     "DIR_NOT_FOUND": (404, "笔记本不存在"),
     "DIR_EXISTS": (409, "笔记本已存在"),
     "DIR_FORBIDDEN": (403, "没有该笔记本的操作权限"),
@@ -237,6 +219,12 @@ ERRORS: dict[str, tuple[int, str]] = {
     "ASSET_BATCH_TOO_LARGE": (400, "批量超过上限（≤50）"),
     "ASSET_IN_USE": (409, "图片仍被笔记引用，无法删除"),
     "ASSET_PARAM_INVALID": (400, "参数不合法"),
+    "FILE_PARAM_INVALID": (400, "文件参数不合法"),
+    "FILE_TOO_LARGE": (413, "文件超过大小限制（50MB）"),
+    "FILE_NOT_UPLOADED": (400, "文件尚未上传完成"),
+    "FILE_KEY_MISMATCH": (400, "文件登记信息不匹配"),
+    "FILE_ALREADY_REGISTERED": (409, "文件已登记"),
+    "FILE_NOT_FOUND": (404, "文件不存在"),
     # 管理后台
     "USER_PARAM_INVALID": (400, "参数不合法"),
     "USER_INVALID": (400, "用户信息不合法"),
@@ -250,12 +238,10 @@ ERRORS: dict[str, tuple[int, str]] = {
     "PASSWORD_UNCHANGED": (400, "新密码不能与旧密码相同"),
     "PREVIOUS_PASSWORD_WRONG": (400, "旧密码不正确"),
     "COGNITO_ERROR": (500, "账号服务异常，请重试"),
-    "TEAM_CONFIG_NOT_FOUND": (404, "团队配置不存在"),
-    "TEAM_CONFIG_FIELD_INVALID": (400, "团队配置项不合法"),
-    "TEAM_CONFIG_CONFLICT": (409, "团队配置已被修改，请刷新"),
     # 导出与任务
     "EXPORT_SCOPE_INVALID": (400, "导出范围不合法"),
     "EXPORT_SCOPE_AMBIGUOUS": (400, "导出范围不明确"),
+    "EXPORT_FORMAT_INVALID": (400, "导出格式不支持"),
     "EXPORT_FORBIDDEN": (403, "不能导出共享内容"),
     "EXPORT_NOT_FOUND": (404, "导出任务不存在"),
     "EXPORT_EXPIRED": (410, "下载链接已过期"),
@@ -278,14 +264,3 @@ ERRORS: dict[str, tuple[int, str]] = {
     "INDEX_DELTA_LARGE": (500, "服务器内部错误"),
     "CONFIG_MISSING": (500, "服务器内部错误"),
 }
-
-INTERNAL_CODES = ("INDEX_MISSING", "INDEX_DAMAGED", "INDEX_DELTA_LARGE", "CONFIG_MISSING")
-
-# 常用组合文案（04 有声明的路由直接复用）
-MSG_PARAM_INVALID = "参数不合法"
-MSG_DIR_NOT_FOUND = "笔记本不存在"
-MSG_NOTE_NOT_FOUND = "笔记不存在或已删除"
-MSG_JOB_RUNNING = "相关任务进行中，请稍后再试"
-MSG_SHARE_FORBIDDEN = "没有该共享的访问权限"
-MSG_SHARE_REVOKED = "共享已被撤销"
-MSG_USER_NOT_FOUND = "用户不存在"

@@ -47,6 +47,8 @@ def dir_item_from_meta(
         "name": name,
         "parent_path": parent_path,
         "description": meta.get("description"),
+        "icon": meta.get("icon"),
+        "deleted_by": meta.get("deleted_by"),
         "created_at": _int(meta.get("created_at")),
         "updated_at": _int(meta.get("updated_at")),
         "created_by": meta.get("created_by"),
@@ -72,6 +74,8 @@ def dir_meta_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
             "path": str(item.get("path") or ""),
             "name": str(item.get("name") or ""),
             "description": item.get("description"),
+            "icon": item.get("icon"),
+            "deleted_by": item.get("deleted_by"),
             "created_at": _int(item.get("created_at")),
             "updated_at": _int(item.get("updated_at")),
             "created_by": item.get("created_by"),
@@ -430,12 +434,6 @@ def delete_registry_item(user_uuid: str) -> None:
     )
 
 
-def delete_username_item(username_lower: str) -> None:
-    _table_for(const.ENV_USERS_TABLE).delete_item(
-        Key={"pk": f"USERNAME#{username_lower}", "sk": _META_SK}
-    )
-
-
 def scan_registry_rows() -> list[dict[str, Any]]:
     table = _table_for(const.ENV_USERS_TABLE)
     rows: list[dict[str, Any]] = []
@@ -458,19 +456,6 @@ def scan_registry_rows() -> list[dict[str, Any]]:
         if not start:
             break
     return rows
-
-
-def put_username_item(username_lower: str, user_uuid: str) -> None:
-    _table_for(const.ENV_USERS_TABLE).put_item(
-        Item={
-            "pk": f"USERNAME#{username_lower}",
-            "sk": _META_SK,
-            "schema_version": const.SCHEMA_VERSION,
-            "username_lower": username_lower,
-            "user_uuid": user_uuid,
-        },
-        ConditionExpression="attribute_not_exists(pk)",
-    )
 
 
 def profile_item_from_doc(user_uuid: str, profile: Mapping[str, Any]) -> dict[str, Any]:
@@ -526,24 +511,46 @@ def put_profile_item(
         raise
 
 
-def team_config_item_from_doc(config: Mapping[str, Any]) -> dict[str, Any]:
-    item = {
-        "pk": "TEAM#CONFIG",
-        "sk": _META_SK,
-        "schema_version": const.SCHEMA_VERSION,
-        "default_note_visibility": config.get("default_note_visibility"),
-        "force_private": bool(config.get("force_private")),
-        "version": config.get("version"),
-        "updated_at": config.get("updated_at"),
-        "updated_by": config.get("updated_by"),
-    }
-    return _drop_none(item)
+# ---------------------------------------------------------------------------
+# 用户文件库 cloudjian-users（pk=USER#{uuid} / sk=FILE#{file_id}）
+# ---------------------------------------------------------------------------
 
 
-def get_team_config_item(consistent: bool = True) -> dict[str, Any] | None:
+def file_item_from_doc(owner_uuid: str, file: Mapping[str, Any]) -> dict[str, Any]:
+    file_id = str(file.get("file_id") or "")
+    return _drop_none(
+        {
+            "pk": f"USER#{owner_uuid}",
+            "sk": f"FILE#{file_id}",
+            "schema_version": const.SCHEMA_VERSION,
+            "file_id": file_id,
+            "owner_uuid": owner_uuid,
+            "filename": file.get("filename"),
+            "size": file.get("size"),
+            "content_type": file.get("content_type"),
+            "storage_key": file.get("storage_key"),
+            "created_at": file.get("created_at"),
+        }
+    )
+
+
+def put_file_item(owner_uuid: str, file: Mapping[str, Any]) -> None:
+    item = file_item_from_doc(owner_uuid, file)
+    # 反向项让任意登录用户都能按 file_id 取到元数据；文件链接只要求登录。
+    reverse = {**item, "pk": f"FILE#{item.get('file_id')}", "sk": "META"}
+    table = _table_for(const.ENV_USERS_TABLE)
+    table.meta.client.transact_write_items(
+        TransactItems=[
+            {"Put": {"TableName": table.name, "Item": item}},
+            {"Put": {"TableName": table.name, "Item": reverse}},
+        ]
+    )
+
+
+def get_file_item(file_id: str) -> dict[str, Any] | None:
     response = _table_for(const.ENV_USERS_TABLE).get_item(
-        Key={"pk": "TEAM#CONFIG", "sk": _META_SK},
-        ConsistentRead=consistent,
+        Key={"pk": f"FILE#{file_id}", "sk": "META"},
+        ConsistentRead=True,
     )
     item = response.get("Item")
     if not isinstance(item, dict):
@@ -551,25 +558,38 @@ def get_team_config_item(consistent: bool = True) -> dict[str, Any] | None:
     return _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
 
 
-def delete_team_config_item() -> None:
-    _table_for(const.ENV_USERS_TABLE).delete_item(
-        Key={"pk": "TEAM#CONFIG", "sk": _META_SK}
+def query_file_items(owner_uuid: str) -> list[dict[str, Any]]:
+    table = _table_for(const.ENV_USERS_TABLE)
+    kwargs: dict[str, Any] = {
+        "KeyConditionExpression": Key("pk").eq(f"USER#{owner_uuid}") & Key("sk").begins_with("FILE#")
+    }
+    items: list[dict[str, Any]] = []
+    while True:
+        response = table.query(**kwargs)
+        items.extend(
+            _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
+            for item in response.get("Items") or []
+            if isinstance(item, dict)
+        )
+        last = response.get("LastEvaluatedKey")
+        if not last:
+            break
+        kwargs["ExclusiveStartKey"] = last
+    return items
+
+
+def delete_file_item(owner_uuid: str, file_id: str) -> None:
+    table = _table_for(const.ENV_USERS_TABLE)
+    table.meta.client.transact_write_items(
+        TransactItems=[
+            {"Delete": {"TableName": table.name, "Key": {"pk": f"USER#{owner_uuid}", "sk": f"FILE#{file_id}"}}},
+            {"Delete": {"TableName": table.name, "Key": {"pk": f"FILE#{file_id}", "sk": "META"}}},
+        ]
     )
 
 
-def put_team_config_item(config: Mapping[str, Any], expected_version: int | None = None) -> bool:
-    kwargs: dict[str, Any] = {"Item": team_config_item_from_doc(config)}
-    if expected_version is None:
-        kwargs["ConditionExpression"] = "attribute_not_exists(pk)"
-    else:
-        kwargs["ConditionExpression"] = "#v = :v"
-        kwargs["ExpressionAttributeNames"] = {"#v": "version"}
-        kwargs["ExpressionAttributeValues"] = {":v": expected_version}
-    try:
-        _table_for(const.ENV_USERS_TABLE).put_item(**kwargs)
-        return True
-    except ClientError as exc:
-        code = str((exc.response or {}).get("Error", {}).get("Code") or "")
-        if code == "ConditionalCheckFailedException":
-            return False
-        raise
+def delete_all_file_items(owner_uuid: str) -> None:
+    for item in query_file_items(owner_uuid):
+        file_id = str(item.get("file_id") or "")
+        if file_id:
+            delete_file_item(owner_uuid, file_id)

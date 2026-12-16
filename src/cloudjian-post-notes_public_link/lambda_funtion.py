@@ -64,6 +64,8 @@ def _update_index(owner_uuid: str, note_id: str, pointer: Mapping[str, Any], fro
         int(existing.get("size_bytes") or len(body.encode("utf-8"))),
         active_share_count=int(existing.get("active_share_count") or 0),
         has_public_token=bool(frontmatter.get("public_token")),
+        links=existing.get("links"),
+        files=existing.get("files"),
     )
     common.append_index_row(owner_uuid, row)
 
@@ -102,7 +104,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             common.revoke_publink(owner_uuid, str(token))
             _write_owner_index(owner_uuid, str(token), note_id, False)
         new_fm["public_token"] = None
-        new_fm["visibility"] = "private"
         new_fm["updated_at"] = common.now_ms()
         new_fm["updated_by"] = user_uuid
         document = common.render_document(new_fm, body_text)
@@ -127,7 +128,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         common.attach_log(event, note_id=note_id, action="revoke", etag=new_etag)
         return common.ok({"token": None, "expires_at": None})
 
-    # 只复用仍有效的新版链接；旧版链接（无 expires_at）作废，重新分享生成新 token。
+    # 只复用仍有效的链接；无 expires_at 的链接作废，重新分享生成新 token。
     current_token = frontmatter.get("public_token")
     token = None
     if current_token:
@@ -140,7 +141,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     expires_at = _expires_at(str(expires_in))
     _write_publink(owner_uuid, note_id, token, expires_at)
     new_fm["public_token"] = token
-    new_fm["visibility"] = "private"
     new_fm["updated_at"] = common.now_ms()
     new_fm["updated_by"] = user_uuid
     document = common.render_document(new_fm, body_text)

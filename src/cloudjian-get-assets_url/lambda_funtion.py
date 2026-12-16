@@ -42,15 +42,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(403, "ASSET_FORBIDDEN")
 
     now = common.now_ms()
-    if meta.get("visibility") == "public":
-        url = common.asset_public_url(owner_uuid, meta)
-        if not url:
-            url = common.asset_url_for_meta(owner_uuid, meta)
-        expires_at = now + 365 * const.MS_PER_DAY
-    else:
-        url = common.asset_url_for_meta(owner_uuid, meta)
-        expires_at = now + const.ASSET_PRESIGN_SEC * 1000
-    common.attach_log(event, asset_id_tail=asset_id[-5:], signed=meta.get("visibility") != "public")
+    url = common.asset_public_url(owner_uuid, meta) or common.asset_url_for_meta(owner_uuid, meta)
+    expires_at = now + 365 * const.MS_PER_DAY
+    common.attach_log(event, asset_id_tail=asset_id[-5:])
     return common.ok({"url": url, "expires_at": expires_at})
 
 

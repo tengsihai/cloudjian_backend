@@ -12,15 +12,15 @@
 
 ## 契约自检
 
-- [ ] `routes.json` 与 04 一致（44 条路由 = 43 JWT + 1 NONE）
-- [ ] 函数数 46（44 路由 + `cloudjian-jobs-run-api` + `cloudjian-maintenance-api`）
+- [ ] `routes.json` 与 04 一致（45 条路由 = 44 JWT + 1 NONE）
+- [ ] 函数数 47（45 路由 + `cloudjian-jobs-run-api` + `cloudjian-maintenance-api`）
 - [ ] 新增 / 修改的错误码已在 04 与 `layers/cloudjian-common/.../const.py` 同步
 - [ ] 涉及 Layer 时已确认与 `src/` 分 PR（04-Layer设计 §5）
 
 ## 验证
 
 - [ ] `python -m compileall -q src layers`
-- [ ] 相关测试：`python -I tests/<...>`
+- [ ] `python -m pyflakes layers src`
 - [ ] 本地未执行任何 AWS 写操作（apply / deploy 只由 CI）
 
 ## 发布影响

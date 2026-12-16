@@ -96,6 +96,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         len(document.encode("utf-8")),
         active_share_count=int(existing_row.get("active_share_count") or 0),
         has_public_token=bool(new_fm.get("public_token")),
+        links=common.parse_wiki_links(target_body),
+        files=common.parse_file_refs(target_body),
     )
     common.append_index_row(owner_uuid, row)
     common.write_search_update(
@@ -108,12 +110,29 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         list(new_fm.get("tags") or []),
         target_body,
     )
-    if str(new_fm.get("visibility") or "private") == "public":
+    # 公开搜索索引只看有没有分享 token；是否过期由 publink 记录在读取时复核。
+    old_public = bool(current_fm.get("public_token"))
+    new_public = bool(new_fm.get("public_token"))
+    if old_public and new_public:
         common.write_public_search_update(
             note_id,
             str(current_fm.get("title") or ""),
             list(current_fm.get("tags") or []),
             current_body,
+            str(new_fm.get("title") or ""),
+            list(new_fm.get("tags") or []),
+            target_body,
+        )
+    elif old_public:
+        common.write_public_search_delete(
+            note_id,
+            str(current_fm.get("title") or ""),
+            list(current_fm.get("tags") or []),
+            current_body,
+        )
+    elif new_public:
+        common.write_public_search_upsert(
+            note_id,
             str(new_fm.get("title") or ""),
             list(new_fm.get("tags") or []),
             target_body,

@@ -36,7 +36,7 @@ class _HighlightExtension(Extension):
 
 _ALLOWED_TAGS = [
     "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
-    "strong", "b", "em", "i", "del", "s", "mark", "blockquote",
+    "strong", "b", "em", "i", "u", "del", "s", "mark", "blockquote",
     "ul", "ol", "li", "code", "pre", "span", "div",
     "table", "thead", "tbody", "tr", "th", "td",
     "a", "img", "figure", "figcaption", "sup", "sub", "input",

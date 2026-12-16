@@ -16,8 +16,10 @@ import markdown
 from defusedxml import ElementTree as SafeET
 from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
-from markdown.inlinepatterns import SimpleTagInlineProcessor
+from markdown.inlinepatterns import InlineProcessor, SimpleTagInlineProcessor
 from pygments.formatters import HtmlFormatter
+
+from emoji_shortcodes import EMOJI_SHORTCODES
 
 _MERMAID_RE = re.compile(r"^[ \t]*```mermaid[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.S | re.M)
 _SVG_RE = re.compile(r"^[ \t]*```svg[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.S | re.M)
@@ -39,6 +41,43 @@ _CALLOUT_TITLES = {
     "warning": "Warning",
     "caution": "Caution",
 }
+_EMOJI_RE = r"(?<![A-Za-z0-9_]):([A-Za-z0-9_+-]+):(?![A-Za-z0-9_])"
+_MATH_SPAN_RE = re.compile(
+    r"(?<!\\)\$\$[\s\S]+?(?<!\\)\$\$"
+    r"|(?<!\\)\$(?![\s$])(?:\\.|[^$\n])+?(?<![\s\\])\$(?!\$)"
+)
+
+
+def _replace_emoji_shortcodes(text: str) -> str:
+    """把文本中的 :shortcode: 替换为 Emoji；未知短码保持原样。"""
+    if ":" not in text:
+        return text
+    return re.sub(
+        _EMOJI_RE,
+        lambda m: EMOJI_SHORTCODES.get(m.group(1).lower(), m.group(0)),
+        text,
+    )
+
+
+def _in_math(data: str, index: int) -> bool:
+    return any(m.start() <= index < m.end() for m in _MATH_SPAN_RE.finditer(data))
+
+
+class _EmojiProcessor(InlineProcessor):
+    """Emoji 短码 :smile: → 😄，与前端预览同口径；代码与公式内不转换。"""
+
+    def handleMatch(self, m: re.Match[str], data: str) -> tuple[str | None, int | None, int | None]:
+        emoji = EMOJI_SHORTCODES.get(m.group(1).lower())
+        if not emoji or _in_math(data, m.start()):
+            return None, None, None
+        return emoji, m.start(0), m.end(0)
+
+
+class _EmojiExtension(Extension):
+    """注册 Emoji 短码行内处理器：位于 HTML / 实体之后、强调与文字高亮之前。"""
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:  # noqa: N802 - python-markdown 约定
+        md.inlinePatterns.register(_EmojiProcessor(_EMOJI_RE), "emoji_shortcode", 70)
 
 
 class _HighlightExtension(Extension):
@@ -61,7 +100,8 @@ class _CalloutProcessor(BlockProcessor):
         if not header:
             return
         kind = header.group(1).lower()
-        title = (header.group(2) or "").strip() or _CALLOUT_TITLES[kind]
+        title = (header.group(2) or "").strip()
+        title = _replace_emoji_shortcodes(title) if title else _CALLOUT_TITLES[kind]
         body = "\n".join(_CALLOUT_QUOTE_RE.sub("", line, count=1) for line in rest.split("\n"))
 
         container = etree.SubElement(parent, "div")
@@ -416,7 +456,14 @@ def build_html(title: str, source: str, cdn_domain: str) -> str:
 
     rendered = markdown.markdown(
         text,
-        extensions=["extra", "sane_lists", "codehilite", _HighlightExtension(), _CalloutExtension()],
+        extensions=[
+            "extra",
+            "sane_lists",
+            "codehilite",
+            _HighlightExtension(),
+            _CalloutExtension(),
+            _EmojiExtension(),
+        ],
         extension_configs={"codehilite": {"guess_lang": False, "css_class": "codehilite"}},
         output_format="html5",
     )

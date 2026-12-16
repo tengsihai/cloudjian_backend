@@ -9,10 +9,12 @@ import html as html_lib
 import re
 from typing import Any
 from urllib.parse import urlparse
+from xml.etree import ElementTree as etree
 
 import bleach
 import markdown
 from defusedxml import ElementTree as SafeET
+from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
 from markdown.inlinepatterns import SimpleTagInlineProcessor
 from pygments.formatters import HtmlFormatter
@@ -25,6 +27,18 @@ _SRC_RE = re.compile(r'\bsrc\s*=\s*"([^"]*)"', re.I)
 _ALT_RE = re.compile(r'\balt\s*=\s*"([^"]*)"', re.I)
 _TASK_RE = re.compile(r"<li>\s*\[([ xX])\]\s*")
 _HIGHLIGHT_RE = r"(==)(?!=)([^=\n]+?)(?<!=)==(?!==)"
+_CALLOUT_HEADER_RE = re.compile(
+    r"^[ \t]{0,3}>[ \t]?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.*)$",
+    re.I,
+)
+_CALLOUT_QUOTE_RE = re.compile(r"^[ \t]{0,3}>[ \t]?")
+_CALLOUT_TITLES = {
+    "note": "Note",
+    "tip": "Tip",
+    "important": "Important",
+    "warning": "Warning",
+    "caution": "Caution",
+}
 
 
 class _HighlightExtension(Extension):
@@ -32,6 +46,40 @@ class _HighlightExtension(Extension):
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:  # noqa: N802 - python-markdown 约定
         md.inlinePatterns.register(SimpleTagInlineProcessor(_HIGHLIGHT_RE, "mark"), "highlight", 65)
+
+
+class _CalloutProcessor(BlockProcessor):
+    """提示块 > [!NOTE] 等转 callout 容器；正文继续按 Markdown 解析。"""
+
+    def test(self, parent, block: str) -> bool:  # noqa: ANN001 - python-markdown 签名
+        return bool(_CALLOUT_HEADER_RE.match(block.split("\n", 1)[0]))
+
+    def run(self, parent, blocks) -> None:  # noqa: ANN001 - python-markdown 签名
+        block = blocks.pop(0)
+        first, _, rest = block.partition("\n")
+        header = _CALLOUT_HEADER_RE.match(first)
+        if not header:
+            return
+        kind = header.group(1).lower()
+        title = (header.group(2) or "").strip() or _CALLOUT_TITLES[kind]
+        body = "\n".join(_CALLOUT_QUOTE_RE.sub("", line, count=1) for line in rest.split("\n"))
+
+        container = etree.SubElement(parent, "div")
+        container.set("class", f"callout callout-{kind}")
+        title_el = etree.SubElement(container, "div")
+        title_el.set("class", "callout-title")
+        title_el.text = title
+        body_el = etree.SubElement(container, "div")
+        body_el.set("class", "callout-body")
+        if body.strip():
+            self.parser.parseChunk(body_el, body)
+
+
+class _CalloutExtension(Extension):
+    """注册提示块块级处理器，优先级高于内置引用块。"""
+
+    def extendMarkdown(self, md: markdown.Markdown) -> None:  # noqa: N802 - python-markdown 约定
+        md.parser.blockprocessors.register(_CalloutProcessor(md.parser), "callout", 25)
 
 
 _ALLOWED_TAGS = [
@@ -129,6 +177,30 @@ blockquote {
   color: #4b5563;
   page-break-inside: avoid;
 }
+.callout {
+  margin: 0 0 3mm;
+  padding: 2mm 4mm;
+  border-left: 2.5px solid var(--callout-color, #1d4ed8);
+  border-radius: 0 1.5mm 1.5mm 0;
+  background: var(--callout-bg, #eff6ff);
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+.callout-note { --callout-color: #1d4ed8; --callout-bg: #eff6ff; }
+.callout-tip { --callout-color: #15803d; --callout-bg: #f0fdf4; }
+.callout-important { --callout-color: #7e22ce; --callout-bg: #faf5ff; }
+.callout-warning { --callout-color: #b45309; --callout-bg: #fffbeb; }
+.callout-caution { --callout-color: #b91c1c; --callout-bg: #fef2f2; }
+.callout-title {
+  margin: 0 0 1mm;
+  color: var(--callout-color, #1d4ed8);
+  font-weight: 700;
+  line-height: 1.45;
+}
+.callout-body > :first-child { margin-top: 0; }
+.callout-body > :last-child { margin-bottom: 0; }
+.callout-body p { margin: 0 0 2mm; }
+.callout-body ul, .callout-body ol { margin: 0 0 2mm; }
 code {
   /* 不能加入 Noto Color Emoji：层内无等宽字体时其空格 / 数字 / # / * 字宽 1.245em，会把代码缩进和间隔撑大。 */
   font-family: "DejaVu Sans Mono", "Noto Sans Mono", monospace;
@@ -344,7 +416,7 @@ def build_html(title: str, source: str, cdn_domain: str) -> str:
 
     rendered = markdown.markdown(
         text,
-        extensions=["extra", "sane_lists", "codehilite", _HighlightExtension()],
+        extensions=["extra", "sane_lists", "codehilite", _HighlightExtension(), _CalloutExtension()],
         extension_configs={"codehilite": {"guess_lang": False, "css_class": "codehilite"}},
         output_format="html5",
     )

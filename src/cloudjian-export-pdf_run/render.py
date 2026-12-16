@@ -76,6 +76,12 @@ _CSS = """
   font-weight: 700;
   font-style: normal;
 }
+@font-face {
+  font-family: "Noto Color Emoji";
+  src: url("file:///opt/fonts/NotoColorEmoji.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+}
 @page { size: A4; margin: 18mm 16mm 20mm; }
 * { box-sizing: border-box; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -83,7 +89,7 @@ body {
   margin: 0;
   color: #1f2328;
   background: #fff;
-  font-family: "Noto Sans CJK SC", "Noto Sans", sans-serif;
+  font-family: "Noto Sans CJK SC", "Noto Color Emoji", "Noto Sans", sans-serif;
   font-size: 10.5pt;
   line-height: 1.75;
   overflow-wrap: anywhere;
@@ -124,7 +130,7 @@ blockquote {
   page-break-inside: avoid;
 }
 code {
-  font-family: "DejaVu Sans Mono", "Noto Sans Mono", monospace;
+  font-family: "DejaVu Sans Mono", "Noto Sans Mono", "Noto Color Emoji", monospace;
   font-size: 9pt;
   background: #f3f4f6;
   padding: 0.3mm 1mm;
@@ -153,8 +159,19 @@ table {
 }
 th, td { border: 1px solid #d1d5db; padding: 1.6mm 2mm; text-align: left; vertical-align: top; }
 th { background: #f3f4f6; font-weight: 700; }
-img { max-width: 100%; height: auto; page-break-inside: avoid; }
-figure { margin: 0 0 3mm; text-align: center; page-break-inside: avoid; }
+/* 图片按正文区域等比缩放：高度不超过单页可用高度（A4 297mm - 上下页边距），保证完整落在一页内。 */
+img {
+  max-width: 100%;
+  max-height: calc(297mm - 18mm - 20mm - 6mm);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+p > img:only-child { display: block; margin: 0 auto; }
+figure { margin: 0 0 3mm; text-align: center; page-break-inside: avoid; break-inside: avoid; }
+figure img { max-height: calc(297mm - 18mm - 20mm - 16mm); }
 figure svg, .mindmap svg { max-width: 100%; height: auto; }
 figcaption { font-size: 8.5pt; color: #6b7280; margin-top: 1mm; }
 .mermaid-wrap { margin: 0 0 3mm; text-align: center; page-break-inside: avoid; }
@@ -176,7 +193,7 @@ _SCRIPT = """
         startOnLoad: false,
         theme: "default",
         securityLevel: "strict",
-        fontFamily: '"Noto Sans CJK SC", "Noto Sans", sans-serif',
+        fontFamily: '"Noto Sans CJK SC", "Noto Color Emoji", "Noto Sans", sans-serif',
       });
       await mermaid.run({ querySelector: ".mermaid" });
     }

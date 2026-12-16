@@ -130,7 +130,8 @@ blockquote {
   page-break-inside: avoid;
 }
 code {
-  font-family: "DejaVu Sans Mono", "Noto Sans Mono", "Noto Color Emoji", monospace;
+  /* 不能加入 Noto Color Emoji：层内无等宽字体时其空格 / 数字 / # / * 字宽 1.245em，会把代码缩进和间隔撑大。 */
+  font-family: "DejaVu Sans Mono", "Noto Sans Mono", monospace;
   font-size: 9pt;
   background: #f3f4f6;
   padding: 0.3mm 1mm;

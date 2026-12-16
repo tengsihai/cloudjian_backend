@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建 cloudjian-pdf 层：Node 渲染依赖、无头 Chromium、中文字体与图表资产。
+# 构建 cloudjian-pdf 层：Node 渲染依赖、无头 Chromium、中文 / Emoji 字体与图表资产。
 # 运行环境需与函数一致：Linux x86_64 + Node 22（CI 内执行）。
 # 只服务 cloudjian-pdf-render-api，不挂任何 Python 函数。
 set -euo pipefail
@@ -17,7 +17,9 @@ KATEX_VERSION="0.16.22"
 KATEX_SHA256="e9e0d167db3175481cbadaff38e8d90b130f6a3ddb451a47e43c577fd511f365"
 FONT_REGULAR_SHA256="2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
 FONT_BOLD_SHA256="b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a"
+EMOJI_FONT_SHA256="15671215ab769fdc7162a045d56fd7d7e477c51b04e6b3c761d914d8fdd6cc44"
 OFL_SHA256="6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+OFL_EMOJI_SHA256="500bb1ccf43df7bbb522112f9133a52b16e1c35e809632f5d8609b179152de5b"
 
 fetch() {
   local url="$1" out="$2" sha="$3"
@@ -52,10 +54,12 @@ cp "${TMP}/katex/package/dist/katex.min.css" "${BUILD}/assets/katex/katex.min.cs
 cp "${TMP}/katex/package/dist/contrib/auto-render.min.js" "${BUILD}/assets/katex/auto-render.min.js"
 cp -R "${TMP}/katex/package/dist/fonts/." "${BUILD}/assets/katex/fonts/"
 
-# 3. 中文字体（SIL OFL 1.1，许可随包）
+# 3. 中文与 Emoji 字体（SIL OFL 1.1，许可随包）
 fetch "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf" "${BUILD}/fonts/NotoSansCJKsc-Regular.otf" "${FONT_REGULAR_SHA256}"
 fetch "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf" "${BUILD}/fonts/NotoSansCJKsc-Bold.otf" "${FONT_BOLD_SHA256}"
 fetch "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/LICENSE" "${BUILD}/fonts/OFL.txt" "${OFL_SHA256}"
+fetch "https://raw.githubusercontent.com/googlefonts/noto-emoji/main/2D/fonts/NotoColorEmoji.ttf" "${BUILD}/fonts/NotoColorEmoji.ttf" "${EMOJI_FONT_SHA256}"
+fetch "https://raw.githubusercontent.com/googlefonts/noto-emoji/main/LICENSE" "${BUILD}/fonts/OFL-NotoEmoji.txt" "${OFL_EMOJI_SHA256}"
 
 # 4. 清单：排障与校验用，运行期不读
 if python3 -c 'pass' >/dev/null 2>&1; then
@@ -80,7 +84,7 @@ manifest = {
         "@sparticuz/chromium": "158.0.1",
     },
     "assets": {"mermaid": mermaid_version, "katex": katex_version},
-    "fonts": ["NotoSansCJKsc-Regular.otf", "NotoSansCJKsc-Bold.otf"],
+    "fonts": ["NotoSansCJKsc-Regular.otf", "NotoSansCJKsc-Bold.otf", "NotoColorEmoji.ttf"],
 }
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(manifest, fh, ensure_ascii=False, indent=2)

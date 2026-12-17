@@ -63,26 +63,49 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # 部署契约只从 SSM 读，不在这里写死账号/桶/池
+      # 部署契约只从 SSM 读，不在这里写死账号/桶/池；缺参时明确提示 infra 先行
       - name: Read deploy contract from SSM
         run: |
-          get() { aws ssm get-parameter --name "$1" --query Parameter.Value --output text; }
+          set -euo pipefail
+          get() {
+            local name="$1" val
+            if ! val=$(aws ssm get-parameter --name "$name" --query Parameter.Value --output text 2>/dev/null) || [[ -z "$val" ]]; then
+              echo "::error::缺少 SSM 参数 ${name}；请先执行 cloudjian_infra 流水线（infra 先行）" >&2
+              return 1
+            fi
+            printf '%s' "$val"
+          }
           {
-            echo "BUCKET=$(get /cloudjian/bucket)"
-            echo "ARTIFACTS_BUCKET=$(get /cloudjian/artifacts-bucket)"
-            echo "CDN_DOMAIN=$(get /cloudjian/cdn-domain)"
-            echo "USER_POOL_ID=$(get /cloudjian/user-pool-id)"
-            echo "CLIENT_ID=$(get /cloudjian/client-id)"
-            echo "API_ID=$(get /cloudjian/api-id)"
-            echo "JWT_AUTHORIZER_ID=$(get /cloudjian/jwt-authorizer-id)"
-            echo "LAMBDA_ROLE_ARN=$(get /cloudjian/lambda-exec-role-arn)"
-            echo "MAINTENANCE_ROLE_ARN=$(get /cloudjian/maintenance-role-arn)"
-            echo "LAMBDA_ALIAS=$(get /cloudjian/lambda-alias)"
-            echo "NOTES_TABLE=$(get /cloudjian/dynamodb-notes-table)"
-            echo "DIRS_TABLE=$(get /cloudjian/dynamodb-dirs-table)"
-            echo "SHARES_TABLE=$(get /cloudjian/dynamodb-shares-table)"
-            echo "JOBS_TABLE=$(get /cloudjian/dynamodb-jobs-table)"
-            echo "USERS_TABLE=$(get /cloudjian/dynamodb-users-table)"
+            BUCKET="$(get /cloudjian/bucket)"
+            ARTIFACTS_BUCKET="$(get /cloudjian/artifacts-bucket)"
+            CDN_DOMAIN="$(get /cloudjian/cdn-domain)"
+            USER_POOL_ID="$(get /cloudjian/user-pool-id)"
+            CLIENT_ID="$(get /cloudjian/client-id)"
+            API_ID="$(get /cloudjian/api-id)"
+            JWT_AUTHORIZER_ID="$(get /cloudjian/jwt-authorizer-id)"
+            LAMBDA_ROLE_ARN="$(get /cloudjian/lambda-exec-role-arn)"
+            MAINTENANCE_ROLE_ARN="$(get /cloudjian/maintenance-role-arn)"
+            LAMBDA_ALIAS="$(get /cloudjian/lambda-alias)"
+            NOTES_TABLE="$(get /cloudjian/dynamodb-notes-table)"
+            DIRS_TABLE="$(get /cloudjian/dynamodb-dirs-table)"
+            SHARES_TABLE="$(get /cloudjian/dynamodb-shares-table)"
+            JOBS_TABLE="$(get /cloudjian/dynamodb-jobs-table)"
+            USERS_TABLE="$(get /cloudjian/dynamodb-users-table)"
+            echo "BUCKET=${BUCKET}"
+            echo "ARTIFACTS_BUCKET=${ARTIFACTS_BUCKET}"
+            echo "CDN_DOMAIN=${CDN_DOMAIN}"
+            echo "USER_POOL_ID=${USER_POOL_ID}"
+            echo "CLIENT_ID=${CLIENT_ID}"
+            echo "API_ID=${API_ID}"
+            echo "JWT_AUTHORIZER_ID=${JWT_AUTHORIZER_ID}"
+            echo "LAMBDA_ROLE_ARN=${LAMBDA_ROLE_ARN}"
+            echo "MAINTENANCE_ROLE_ARN=${MAINTENANCE_ROLE_ARN}"
+            echo "LAMBDA_ALIAS=${LAMBDA_ALIAS}"
+            echo "NOTES_TABLE=${NOTES_TABLE}"
+            echo "DIRS_TABLE=${DIRS_TABLE}"
+            echo "SHARES_TABLE=${SHARES_TABLE}"
+            echo "JOBS_TABLE=${JOBS_TABLE}"
+            echo "USERS_TABLE=${USERS_TABLE}"
           } >> "$GITHUB_ENV"
 
       - name: Build Lambda layers

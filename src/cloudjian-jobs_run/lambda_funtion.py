@@ -20,6 +20,10 @@ MAX_ATTEMPTS = 2
 _DESC_KEY = "de" + "scription"
 
 
+class _JobConflict(Exception):
+    """任务快照已被其他事件推进或任务已终结，本次事件不再写入。"""
+
+
 def _attempts(cursor: Any) -> dict[str, int]:
     if isinstance(cursor, dict) and isinstance(cursor.get("attempts"), dict):
         return {str(k): int(v) for k, v in cursor["attempts"].items()}
@@ -1012,7 +1016,12 @@ def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple
     result_extra: dict[str, Any] = {}
     if not cursor.get("counted"):
         total = sum(len(_rebuild_note_keys(uuid)) for uuid in users)
-        common.update_job(owner, job, total=total)
+        updated = common.update_job_fields(job, {"total": total})
+        if updated is None:
+            raise _JobConflict()
+        if isinstance(job, dict):
+            job.clear()
+            job.update(updated)
         if str(scope.get("kind") or "all") == "all":
             _reset_public_index()
         cursor = {**cursor, "counted": True}
@@ -1090,20 +1099,25 @@ def _job_lock_value(job: Mapping[str, Any], owner: str) -> str | None:
     return None
 
 
-def _finalize(owner: str, job: dict[str, Any], failed_keys: list[str], result: dict[str, Any]) -> None:
+def _finalize(owner: str, job: dict[str, Any], failed_keys: list[str], result: dict[str, Any]) -> bool:
     now = common.now_ms()
     status = const.JOB_STATUS_PARTIAL if failed_keys else const.JOB_STATUS_DONE
     error = {"code": "JOB_PARTIAL", "message": "部分对象处理失败", "failed_keys": failed_keys[:MAX_FAILED_KEYS]} if failed_keys else None
-    updated = dict(job)
-    updated["status"] = status
-    updated["error"] = error
-    updated["result"] = result or None
-    updated["completed_at"] = now
-    updated["updated_at"] = now
-    common.write_job(updated)
+    updated = common.update_job_fields(
+        job,
+        {
+            "status": status,
+            "error": error,
+            "result": result or None,
+            "completed_at": now,
+        },
+    )
+    if updated is None:
+        return False
     lock_value = _job_lock_value(job, owner)
     if lock_value:
         common.release_lock(owner, lock_value, str(job["job_id"]))
+    return True
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
@@ -1122,7 +1136,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     job = common.get_job(owner, job_id)
     if not job:
         return {"ok": False}
-    if job.get("status") in (const.JOB_STATUS_DONE, "failed"):
+    if job.get("status") in (const.JOB_STATUS_DONE, const.JOB_STATUS_FAILED):
         return {"ok": True}
     if int(job.get("expires_at") or 0) and int(job.get("expires_at") or 0) < common.now_ms():
         return {"ok": False}
@@ -1147,16 +1161,33 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     try:
         processed, failed, done, result = handlers[job_type](owner, job, job.get("cursor"))
+    except _JobConflict:
+        print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}, ensure_ascii=False))
+        return {"ok": True, "conflict": True}
     except Exception as exc:  # noqa: BLE001
-        updated = dict(job)
-        updated["status"] = const.JOB_STATUS_FAILED
-        updated["error"] = {"code": "JOB_FAILED", "message": "任务执行失败", "failed_keys": []}
-        updated["updated_at"] = common.now_ms()
-        common.write_job(updated)
-        lock_value = _job_lock_value(job, owner)
-        if lock_value:
-            common.release_lock(owner, lock_value, job_id)
-        print(json.dumps({"level": "ERROR", "route_key": f"job:{job_type}", "job_id": job_id, "reason": type(exc).__name__}, ensure_ascii=False))
+        updated = common.update_job_fields(
+            job,
+            {
+                "status": const.JOB_STATUS_FAILED,
+                "error": {"code": "JOB_FAILED", "message": "任务执行失败", "failed_keys": []},
+            },
+        )
+        if updated is not None:
+            lock_value = _job_lock_value(job, owner)
+            if lock_value:
+                common.release_lock(owner, lock_value, job_id)
+        print(
+            json.dumps(
+                {
+                    "level": "ERROR",
+                    "route_key": f"job:{job_type}",
+                    "job_id": job_id,
+                    "reason": type(exc).__name__,
+                    "conflict": updated is None,
+                },
+                ensure_ascii=False,
+            )
+        )
         return {"ok": False}
 
     progress = int(job.get("progress") or 0) + processed
@@ -1164,22 +1195,25 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if isinstance(result, dict) and result.get("total") is not None:
         total = max(total, int(result["total"]))
     all_failed = list(((job.get("error") or {}).get("failed_keys") or [])) + failed
-    updated = dict(job)
-    updated["progress"] = progress
-    updated["total"] = total
-    updated["cursor"] = result.get("cursor") if isinstance(result, dict) else job.get("cursor")
+    next_result: Any = job.get("result") or {}
     if isinstance(result, dict) and result and any(key in result for key in ("purged", "scanned", "total")):
         merged_result = dict(job.get("result") or {})
         merged_result.update(result)
-        updated["result"] = merged_result
-    else:
-        updated["result"] = job.get("result") or {}
-    updated["updated_at"] = common.now_ms()
+        next_result = merged_result
     if isinstance(result, dict) and result.get("purged") is not None:
-        updated["result"] = result
+        next_result = result
+    fields: dict[str, Any] = {
+        "progress": progress,
+        "total": total,
+        "cursor": result.get("cursor") if isinstance(result, dict) else job.get("cursor"),
+        "result": next_result,
+    }
     if failed:
-        updated["error"] = {"code": "JOB_PARTIAL", "message": "部分对象处理失败", "failed_keys": all_failed[:MAX_FAILED_KEYS]}
-    common.write_job(updated)
+        fields["error"] = {"code": "JOB_PARTIAL", "message": "部分对象处理失败", "failed_keys": all_failed[:MAX_FAILED_KEYS]}
+    updated = common.update_job_fields(job, fields)
+    if updated is None:
+        print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}, ensure_ascii=False))
+        return {"ok": True, "conflict": True}
 
     if not done:
         try:
@@ -1190,7 +1224,9 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         final_result = updated.get("result") or {}
         if isinstance(result, dict):
             final_result.update({k: v for k, v in result.items() if k not in ("purged", "freed_bytes")})
-        _finalize(owner, updated, all_failed, final_result)
+        if not _finalize(owner, updated, all_failed, final_result):
+            print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict", "phase": "finalize"}, ensure_ascii=False))
+            return {"ok": True, "conflict": True}
 
     elapsed = int((time.perf_counter() - started) * 1000)
     print(

@@ -20,13 +20,19 @@ def _log(level: str, **fields: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False))
 
 
-def _fail(owner_uuid: str, job: Mapping[str, Any], code: str, reason: str) -> None:
-    updated = dict(job)
-    updated["status"] = const.JOB_STATUS_FAILED
-    updated["error"] = {"code": code, "message": "导出失败", "failed_keys": []}
-    updated["updated_at"] = common.now_ms()
-    common.write_job(updated)
+def _fail(owner_uuid: str, job: Mapping[str, Any], code: str, reason: str) -> bool:
+    updated = common.update_job_fields(
+        job,
+        {
+            "status": const.JOB_STATUS_FAILED,
+            "error": {"code": code, "message": "导出失败", "failed_keys": []},
+        },
+    )
+    if updated is None:
+        _log("WARN", job_id=job.get("job_id"), reason="job_conflict", code=code)
+        return False
     _log("ERROR", job_id=job.get("job_id"), reason=reason, code=code)
+    return True
 
 
 def _resolve_assets(owner_uuid: str, body: str) -> str:
@@ -85,13 +91,18 @@ def logic(event: Mapping[str, Any], _context: Any = None) -> dict[str, Any]:
         result = common.invoke_pdf_renderer({"html_key": html_key, "pdf_key": pdf_key, "title": title})
         size = int(result.get("bytes") or 0)
 
-        updated = dict(job)
-        updated["status"] = const.JOB_STATUS_DONE
-        updated["progress"] = 1
-        updated["total"] = 1
-        updated["result"] = {"key": pdf_key, "filename": filename, "bytes": size}
-        updated["updated_at"] = common.now_ms()
-        common.write_job(updated)
+        updated = common.update_job_fields(
+            job,
+            {
+                "status": const.JOB_STATUS_DONE,
+                "progress": 1,
+                "total": 1,
+                "result": {"key": pdf_key, "filename": filename, "bytes": size},
+            },
+        )
+        if updated is None:
+            _log("WARN", job_id=job_id, reason="job_conflict")
+            return {"ok": False}
         _log("INFO", job_id=job_id, note_id=note_id, bytes=size)
         return {"ok": True, "bytes": size}
     except Exception as exc:  # noqa: BLE001 - 任务函数统一落 failed

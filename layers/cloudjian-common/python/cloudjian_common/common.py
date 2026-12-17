@@ -2026,41 +2026,90 @@ def mark_index_deleted(user_uuid: str, note_id: str) -> None:
 
 
 def create_job(owner_uuid: str, job_type: str, scope: Mapping[str, Any], total: int, result: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    job_id = new_ulid()
-    created = now_ms()
-    job = {
-        "schema_version": const.SCHEMA_VERSION,
-        "job_id": job_id,
-        "type": job_type,
-        "owner_uuid": owner_uuid,
-        "status": const.JOB_STATUS_RUNNING,
-        "progress": 0,
-        "total": int(total),
-        "cursor": None,
-        "scope": dict(scope),
-        "error": None,
-        "result": dict(result or {}),
-        "created_at": created,
-        "updated_at": created,
-        "expires_at": created + const.JOB_EXPIRES_MS,
-        "completed_at": None,
-    }
-    ddbx.put_job_doc(job)
-    return job
+    for _ in range(3):
+        job_id = new_ulid()
+        created = now_ms()
+        job = {
+            "schema_version": const.SCHEMA_VERSION,
+            "job_id": job_id,
+            "type": job_type,
+            "owner_uuid": owner_uuid,
+            "status": const.JOB_STATUS_RUNNING,
+            "progress": 0,
+            "total": int(total),
+            "cursor": None,
+            "scope": dict(scope),
+            "error": None,
+            "result": dict(result or {}),
+            "created_at": created,
+            "updated_at": created,
+            "expires_at": created + const.JOB_EXPIRES_MS,
+            "completed_at": None,
+        }
+        if ddbx.create_job_doc(job):
+            return job
+    raise RuntimeError("job create conflict")
 
 
 def get_job(owner_uuid: str, job_id: str) -> dict[str, Any] | None:
     return ddbx.get_job_doc(job_id)
 
 
+def update_job_fields(
+    job: Mapping[str, Any],
+    fields: Mapping[str, Any],
+    *,
+    removes: Sequence[str] = (),
+    require_running: bool = True,
+) -> dict[str, Any] | None:
+    """以读到的 job 快照为条件，单行更新任务项指定字段。
+
+    条件：记录存在、status=running（require_running）、updated_at 与 progress 与快照一致；
+    updated_at 自动严格递增（max(now_ms, expected + 1)）。值 None 表示 REMOVE 该字段。
+    成功返回合并后的新快照；条件未命中返回 None（其他事件已推进或任务已终结），
+    调用方不得整行覆盖，应退出本次推进。
+    """
+    job_id = str(job.get("job_id") or "")
+    if not job_id:
+        return None
+    expected_updated = int(job.get("updated_at") or 0)
+    expected_progress = int(job.get("progress") or 0)
+    new_updated = max(now_ms(), expected_updated + 1)
+    sets: dict[str, Any] = {}
+    remove_fields = list(dict.fromkeys(removes))
+    for field, value in fields.items():
+        if field == "updated_at":
+            continue
+        if value is None:
+            if field not in remove_fields:
+                remove_fields.append(field)
+            continue
+        sets[field] = value
+    sets["updated_at"] = new_updated
+    ok = ddbx.update_job_doc(
+        job_id,
+        sets,
+        remove_fields,
+        expected_updated_at=expected_updated,
+        expected_progress=expected_progress,
+        require_running=require_running,
+    )
+    if not ok:
+        return None
+    updated = dict(job)
+    updated.update(sets)
+    for field in remove_fields:
+        updated.pop(field, None)
+    return updated
+
+
 def update_job(owner_uuid: str, job: Mapping[str, Any], **fields: Any) -> dict[str, Any]:
-    current = get_job(owner_uuid, str(job.get("job_id")))
-    if current is None:
-        current = dict(job)
-    current.update(fields)
-    current["updated_at"] = now_ms()
-    ddbx.put_job_doc(current)
-    return current
+    """兼容旧函数包：按快照单行条件更新；冲突时返回最新任务或原快照（不覆盖）。"""
+    updated = update_job_fields(job, fields)
+    if updated is not None:
+        return updated
+    current = get_job(owner_uuid, str(job.get("job_id") or ""))
+    return current if current is not None else dict(job)
 
 
 def delete_job(owner_uuid: str, job_id: str) -> None:
@@ -2068,6 +2117,7 @@ def delete_job(owner_uuid: str, job_id: str) -> None:
 
 
 def write_job(job: Mapping[str, Any]) -> None:
+    """兼容旧函数包：无条件整行覆盖；在线写入一律用 update_job_fields。"""
     ddbx.put_job_doc(job)
 
 

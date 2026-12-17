@@ -309,9 +309,106 @@ def job_doc_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def put_job_doc(job: Mapping[str, Any], ttl: int | None = None) -> None:
+    """无条件整行覆盖任务项；兼容旧函数包 / 离线重建。
+
+    在线写入一律走 create_job_doc（条件新建）与 update_job_doc（单行条件更新），
+    避免并发事件互相覆盖 progress / status。
+    """
     item = job_item_from_doc(job, ttl)
     if item.get("job_id"):
         _table_for(const.ENV_JOBS_TABLE).put_item(Item=item)
+
+
+def create_job_doc(job: Mapping[str, Any], ttl: int | None = None) -> bool:
+    """条件新建任务项：JOB#{job_id} 不存在时写入，已存在返回 False。"""
+    item = job_item_from_doc(job, ttl)
+    if not item.get("job_id"):
+        return False
+    try:
+        _table_for(const.ENV_JOBS_TABLE).put_item(
+            Item=item,
+            ConditionExpression="attribute_not_exists(pk)",
+        )
+        return True
+    except ClientError as exc:
+        code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+        if code == "ConditionalCheckFailedException":
+            return False
+        raise
+
+
+def update_job_doc(
+    job_id: str,
+    sets: Mapping[str, Any],
+    removes: Sequence[str] = (),
+    *,
+    expected_updated_at: int | None = None,
+    expected_progress: int | None = None,
+    require_running: bool = False,
+) -> bool:
+    """单行条件更新任务项：只 SET / REMOVE 指定字段，不整行覆盖。
+
+    条件：行必须存在；expected_updated_at 与 expected_progress 给出时要求与当前值相等（乐观锁）；
+    require_running 时要求 status = running（防止并发事件覆盖终态）。
+    返回 False 表示条件不满足（记录消失、快照过期或任务已终结）。
+    """
+    if not job_id:
+        return False
+    attr_names: dict[str, str] = {}
+    attr_values: dict[str, Any] = {}
+    remove_fields = list(dict.fromkeys(removes))
+    set_parts: list[str] = []
+    for index, (field, value) in enumerate(sets.items()):
+        if value is None:
+            if field not in remove_fields:
+                remove_fields.append(field)
+            continue
+        name_key = f"#s{index}"
+        value_key = f":s{index}"
+        attr_names[name_key] = field
+        attr_values[value_key] = value
+        set_parts.append(f"{name_key} = {value_key}")
+    remove_parts: list[str] = []
+    for index, field in enumerate(remove_fields):
+        name_key = f"#r{index}"
+        attr_names[name_key] = field
+        remove_parts.append(name_key)
+    if not set_parts and not remove_parts:
+        return True
+    expressions: list[str] = []
+    if set_parts:
+        expressions.append("SET " + ", ".join(set_parts))
+    if remove_parts:
+        expressions.append("REMOVE " + ", ".join(remove_parts))
+    clauses = ["attribute_exists(pk)"]
+    if require_running:
+        attr_names["#c_status"] = "status"
+        attr_values[":c_running"] = const.JOB_STATUS_RUNNING
+        clauses.append("#c_status = :c_running")
+    if expected_updated_at is not None:
+        attr_names["#c_updated"] = "updated_at"
+        attr_values[":c_updated"] = int(expected_updated_at)
+        clauses.append("#c_updated = :c_updated")
+    if expected_progress is not None:
+        attr_names["#c_progress"] = "progress"
+        attr_values[":c_progress"] = int(expected_progress)
+        clauses.append("#c_progress = :c_progress")
+    kwargs: dict[str, Any] = {
+        "Key": {"pk": f"JOB#{job_id}", "sk": _META_SK},
+        "UpdateExpression": " ".join(expressions),
+        "ConditionExpression": " AND ".join(clauses),
+        "ExpressionAttributeNames": attr_names,
+    }
+    if attr_values:
+        kwargs["ExpressionAttributeValues"] = attr_values
+    try:
+        _table_for(const.ENV_JOBS_TABLE).update_item(**kwargs)
+        return True
+    except ClientError as exc:
+        code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+        if code == "ConditionalCheckFailedException":
+            return False
+        raise
 
 
 def get_job_doc(job_id: str, consistent: bool = True) -> dict[str, Any] | None:

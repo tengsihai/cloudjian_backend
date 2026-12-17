@@ -318,6 +318,90 @@ def _search_term_diffs(owner: str, expected: dict[str, set[str]]) -> list[str]:
     )
 
 
+def _schema_diff(columns: list[str], segment: bool, label: str) -> str | None:
+    """索引文件列集合校验：base 只允许 term/note_id/field/tf，段另有 op；snippet 记为历史遗留。"""
+
+    required = set(common.SEARCH_INDEX_COLUMNS)
+    allowed = set(common.SEARCH_SEGMENT_COLUMNS if segment else common.SEARCH_INDEX_COLUMNS)
+    actual = set(columns)
+    issues: list[str] = []
+    extra = sorted(actual - allowed)
+    if "snippet" in extra:
+        issues.append("legacy_snippet")
+    unknown = [name for name in extra if name != "snippet"]
+    if unknown:
+        issues.append("unexpected:" + ",".join(unknown))
+    missing = sorted(required - actual)
+    if missing:
+        issues.append("missing:" + ",".join(missing))
+    return f"{label} " + ";".join(issues) if issues else None
+
+
+def _index_schema_diffs() -> list[str]:
+    """抽样读取一个用户 search 与全局 public_index 的 base/段列名，报告 schema 差异。"""
+
+    diffs: list[str] = []
+    for prefix in common.list_common_prefixes(const.USERS):
+        owner = prefix[len(const.USERS) :].rstrip("/")
+        if not owner or owner.startswith("_"):
+            continue
+        base_keys = sorted(
+            item["key"]
+            for item in common.list_all(common.user_key(owner, const.SEARCH_BASE))
+            if item["key"].endswith(".parquet")
+        )
+        segment_keys = sorted(
+            item["key"]
+            for item in common.list_all(common.search_segments_prefix(owner))
+            if item["key"].endswith(".parquet")
+        )
+        if not base_keys and not segment_keys:
+            continue
+        label_owner = f"users/{owner[:8]}/search"
+        try:
+            if base_keys:
+                columns = common.parquet_columns(base_keys[0], missing_ok=True)
+                if columns is not None:
+                    diff = _schema_diff(columns, False, f"{label_owner}/base")
+                    if diff:
+                        diffs.append(diff)
+            if segment_keys:
+                columns = common.parquet_columns(segment_keys[-1], missing_ok=True)
+                if columns is not None:
+                    diff = _schema_diff(columns, True, f"{label_owner}/segments")
+                    if diff:
+                        diffs.append(diff)
+        except Exception as exc:  # noqa: BLE001
+            diffs.append(f"{label_owner}/schema ({type(exc).__name__})")
+        break
+    try:
+        public_base_keys = sorted(
+            item["key"]
+            for item in common.list_all(f"{const.PUBLIC_INDEX}base/")
+            if item["key"].endswith(".parquet")
+        )
+        if public_base_keys:
+            columns = common.parquet_columns(public_base_keys[0], missing_ok=True)
+            if columns is not None:
+                diff = _schema_diff(columns, False, "public_index/base")
+                if diff:
+                    diffs.append(diff)
+        public_segment_keys = sorted(
+            item["key"]
+            for item in common.list_all(common.public_index_segments_prefix())
+            if item["key"].endswith(".parquet")
+        )
+        if public_segment_keys:
+            columns = common.parquet_columns(public_segment_keys[-1], missing_ok=True)
+            if columns is not None:
+                diff = _schema_diff(columns, True, "public_index/segments")
+                if diff:
+                    diffs.append(diff)
+    except Exception as exc:  # noqa: BLE001
+        diffs.append(f"public_index/schema ({type(exc).__name__})")
+    return diffs
+
+
 def _daily_index_check() -> dict[str, Any]:
     sampled = 0
     diffs: list[str] = []
@@ -387,6 +471,8 @@ def _daily_index_check() -> dict[str, Any]:
         public_diffs = [f"public_index/terms ({type(exc).__name__})"]
     term_diffs.extend(public_diffs)
     diffs.extend(term_diffs)
+    schema_diffs = _index_schema_diffs()
+    diffs.extend(schema_diffs)
     return {
         "sampled": sampled,
         "diffs": len(diffs),
@@ -394,6 +480,7 @@ def _daily_index_check() -> dict[str, Any]:
         "search_segments_compacted": compacted,
         "public_segments_compacted": public_compacted,
         "search_term_diffs": len(term_diffs),
+        "schema_diffs": len(schema_diffs),
         "repaired": False,
     }
 

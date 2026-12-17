@@ -294,6 +294,7 @@ def _daily_index_check() -> dict[str, Any]:
     sampled = 0
     diffs: list[str] = []
     term_diffs: list[str] = []
+    refs_diffs = 0
     compacted = 0
     public_compacted = 0
     public_expected: dict[str, set[str]] = {}
@@ -314,6 +315,16 @@ def _daily_index_check() -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             diffs.append(f"users/{owner[:8]}/*")
             continue
+        refs_by_note: dict[str, set[str]] = {}
+        refs_ok = True
+        try:
+            refs_doc = common.read_refs(owner)
+            for asset_id, note_ids in (refs_doc.get("refs") or {}).items():
+                for referenced_note in note_ids or []:
+                    refs_by_note.setdefault(str(referenced_note), set()).add(str(asset_id).upper())
+        except Exception as exc:  # noqa: BLE001
+            refs_ok = False
+            diffs.append(f"users/{owner[:8]}/refs ({type(exc).__name__})")
         expected_terms: dict[str, set[str]] = {}
         for note_id, row in list(rows.items())[:200]:
             if sampled >= 200:
@@ -332,9 +343,15 @@ def _daily_index_check() -> dict[str, Any]:
                 if (
                     str(frontmatter.get("note_id")) != note_id
                     or int(frontmatter.get("version") or 0) != int(row.get("version") or 0)
+                    or int(frontmatter.get("updated_at") or 0) != int(row.get("updated_at") or 0)
                     or str(frontmatter.get("category") if frontmatter.get("category") is not None else "") != str(row.get("category_path") or "")
                 ):
                     diffs.append(f"users/{owner[:8]}/notes/{note_id[-5:]}")
+                if refs_ok:
+                    actual_assets = {asset_id.upper() for asset_id in common.asset_placeholders(body)}
+                    if actual_assets != refs_by_note.get(note_id, set()):
+                        refs_diffs += 1
+                        diffs.append(f"users/{owner[:8]}/refs/{note_id[-5:]}")
                 tags = " ".join(str(tag) for tag in (frontmatter.get("tags") or []))
                 title_text = str(frontmatter.get("title") or "")
                 terms = set(common.tokenize(title_text + " " + tags + " " + body, unique=True))
@@ -368,6 +385,7 @@ def _daily_index_check() -> dict[str, Any]:
         "search_segments_compacted": compacted,
         "public_segments_compacted": public_compacted,
         "search_term_diffs": len(term_diffs),
+        "refs_diffs": refs_diffs,
         "schema_diffs": len(schema_diffs),
         "repaired": False,
     }

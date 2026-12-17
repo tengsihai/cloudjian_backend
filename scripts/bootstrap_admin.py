@@ -2,7 +2,8 @@
 """创建第一个管理员（bootstrap）。
 
 系统没有自助注册，`POST /admin/users` 又需要 admin JWT，所以首个管理员必须
-直接写 Cognito + 注册表。本脚本只做这一件事，可重复执行但不会覆盖已有 admin。
+直接写 Cognito + 用户表（注册表、用户名唯一项与默认偏好）。本脚本只做这一件事，
+可重复执行但不会覆盖已有 admin。
 
 用法：
     python scripts/bootstrap_admin.py --username admin
@@ -56,7 +57,9 @@ def main() -> int:
     ssm = boto3.client("ssm", region_name=region)
     bucket = ssm_value(ssm, "/cloudjian/bucket")
     pool_id = ssm_value(ssm, "/cloudjian/user-pool-id")
+    users_table = ssm_value(ssm, "/cloudjian/dynamodb-users-table")
     os.environ["DATA_BUCKET"] = bucket
+    os.environ["USERS_TABLE"] = users_table
     os.environ["AWS_REGION"] = region
 
     rows = common.read_registry() or []
@@ -122,7 +125,24 @@ def main() -> int:
         "delete_job_id": None,
         "deleted_at": None,
     }
-    common.write_registry(list(rows) + [row])
+    try:
+        created = common.create_user_records(row)
+    except Exception as exc:  # noqa: BLE001
+        if created_new:
+            try:
+                cognito.admin_delete_user(UserPoolId=pool_id, Username=args.username)
+            except Exception:  # noqa: BLE001
+                pass
+        print(f"写入用户记录失败：{exc}", file=sys.stderr)
+        return 1
+    if not created:
+        if created_new:
+            try:
+                cognito.admin_delete_user(UserPoolId=pool_id, Username=args.username)
+            except Exception:  # noqa: BLE001
+                pass
+        print("用户名已存在，无法创建 admin。", file=sys.stderr)
+        return 1
 
     print("admin 已创建")
     print(f"username: {args.username}")

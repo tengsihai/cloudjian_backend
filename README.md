@@ -50,7 +50,7 @@ cloudjian_backend/
 | 类型 | 数量 | 说明 |
 |-|-|-|
 | HTTP 路由 | 51 条 | 一条路由一个函数；50 条挂 JWT 授权器，`GET /public/notes/{public_token}` 是唯一的 `AuthorizationType=NONE` |
-| 无路由函数 | 4 个 | `cloudjian-jobs-run-api`（Event 异步 worker，每批约 100 条并自续调）、`cloudjian-export-pdf-run-api`（PDF 导出任务，同步调用渲染函数）、`cloudjian-pdf-render-api`（Node.js 22 + Puppeteer）、`cloudjian-maintenance-api`（EventBridge Scheduler：`daily_reconcile` / `daily_index_check` / `weekly_contract`） |
+| 无路由函数 | 4 个 | `cloudjian-jobs-run-api`（Event 异步 worker，每批约 100 条并自续调）、`cloudjian-export-pdf-run-api`（PDF 导出任务，同步调用渲染函数）、`cloudjian-pdf-render-api`（Node.js 22 + Puppeteer）、`cloudjian-maintenance-api`（EventBridge Scheduler：`daily_reconcile` / `daily_index_check` / `weekly_contract`；一次性手动任务 `repair_ttl`） |
 
 模板中的 IntegrationUri 使用 `<函数名>:live`；每个函数有独立的 `AWS::Lambda::Version` + `live` 别名（`CodeVersion`=commit sha 驱动版本替换）、30 天日志保留与调用权限。异步任务通过 DynamoDB 锁避免并发写（冲突返回 409 `JOB_RUNNING`）；`export-pdf-run` 同步调用 `cloudjian-pdf-render-api` 生成 PDF。
 

@@ -12,7 +12,7 @@ from typing import Any
 
 from cloudjian_common import common, const, ddb_domains as ddbx
 
-TASKS = ("daily_reconcile", "daily_index_check", "weekly_contract")
+TASKS = ("daily_reconcile", "daily_index_check", "weekly_contract", "repair_ttl")
 
 EXPECTED_ROUTES = [
     "GET /notes",
@@ -184,6 +184,22 @@ def _daily_reconcile() -> dict[str, Any]:
         "revoked_skipped": sum(1 for record in records if record.get("status") != const.TARGET_ACTIVE),
         "trash_purge_users": purge["users"],
         "trash_purge_notes": purge["notes"],
+    }
+
+
+def _repair_ttl() -> dict[str, Any]:
+    """一次性修正历史毫秒 TTL：仅匹配毫秒量级项并条件 SET ttl 为 epoch 秒。"""
+    shares = ddbx.repair_legacy_ttl(const.ENV_SHARES_TABLE)
+    jobs = ddbx.repair_legacy_ttl(const.ENV_JOBS_TABLE)
+    return {
+        "shares_scanned": shares["scanned"],
+        "shares_repaired": shares["repaired"],
+        "shares_conflicts": shares["conflicts"],
+        "jobs_scanned": jobs["scanned"],
+        "jobs_repaired": jobs["repaired"],
+        "jobs_conflicts": jobs["conflicts"],
+        "conflicts": shares["conflicts"] + jobs["conflicts"],
+        "pages": shares["pages"] + jobs["pages"],
     }
 
 
@@ -449,9 +465,11 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             summary = _daily_reconcile()
         elif task == "daily_index_check":
             summary = _daily_index_check()
+        elif task == "repair_ttl":
+            summary = _repair_ttl()
         else:
             summary = _weekly_contract()
-        if summary.get("diffs") or summary.get("alias_mismatch"):
+        if summary.get("diffs") or summary.get("alias_mismatch") or summary.get("conflicts"):
             status = "partial"
     except Exception as exc:  # noqa: BLE001
         status = "failed"

@@ -12,7 +12,7 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 from . import const
-from .ddb import _int, _plain, _table_for
+from .ddb import _batch_delete_keys, _int, _plain, _table_for
 
 _META_SK = "META"
 
@@ -161,6 +161,81 @@ def delete_trashed_dirs(owner_uuid: str) -> int:
     return len(metas)
 
 
+def _query_pages(table: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    """Query 全分页；返回原始表项（保留 pk/sk 以便批量删除）。"""
+
+    items: list[dict[str, Any]] = []
+    start: dict[str, Any] | None = None
+    for _ in range(100):
+        params = dict(kwargs)
+        if start:
+            params["ExclusiveStartKey"] = start
+        response = table.query(**params)
+        items.extend(item for item in (response.get("Items") or []) if isinstance(item, dict))
+        start = response.get("LastEvaluatedKey")
+        if not start:
+            break
+    return items
+
+
+def delete_dirs_for_owner_batch(owner_uuid: str, limit: int = 100) -> int:
+    """按 ByParent 根层递归 + ByTrash 收集归属目录项，active 按深度逆序分批幂等删除。
+
+    先删深层子目录再删父目录，避免父项删除后子项无法从 ByParent 根层遍历到。
+    """
+
+    table = _table_for(const.ENV_DIRS_TABLE)
+    active: dict[tuple[str, str], str] = {}
+    seen_parents: set[str] = set()
+    queue = [""]
+    prefix = f"DIR#{owner_uuid}#"
+    while queue:
+        parent = queue.pop()
+        if parent in seen_parents:
+            continue
+        seen_parents.add(parent)
+        rows = _query_pages(
+            table,
+            IndexName="ByParent",
+            KeyConditionExpression=Key("gsi_parent_pk").eq(f"OWNER#{owner_uuid}#PARENT#{parent}"),
+            ScanIndexForward=True,
+        )
+        for item in rows:
+            pk = item.get("pk")
+            sk = item.get("sk")
+            path = str(item.get("path") or "")
+            if not path:
+                raw_pk = str(pk or "")
+                if raw_pk.startswith(prefix):
+                    path = raw_pk[len(prefix) :]
+            if pk is not None and sk is not None:
+                active[(str(pk), str(sk))] = path
+            if path and path not in seen_parents:
+                queue.append(path)
+
+    active_keys = [
+        {"pk": pk, "sk": sk}
+        for (pk, sk), path in sorted(active.items(), key=lambda pair: (-pair[1].count("/") - 1, pair[1]))
+    ]
+    trashed_keys: list[dict[str, Any]] = []
+    seen = {(key["pk"], key["sk"]) for key in active_keys}
+    for item in _query_pages(
+        table,
+        IndexName="ByTrash",
+        KeyConditionExpression=Key("gsi_trash_pk").eq(f"OWNER#{owner_uuid}#TRASH"),
+        ScanIndexForward=False,
+    ):
+        pk = item.get("pk")
+        sk = item.get("sk")
+        if pk is None or sk is None or (str(pk), str(sk)) in seen:
+            continue
+        seen.add((str(pk), str(sk)))
+        trashed_keys.append({"pk": pk, "sk": sk})
+
+    batch_size = max(1, int(limit))
+    return _batch_delete_keys(table, (active_keys + trashed_keys)[:batch_size])
+
+
 # ---------------------------------------------------------------------------
 # 共享 cloudjian-shares
 # ---------------------------------------------------------------------------
@@ -244,6 +319,31 @@ def query_shares_by_owner(owner_uuid: str) -> list[dict[str, Any]]:
 
 def query_shares_by_grantee(grantee_uuid: str) -> list[dict[str, Any]]:
     return _query_shares("ByGrantee", "gsi_grantee_pk", f"GRANTEE#{grantee_uuid}")
+
+
+def delete_shares_for_user_batch(user_uuid: str, limit: int = 100) -> int:
+    """ByOwner + ByGrantee 双向查询（含 revoked 项）按 share_id 去重后分批幂等删除。"""
+
+    table = _table_for(const.ENV_SHARES_TABLE)
+    keys: dict[tuple[str, str], dict[str, Any]] = {}
+    targets = (
+        ("ByOwner", "gsi_owner_pk", f"OWNER#{user_uuid}"),
+        ("ByGrantee", "gsi_grantee_pk", f"GRANTEE#{user_uuid}"),
+    )
+    for index, pk_name, value in targets:
+        for item in _query_pages(table, IndexName=index, KeyConditionExpression=Key(pk_name).eq(value)):
+            pk = item.get("pk")
+            sk = item.get("sk")
+            if not pk:
+                share_id = str(item.get("share_id") or "")
+                if share_id:
+                    pk = f"SHARE#{share_id}"
+            if not pk:
+                continue
+            sk = sk or _META_SK
+            keys[(str(pk), str(sk))] = {"pk": pk, "sk": sk}
+    batch_size = max(1, int(limit))
+    return _batch_delete_keys(table, list(keys.values())[:batch_size])
 
 
 def scan_all_shares() -> list[dict[str, Any]]:
@@ -424,6 +524,69 @@ def delete_job_doc(job_id: str) -> None:
     _table_for(const.ENV_JOBS_TABLE).delete_item(
         Key={"pk": f"JOB#{job_id}", "sk": _META_SK}
     )
+
+
+def delete_jobs_for_owner_batch(
+    owner_uuid: str,
+    current_job_id: str | None = None,
+    current_lock_key: str | None = None,
+    limit: int = 100,
+) -> int:
+    """Scan 过滤该用户的任务项与 LOCK#{owner}:* 锁项，分批幂等删除（排除当前 delete_user 任务与锁）。
+
+    jobs 表无 GSI；扫描使用服务端 FilterExpression 缩小结果集，Python 侧再次校验归属与排除项。
+    """
+
+    table = _table_for(const.ENV_JOBS_TABLE)
+    lock_prefix = f"LOCK#{owner_uuid}:"
+    current_job_pk = f"JOB#{current_job_id}" if current_job_id else None
+    current_lock_pk = f"{lock_prefix}{current_lock_key}" if current_lock_key else None
+    batch_size = max(1, int(limit))
+    keys: dict[tuple[str, str], dict[str, Any]] = {}
+    start: dict[str, Any] | None = None
+    while len(keys) < batch_size:
+        kwargs: dict[str, Any] = {
+            "FilterExpression": (
+                "#sk = :meta AND (begins_with(#pk, :lock_prefix) "
+                "OR (begins_with(#pk, :job_prefix) AND #owner_uuid = :owner))"
+            ),
+            "ExpressionAttributeNames": {
+                "#sk": "sk",
+                "#pk": "pk",
+                "#owner_uuid": "owner_uuid",
+            },
+            "ExpressionAttributeValues": {
+                ":meta": _META_SK,
+                ":lock_prefix": lock_prefix,
+                ":job_prefix": "JOB#",
+                ":owner": owner_uuid,
+            },
+            "ConsistentRead": True,
+        }
+        if start:
+            kwargs["ExclusiveStartKey"] = start
+        response = table.scan(**kwargs)
+        for item in response.get("Items") or []:
+            if not isinstance(item, dict):
+                continue
+            pk = str(item.get("pk") or "")
+            sk = str(item.get("sk") or "")
+            if not pk or not sk or sk != _META_SK:
+                continue
+            if pk == current_job_pk or pk == current_lock_pk:
+                continue
+            if pk.startswith("JOB#"):
+                if str(item.get("owner_uuid") or "") != owner_uuid:
+                    continue
+            elif not pk.startswith(lock_prefix):
+                continue
+            keys[(pk, sk)] = {"pk": pk, "sk": sk}
+            if len(keys) >= batch_size:
+                break
+        start = response.get("LastEvaluatedKey")
+        if not start or len(keys) >= batch_size:
+            break
+    return _batch_delete_keys(table, list(keys.values()))
 
 
 def acquire_lock(lock_key: str, job: Mapping[str, Any], ttl_sec: int) -> dict[str, Any] | None:
@@ -664,6 +827,22 @@ def update_registry_last_login(
 def delete_registry_item(user_uuid: str) -> None:
     _table_for(const.ENV_USERS_TABLE).delete_item(
         Key={"pk": f"USER#{user_uuid}", "sk": "REGISTRY"}
+    )
+
+
+def delete_profile_item(user_uuid: str) -> None:
+    if not user_uuid:
+        return
+    _table_for(const.ENV_USERS_TABLE).delete_item(
+        Key={"pk": f"USER#{user_uuid}", "sk": "PROFILE"}
+    )
+
+
+def delete_username_item(username_lower: str) -> None:
+    if not username_lower:
+        return
+    _table_for(const.ENV_USERS_TABLE).delete_item(
+        Key={"pk": f"USERNAME#{username_lower}", "sk": _META_SK}
     )
 
 

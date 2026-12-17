@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import unicodedata
 from decimal import Decimal
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 import boto3
 from boto3.dynamodb.conditions import Key
@@ -182,6 +182,36 @@ def delete_notes_for_owner(owner_uuid: str) -> None:
     with _table().batch_writer() as batch:
         for item in items:
             batch.delete_item(Key={"pk": item.get("pk"), "sk": item.get("sk")})
+
+
+def _batch_delete_keys(table: Any, keys: Iterable[Mapping[str, Any]]) -> int:
+    """去重后通过 batch_writer（自动重试 UnprocessedItems）幂等删除主键项。"""
+
+    unique: dict[tuple[str, str], dict[str, Any]] = {}
+    for key in keys:
+        pk = key.get("pk")
+        sk = key.get("sk")
+        if pk is None or sk is None:
+            continue
+        unique[(str(pk), str(sk))] = {"pk": pk, "sk": sk}
+    if not unique:
+        return 0
+    with table.batch_writer() as batch:
+        for key in unique.values():
+            batch.delete_item(Key=key)
+    return len(unique)
+
+
+def delete_notes_for_owner_batch(owner_uuid: str, limit: int = 100) -> int:
+    """按 ByOwner GSI 取一批笔记项并批量幂等删除；返回本批处理条数（0 表示已清空）。"""
+
+    items, _ = query_notes(owner_uuid, None, max(1, int(limit)), None)
+    keys = [
+        {"pk": item.get("pk"), "sk": item.get("sk")}
+        for item in items
+        if item.get("pk") is not None and item.get("sk") is not None
+    ]
+    return _batch_delete_keys(_table(), keys)
 
 
 def query_notes(

@@ -40,8 +40,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if not isinstance(confirm, str) or not confirm:
         raise common.ApiError(400, "USER_CONFIRM_MISMATCH")
 
-    rows = common.read_registry() or []
-    target = next((row for row in rows if row.get("user_uuid") == target_uuid), None)
+    target = common.registry_row(target_uuid)
     if target is None:
         raise common.ApiError(404, "USER_NOT_FOUND")
     if confirm != target.get("username"):
@@ -64,28 +63,56 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(409, "JOB_RUNNING", "该用户的删除任务进行中，请稍后再试")
 
     now = common.now_ms()
-    updated = dict(target)
-    updated["status"] = const.USER_STATUS_DELETING
-    updated["deleted_at"] = now
-    updated["delete_job_id"] = job_id
-    updated["updated_at"] = now
+    original_status = str(target.get("status") or const.USER_STATUS_ACTIVE)
+    fields = {
+        "status": const.USER_STATUS_DELETING,
+        "deleted_at": now,
+        "delete_job_id": job_id,
+        "updated_at": now,
+    }
     try:
-        common.write_registry([updated if row.get("user_uuid") == target_uuid else row for row in rows])
+        marked = False
+        for _ in range(3):
+            current = common.registry_row(target_uuid)
+            if current is None:
+                raise common.ApiError(404, "USER_NOT_FOUND")
+            if current.get("status") == const.USER_STATUS_DELETING:
+                raise common.ApiError(409, "JOB_RUNNING", "该用户的删除任务进行中，请稍后再试")
+            if current.get("role") != "user":
+                raise common.ApiError(403, "USER_FORBIDDEN", "不能删除管理员账号")
+            if confirm != current.get("username"):
+                raise common.ApiError(400, "USER_CONFIRM_MISMATCH", "确认词与用户名不一致")
+            expected_updated_at = current.get("updated_at")
+            fields["updated_at"] = common.now_ms()
+            if common.update_registry_fields(
+                target_uuid,
+                fields,
+                expected_updated_at=int(expected_updated_at) if expected_updated_at is not None else None,
+                forbid_deleting=True,
+            ):
+                marked = True
+                break
+        if not marked:
+            raise common.ApiError(500, "COGNITO_ERROR")
     except Exception as exc:  # noqa: BLE001
         common.delete_job(target_uuid, job_id)
         common.release_lock(target_uuid, lock_value, job_id)
+        if isinstance(exc, common.ApiError):
+            raise
         raise common.ApiError(500, "COGNITO_ERROR") from exc
+    marked_updated_at = fields["updated_at"]
 
     shares_revoked = _revoke_all_shares(target_uuid)
     try:
         common.invoke_job_worker(job_id, "start", target_uuid)
     except Exception as exc:  # noqa: BLE001 - 回滚状态与 job
-        updated["status"] = const.USER_STATUS_ACTIVE
-        updated["deleted_at"] = None
-        updated["delete_job_id"] = None
-        updated["updated_at"] = common.now_ms()
         try:
-            common.write_registry([updated if row.get("user_uuid") == target_uuid else row for row in rows])
+            common.update_registry_fields(
+                target_uuid,
+                {"status": original_status, "updated_at": common.now_ms()},
+                ["deleted_at", "delete_job_id"],
+                expected_updated_at=marked_updated_at,
+            )
         except Exception:  # noqa: BLE001
             pass
         common.delete_job(target_uuid, job_id)

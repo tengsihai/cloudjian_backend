@@ -31,66 +31,79 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(400, "USER_PARAM_INVALID")
     new_role = _role(body.get("role")) if has_role else None
 
-    rows = common.read_registry() or []
-    target = next((row for row in rows if row.get("user_uuid") == target_uuid), None)
-    if target is None or target.get("status") == const.USER_STATUS_DELETING:
-        raise common.ApiError(404, "USER_NOT_FOUND")
-    old_status = str(target.get("status") or const.USER_STATUS_ACTIVE)
-    old_role = str(target.get("role") or "user")
-    if target_uuid == caller["user_uuid"]:
-        raise common.ApiError(409, "USER_LAST_ADMIN")
-
-    demoting = (new_role == "user" and old_role == "admin") or (new_status == "disabled" and old_role == "admin")
-    if demoting:
-        active_admins = [
-            row
-            for row in rows
-            if row.get("role") == "admin" and row.get("status") == const.USER_STATUS_ACTIVE
-        ]
-        if len(active_admins) <= 1:
+    for _ in range(3):
+        target = common.registry_row(target_uuid)
+        if target is None or target.get("status") == const.USER_STATUS_DELETING:
+            raise common.ApiError(404, "USER_NOT_FOUND")
+        old_status = str(target.get("status") or const.USER_STATUS_ACTIVE)
+        old_role = str(target.get("role") or "user")
+        if target_uuid == caller["user_uuid"]:
             raise common.ApiError(409, "USER_LAST_ADMIN")
 
-    username = str(target.get("username") or "")
-    cognito = common.cognito()
-    try:
-        if new_status == "disabled" and old_status != "disabled":
-            cognito.admin_disable_user(UserPoolId=common.user_pool_id(), Username=username)
-        elif new_status == "active" and old_status == "disabled":
-            cognito.admin_enable_user(UserPoolId=common.user_pool_id(), Username=username)
-        if new_role and new_role != old_role:
-            cognito.admin_add_user_to_group(UserPoolId=common.user_pool_id(), Username=username, GroupName=new_role)
-            cognito.admin_remove_user_from_group(UserPoolId=common.user_pool_id(), Username=username, GroupName=old_role)
-    except Exception as exc:  # noqa: BLE001
-        raise common.ApiError(500, "COGNITO_ERROR") from exc
+        demoting = (new_role == "user" and old_role == "admin") or (new_status == "disabled" and old_role == "admin")
+        if demoting:
+            active_admins = [
+                row
+                for row in (common.read_registry() or [])
+                if row.get("role") == "admin" and row.get("status") == const.USER_STATUS_ACTIVE
+            ]
+            if len(active_admins) <= 1:
+                raise common.ApiError(409, "USER_LAST_ADMIN")
 
-    now = common.now_ms()
-    updated = dict(target)
-    if new_status is not None:
-        updated["status"] = new_status
-        if new_status == "disabled":
-            updated["disabled_at"] = now
-            updated["disabled_by"] = caller["user_uuid"]
-        else:
-            updated["disabled_at"] = None
-            updated["disabled_by"] = None
-    if new_role is not None:
-        updated["role"] = new_role
-    updated["updated_at"] = now
-    common.write_registry([updated if row.get("user_uuid") == target_uuid else row for row in rows])
+        username = str(target.get("username") or "")
+        cognito = common.cognito()
+        try:
+            if new_status == "disabled" and old_status != "disabled":
+                cognito.admin_disable_user(UserPoolId=common.user_pool_id(), Username=username)
+            elif new_status == "active" and old_status == "disabled":
+                cognito.admin_enable_user(UserPoolId=common.user_pool_id(), Username=username)
+            if new_role and new_role != old_role:
+                cognito.admin_add_user_to_group(UserPoolId=common.user_pool_id(), Username=username, GroupName=new_role)
+                cognito.admin_remove_user_from_group(UserPoolId=common.user_pool_id(), Username=username, GroupName=old_role)
+        except Exception as exc:  # noqa: BLE001
+            raise common.ApiError(500, "COGNITO_ERROR") from exc
+
+        now = common.now_ms()
+        sets: dict[str, Any] = {"updated_at": now}
+        removes: list[str] = []
+        if new_status is not None:
+            sets["status"] = new_status
+            if new_status == "disabled":
+                sets["disabled_at"] = now
+                sets["disabled_by"] = caller["user_uuid"]
+            else:
+                removes.extend(["disabled_at", "disabled_by"])
+        if new_role is not None:
+            sets["role"] = new_role
+        expected_updated_at = target.get("updated_at")
+        if common.update_registry_fields(
+            target_uuid,
+            sets,
+            removes,
+            expected_updated_at=int(expected_updated_at) if expected_updated_at is not None else None,
+            forbid_deleting=True,
+        ):
+            break
+        # 条件写失败：目标被并发修改，重读后按最新状态重算（Cognito 侧操作幂等）
+    else:
+        raise common.ApiError(500, "INTERNAL_ERROR")
+
+    updated_status = new_status if new_status is not None else old_status
+    updated_role = new_role if new_role is not None else old_role
 
     common.log_audit(
         "admin.user.update",
         caller["user_uuid"],
-        {"user_uuid": target_uuid, "status_from": old_status, "status_to": updated.get("status"), "role_from": old_role, "role_to": updated.get("role")},
+        {"user_uuid": target_uuid, "status_from": old_status, "status_to": updated_status, "role_from": old_role, "role_to": updated_role},
         "ok",
     )
-    common.attach_log(event, target_uuid=target_uuid, status_from=old_status, status_to=updated.get("status"), role_from=old_role, role_to=updated.get("role"))
+    common.attach_log(event, target_uuid=target_uuid, status_from=old_status, status_to=updated_status, role_from=old_role, role_to=updated_role)
     return common.ok(
         {
             "user_uuid": target_uuid,
-            "username": updated.get("username"),
-            "role": updated.get("role"),
-            "status": updated.get("status"),
+            "username": target.get("username"),
+            "role": updated_role,
+            "status": updated_status,
             "updated_at": now,
         }
     )

@@ -110,7 +110,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "deleted_at": None,
     }
     try:
-        common.write_registry(list(rows) + [row])
+        if not common.create_registry_row(row):
+            raise RuntimeError("registry row already exists")
     except Exception as exc:  # noqa: BLE001 - 回滚 Cognito
         try:
             cognito.admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)

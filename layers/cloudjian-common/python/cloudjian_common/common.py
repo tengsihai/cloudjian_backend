@@ -139,6 +139,7 @@ def dispatch(
         caller = state.get("caller")
 
     elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
+    metric_name = const.ERROR_METRICS.get(result.error_code or "") if result.status >= 400 else None
     log_access(
         route_key=route_key,
         status=result.status,
@@ -147,6 +148,7 @@ def dispatch(
         request_id=request_id(event),
         elapsed_ms=elapsed_ms,
         extra=state.get("log") if isinstance(state, dict) else None,
+        metrics={metric_name: 1} if metric_name else None,
     )
 
     body_text = ""
@@ -2432,6 +2434,43 @@ def profile_defaults() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def metric_fields(
+    metrics: Mapping[str, Any],
+    dimensions: Mapping[str, Any] | None = None,
+    namespace: str | None = None,
+) -> dict[str, Any]:
+    """构造 CloudWatch EMF 字段，供访问日志行内嵌（不额外写日志行）。
+
+    metrics 的值为标量（默认单位 Count）或 ``(value, unit)``；dimensions 非空时
+    同时作为顶层字段与 EMF 维度列表输出。
+    """
+    if not metrics:
+        return {}
+    dims = dict(dimensions or {})
+    metric_defs: list[dict[str, str]] = []
+    values: dict[str, Any] = {}
+    for name, spec in metrics.items():
+        if isinstance(spec, (tuple, list)) and len(spec) == 2:
+            value, unit = spec
+        else:
+            value, unit = spec, "Count"
+        metric_defs.append({"Name": name, "Unit": str(unit)})
+        values[name] = value
+    fields: dict[str, Any] = dict(dims)
+    fields.update(values)
+    fields["_aws"] = {
+        "Timestamp": int(time.time() * 1000),
+        "CloudWatchMetrics": [
+            {
+                "Namespace": namespace or const.METRIC_NAMESPACE,
+                "Dimensions": [list(dims.keys())] if dims else [[]],
+                "Metrics": metric_defs,
+            }
+        ],
+    }
+    return fields
+
+
 def log_access(
     route_key: str,
     status: int,
@@ -2440,6 +2479,8 @@ def log_access(
     request_id: str | None = None,
     elapsed_ms: int = 0,
     extra: Mapping[str, Any] | None = None,
+    metrics: Mapping[str, Any] | None = None,
+    metric_dimensions: Mapping[str, Any] | None = None,
 ) -> None:
     line: dict[str, Any] = {
         "level": "ERROR" if status >= 500 else ("WARN" if status >= 400 else "INFO"),
@@ -2454,6 +2495,8 @@ def log_access(
         for key, value in extra.items():
             if key not in line and value is not None:
                 line[key] = value
+    if metrics:
+        line.update(metric_fields(metrics, metric_dimensions))
     print(json.dumps(line, ensure_ascii=False, default=_json_default))
 
 

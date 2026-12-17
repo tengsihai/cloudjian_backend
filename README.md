@@ -32,11 +32,11 @@ cloudjian_backend/
 ├── src/cloudjian-jobs_run/                          # 异步任务 worker
 ├── src/cloudjian-export-pdf_run/                    # PDF 导出任务（Markdown → HTML）
 ├── src/cloudjian-pdf-render/index.mjs               # PDF 渲染（Node.js 22）
-├── src/cloudjian-maintenance/                       # 定时维护（无 HTTP 路由）
+├── src/cloudjian-maintenance/                       # 定时维护（无 HTTP 路由）+ 生成的 contract_manifest.py
 ├── routes.json                                      # 55 个函数：51 条路由 + 4 个无路由函数（由生成器产出）
 ├── template.yaml                                    # 由 scripts/generate_template.py 生成，勿手改
 ├── scripts/
-│   ├── generate_template.py                         # ROUTES / WORKERS → template.yaml + routes.json
+│   ├── generate_template.py                         # ROUTES / WORKERS → template.yaml + routes.json + maintenance/contract_manifest.py
 │   ├── build_layers.sh                              # 构建全部 3 个 Layer
 │   ├── build_pdf_layer.sh                           # 构建 cloudjian-pdf 层
 │   └── bootstrap_admin.py                           # 首个管理员 bootstrap
@@ -106,7 +106,7 @@ python scripts/bootstrap_admin.py --username admin
 python -m compileall -q src layers
 python -m pyflakes layers src
 bash scripts/build_layers.sh       # 需要 Linux x86_64 + Python 3.14 + Node 22（CI 中执行）
-python scripts/generate_template.py
+python scripts/generate_template.py   # 生成 template.yaml / routes.json / src/cloudjian-maintenance/contract_manifest.py
 sam validate --lint --region ap-northeast-1
 sam build
 ```
@@ -115,8 +115,8 @@ sam build
 
 分支模型：`feat/*` → PR 到 `release`（合并即上线）→ PR `release` → `main`（只归档）。禁止直推 `release`，`deploy.yml` 会拒绝未关联已合并 PR 的 commit。
 
-1. PR 阶段 `ci.yml`：`compileall` → 构建 3 个 Layer → `sam validate --lint` → `sam build`（不带 AWS 凭证）；同时改动 `layers/` 与 `src/` 会提示分 PR（Layer 升级与功能改动解耦，见 `docs/backend/共同设计/04-Layer设计.md §5`）。
-2. 合并 `release` 后 `deploy.yml`：校验 commit 来自已合并 PR → OIDC 取临时凭证 → 从 SSM 读部署契约 → 构建 Layer → `sam validate` / `sam build` / `sam deploy`（栈名 `cloudjian-backend`）→ 发布后校验每个函数的 `live` 别名指向最新已发布版本、日志保留 30 天 → 写 `/cloudjian/release/backend`。
+1. PR 阶段 `ci.yml`：生成物一致性检查（`template.yaml` / `routes.json` / `contract_manifest.py`）→ `compileall` → 构建 3 个 Layer → `sam validate --lint` → `sam build`（不带 AWS 凭证）；同时改动 `layers/` 与 `src/` 会提示分 PR（Layer 升级与功能改动解耦，见 `docs/backend/共同设计/04-Layer设计.md §5`）。
+2. 合并 `release` 后 `deploy.yml`：校验 commit 来自已合并 PR → OIDC 取临时凭证 → 从 SSM 读部署契约 → 构建 Layer → `sam validate` / `sam build` / `sam deploy`（栈名 `cloudjian-backend`）→ 发布后校验每个函数的 `live` 别名指向最新已发布版本、日志保留 30 天 → 写 `/cloudjian/release/backend`；部署失败时 `publish-failed` job 写 `cloudjian/PublishFailed=1`。
 3. 本地禁止 `sam deploy`；仓库与流水线不写死账号、桶名、域名、ARN（契约见 `docs/infra/05-SSM参数总线.md`）。
 4. 上线顺序：**infra 先发布**（SSM 参数就绪）→ backend → frontend。回滚：revert 对应 PR 并重新合入 `release`。
 
@@ -126,5 +126,5 @@ sam build
 2. 在 `scripts/generate_template.py` 的 `ROUTES` 表登记函数名、RouteKey、授权方式、`job_types`；
 3. 新建 `src/cloudjian-<method>-<action>/lambda_funtion.py`；
 4. 运行 `python scripts/generate_template.py`；
-5. 同步更新 `cloudjian-maintenance` 中的 `EXPECTED_ROUTES` / `EXPECTED_FUNCTIONS`（`weekly_contract` 周检用），以及 `cloudjian_infra/scripts/verify_routes_live.sh` 与 `docs/infra/02-网关基础配置与路由规则.md` 的路由清单；
+5. 生成器会同步更新 `src/cloudjian-maintenance/contract_manifest.py`（`weekly_contract` 周检用，禁止手改）；CI 校验生成物一致。另行同步 `cloudjian_infra/scripts/verify_routes_live.sh` 与 `docs/infra/02-网关基础配置与路由规则.md` 的路由清单；
 6. 提 PR；合并 `release` 即发布。

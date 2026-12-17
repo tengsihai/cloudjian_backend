@@ -155,3 +155,25 @@ jobs:
         run: |
           aws ssm put-parameter --name /cloudjian/release/backend --overwrite --type String \
             --value "{\"commit\":\"${GITHUB_SHA}\",\"stack\":\"${STACK_NAME}\",\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"by\":\"backend-ci\"}"
+
+  # 部署失败打点：告警 infra cloudjian-publish-failed 监听 cloudjian/PublishFailed。
+  # 若失败发生在取得 OIDC 凭证之前，本 job 也无法写指标，只能依赖 GitHub 失败通知。
+  publish-failed:
+    needs: deploy
+    if: failure()
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Publish PublishFailed metric
+        run: |
+          aws cloudwatch put-metric-data \
+            --namespace cloudjian \
+            --metric-name PublishFailed \
+            --value 1 \
+            --unit Count \
+            --region "${AWS_REGION}"

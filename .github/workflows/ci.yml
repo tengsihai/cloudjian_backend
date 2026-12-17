@@ -30,6 +30,17 @@ jobs:
         with:
           node-version: "22"
 
+      - name: 生成物一致性检查
+        run: |
+          python scripts/generate_template.py
+          CHANGED=$(git status --porcelain -- template.yaml routes.json src/cloudjian-maintenance/contract_manifest.py)
+          if [ -n "${CHANGED}" ]; then
+            echo "${CHANGED}"
+            git diff -- template.yaml routes.json src/cloudjian-maintenance/contract_manifest.py
+            echo "::error::template.yaml / routes.json / contract_manifest.py 与 scripts/generate_template.py 不一致，请本地重新生成并提交"
+            exit 1
+          fi
+
       - name: Python 语法检查
         run: python -m compileall -q src layers
 

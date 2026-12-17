@@ -11,121 +11,9 @@ import time
 from typing import Any
 
 from cloudjian_common import common, const, ddb_domains as ddbx
+from contract_manifest import FUNCTION_LAYERS, FUNCTIONS, ROUTES
 
 TASKS = ("daily_reconcile", "daily_index_check", "weekly_contract", "repair_ttl")
-
-EXPECTED_ROUTES = [
-    "GET /notes",
-    "POST /notes",
-    "GET /notes/{note_id}",
-    "PUT /notes/{note_id}",
-    "DELETE /notes/{note_id}",
-    "POST /notes/{note_id}/move",
-    "POST /notes/{note_id}/copy",
-    "GET /trash",
-    "POST /trash/purge",
-    "POST /notes/{note_id}/public-link",
-    "GET /public/notes/{public_token}",
-    "GET /notes/{note_id}/versions",
-    "GET /notes/{note_id}/versions/{ts}",
-    "POST /notes/{note_id}/versions/{ts}/restore",
-    "DELETE /notes/{note_id}/versions/{ts}",
-    "GET /search",
-    "GET /graph",
-    "GET /dirs",
-    "POST /dirs",
-    "PATCH /dirs",
-    "DELETE /dirs",
-    "POST /dirs/move",
-    "POST /dirs/restore",
-    "GET /share-candidates",
-    "GET /shares",
-    "POST /shares",
-    "DELETE /shares/{share_id}",
-    "POST /assets/presign",
-    "POST /assets/register",
-    "GET /assets/{asset_id}/url",
-    "POST /assets/urls",
-    "GET /assets",
-    "DELETE /assets/{asset_id}",
-    "POST /files/presign",
-    "POST /files/register",
-    "GET /files",
-    "GET /files/{file_id}/url",
-    "DELETE /files/{file_id}",
-    "GET /admin/users",
-    "POST /admin/users",
-    "PATCH /admin/users/{sub}",
-    "DELETE /admin/users/{sub}",
-    "POST /admin/users/{sub}/reset",
-    "POST /admin/index-rebuild",
-    "POST /exports",
-    "GET /exports/{job_id}",
-    "GET /jobs/{job_id}",
-    "GET /profile",
-    "PUT /profile",
-    "POST /profile/password",
-    "GET /profile/access-logs",
-]
-
-EXPECTED_FUNCTIONS = [
-    "cloudjian-notes-list-api",
-    "cloudjian-notes-create-api",
-    "cloudjian-notes-get-api",
-    "cloudjian-notes-save-api",
-    "cloudjian-notes-delete-api",
-    "cloudjian-notes-move-api",
-    "cloudjian-notes-copy-api",
-    "cloudjian-trash-list-api",
-    "cloudjian-trash-purge-api",
-    "cloudjian-notes-public-link-api",
-    "cloudjian-public-note-get-api",
-    "cloudjian-versions-list-api",
-    "cloudjian-versions-get-api",
-    "cloudjian-versions-restore-api",
-    "cloudjian-versions-delete-api",
-    "cloudjian-search-query-api",
-    "cloudjian-graph-api",
-    "cloudjian-dirs-list-api",
-    "cloudjian-dirs-create-api",
-    "cloudjian-dirs-update-api",
-    "cloudjian-dirs-delete-api",
-    "cloudjian-dirs-move-api",
-    "cloudjian-dirs-restore-api",
-    "cloudjian-share-candidates-api",
-    "cloudjian-shares-list-api",
-    "cloudjian-shares-create-api",
-    "cloudjian-shares-revoke-api",
-    "cloudjian-assets-presign-api",
-    "cloudjian-assets-register-api",
-    "cloudjian-assets-url-api",
-    "cloudjian-assets-batch-url-api",
-    "cloudjian-assets-list-api",
-    "cloudjian-assets-delete-api",
-    "cloudjian-files-presign-api",
-    "cloudjian-files-register-api",
-    "cloudjian-files-list-api",
-    "cloudjian-files-url-api",
-    "cloudjian-files-delete-api",
-    "cloudjian-admin-users-list-api",
-    "cloudjian-admin-users-create-api",
-    "cloudjian-admin-users-update-api",
-    "cloudjian-admin-users-delete-api",
-    "cloudjian-admin-users-reset-api",
-    "cloudjian-admin-index-rebuild-api",
-    "cloudjian-exports-create-api",
-    "cloudjian-exports-get-api",
-    "cloudjian-jobs-get-api",
-    "cloudjian-profile-get-api",
-    "cloudjian-profile-update-api",
-    "cloudjian-profile-password-api",
-    "cloudjian-profile-access-logs-api",
-    "cloudjian-jobs-run-api",
-    "cloudjian-export-pdf-run-api",
-    "cloudjian-pdf-render-api",
-    "cloudjian-maintenance-api",
-]
-
 
 def _queue_expired_trash_purges() -> dict[str, int]:
     """回收站超过 14 天的笔记交给 purge_notes 任务彻底删除。"""
@@ -485,6 +373,20 @@ def _daily_index_check() -> dict[str, Any]:
     }
 
 
+def _parse_layer_arn(arn: str) -> tuple[str, str] | None:
+    """解析 Lambda Layer ARN，返回 (层名, 版本号)；格式不合法返回 None。"""
+    parts = str(arn or "").split(":")
+    if (
+        len(parts) != 8
+        or parts[0] != "arn"
+        or parts[2] != "lambda"
+        or parts[5] != "layer"
+        or not parts[6]
+    ):
+        return None
+    return parts[6], parts[7]
+
+
 def _weekly_contract() -> dict[str, Any]:
     import boto3
 
@@ -495,10 +397,22 @@ def _weekly_contract() -> dict[str, Any]:
     if api_id:
         apigw = boto3.client("apigatewayv2", region_name=common.region())
         try:
-            page_result = apigw.get_routes(ApiId=api_id, MaxResults="500")
-            found = {item.get("RouteKey") for item in page_result.get("Items") or []}
+            found: set[str] = set()
+            next_token: str | None = None
+            while True:
+                kwargs: dict[str, Any] = {"ApiId": api_id, "MaxResults": "500"}
+                if next_token:
+                    kwargs["NextToken"] = next_token
+                page_result = apigw.get_routes(**kwargs)
+                for item in page_result.get("Items") or []:
+                    route_key = item.get("RouteKey")
+                    if route_key is not None:
+                        found.add(str(route_key))
+                next_token = page_result.get("NextToken")
+                if not next_token:
+                    break
             routes_found = len(found)
-            for route in EXPECTED_ROUTES:
+            for route in ROUTES:
                 if route not in found:
                     diff.append(f"missing_route:{route}")
         except Exception as exc:  # noqa: BLE001
@@ -508,31 +422,73 @@ def _weekly_contract() -> dict[str, Any]:
 
     lambda_client = boto3.client("lambda", region_name=common.region())
     alias_mismatch = 0
+    layer_mismatch = 0
     functions_checked = 0
-    layer_versions: dict[str, str] = {}
-    for name in EXPECTED_FUNCTIONS:
+    layer_seen: dict[str, set[str]] = {}
+    for name in FUNCTIONS:
         try:
             alias_info = lambda_client.get_alias(FunctionName=name, Name=alias)
-            functions_checked += 1
-            if not alias_info.get("FunctionVersion"):
-                alias_mismatch += 1
-            if name == EXPECTED_FUNCTIONS[0]:
-                config = lambda_client.get_function_configuration(FunctionName=name, Qualifier=alias)
-                layer_versions = {
-                    str(layer.get("Arn", "")).split(":layer:")[-1].split(":")[0]: str(layer.get("Arn", "")).rsplit(":", 1)[-1]
-                    for layer in (config.get("Layers") or [])
-                }
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             alias_mismatch += 1
+            diff.append(f"function_error:{name}:{type(exc).__name__}")
+            continue
+        functions_checked += 1
+        version = str(alias_info.get("FunctionVersion") or "")
+        if not version.isdigit():
+            alias_mismatch += 1
+            diff.append(f"alias_invalid:{name}")
+
+        try:
+            config = lambda_client.get_function_configuration(FunctionName=name, Qualifier=alias)
+        except Exception as exc:  # noqa: BLE001
+            layer_mismatch += 1
+            diff.append(f"function_error:{name}:{type(exc).__name__}")
+            continue
+
+        expected_layers = FUNCTION_LAYERS.get(name, ())
+        present_layers: set[str] = set()
+        for layer in config.get("Layers") or []:
+            arn = str((layer or {}).get("Arn") or "")
+            parsed = _parse_layer_arn(arn)
+            if parsed is None:
+                layer_mismatch += 1
+                layer_hint = arn.split(":layer:")[-1].split(":")[0] if ":layer:" in arn else ""
+                diff.append(f"layer_version_invalid:{name}:{layer_hint or 'unknown'}")
+                continue
+            layer_name, layer_version = parsed
+            present_layers.add(layer_name)
+            if not layer_version.isdigit():
+                layer_mismatch += 1
+                diff.append(f"layer_version_invalid:{name}:{layer_name}")
+                continue
+            layer_seen.setdefault(layer_name, set()).add(layer_version)
+
+        for layer_name in expected_layers:
+            if layer_name not in present_layers:
+                layer_mismatch += 1
+                diff.append(f"layer_missing:{name}:{layer_name}")
+        for layer_name in sorted(present_layers - set(expected_layers)):
+            layer_mismatch += 1
+            diff.append(f"layer_unexpected:{name}:{layer_name}")
+
+    layer_versions: dict[str, str] = {}
+    for layer_name in sorted(layer_seen):
+        versions = sorted(layer_seen[layer_name])
+        layer_versions[layer_name] = versions[0] if len(versions) == 1 else ",".join(versions)
+        if len(versions) > 1:
+            layer_mismatch += 1
+            diff.append(f"layer_version_drift:{layer_name}:{','.join(versions)}")
+
     return {
-        "routes_expected": len(EXPECTED_ROUTES),
+        "routes_expected": len(ROUTES),
         "routes_found": routes_found,
-        "functions_expected": len(EXPECTED_FUNCTIONS),
+        "functions_expected": len(FUNCTIONS),
         "functions_checked": functions_checked,
         "alias_mismatch": alias_mismatch,
+        "layer_mismatch": layer_mismatch,
+        "layer_versions": layer_versions,
         "diffs": len(diff),
         "samples": diff[:20],
-        "layer_versions": layer_versions,
     }
 
 
@@ -556,7 +512,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             summary = _repair_ttl()
         else:
             summary = _weekly_contract()
-        if summary.get("diffs") or summary.get("alias_mismatch") or summary.get("conflicts"):
+        if summary.get("diffs") or summary.get("alias_mismatch") or summary.get("layer_mismatch") or summary.get("conflicts"):
             status = "partial"
     except Exception as exc:  # noqa: BLE001
         status = "failed"

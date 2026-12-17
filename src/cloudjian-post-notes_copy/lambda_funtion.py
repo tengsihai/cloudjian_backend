@@ -100,7 +100,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     )
     frontmatter["slug"] = actual_slug
 
-    common.append_index_row(
+    if not common.create_index_row(
         owner_uuid,
         common.note_index_row(
             owner_uuid,
@@ -112,7 +112,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             links=common.parse_wiki_links(source_body),
             files=common.parse_file_refs(source_body),
         ),
-    )
+    ):
+        raise common.ApiError(500, "INTERNAL_ERROR")
     common.write_search_upsert(owner_uuid, note_id, title, tags, source_body)
 
     common.attach_log(

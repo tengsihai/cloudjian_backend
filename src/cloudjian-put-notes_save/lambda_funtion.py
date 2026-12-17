@@ -110,18 +110,21 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             latest = common.head(key)
             raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": (latest or {}).get("etag")}) from exc
 
-    existing_row = common.get_note_row(owner_uuid, note_id)
     row = common.note_index_row(
         owner_uuid,
         pointer,
         new_frontmatter,
         len(document.encode("utf-8")),
-        active_share_count=int(existing_row.get("active_share_count") or 0),
         has_public_token=bool(new_frontmatter.get("public_token")),
         links=common.parse_wiki_links(content),
         files=common.parse_file_refs(content),
     )
-    common.append_index_row(owner_uuid, row)
+    if not common.update_index_row(
+        owner_uuid,
+        row,
+        expected_version=int(frontmatter.get("version") or 1),
+    ):
+        raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": new_etag})
     common.write_search_update(
         owner_uuid,
         note_id,

@@ -14,16 +14,16 @@ def _revoke_all_shares(target_uuid: str) -> int:
         if record.get("status") != const.TARGET_ACTIVE:
             continue
         try:
-            common.revoke_share_record(record, target_uuid, now)
-            revoked += 1
+            if common.revoke_share_record(record, target_uuid, now):
+                revoked += 1
         except Exception:  # noqa: BLE001
             continue
     for record in common.list_incoming_shares(target_uuid):
         if record.get("status") != const.TARGET_ACTIVE:
             continue
         try:
-            common.revoke_share_record(record, target_uuid, now)
-            revoked += 1
+            if common.revoke_share_record(record, target_uuid, now):
+                revoked += 1
         except Exception:  # noqa: BLE001
             continue
     return revoked

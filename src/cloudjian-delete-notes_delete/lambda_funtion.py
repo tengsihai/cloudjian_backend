@@ -103,21 +103,24 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     new_pointer["updated_at"] = now
     common.put_note_map(owner_uuid, note_id, new_pointer)
 
-    moved, failed = _move_assets(owner_uuid, note_id, body)
-
-    existing_row = common.get_note_row(owner_uuid, note_id)
     row = common.note_index_row(
         owner_uuid,
         pointer,
         frontmatter,
         len(text.encode("utf-8")),
-        active_share_count=int(existing_row.get("active_share_count") or 0),
         state=const.TARGET_TRASHED,
         trashed_at=now,
-        links=existing_row.get("links"),
-        files=existing_row.get("files"),
+        links=common.parse_wiki_links(body),
+        files=common.parse_file_refs(body),
     )
-    common.append_index_row(owner_uuid, row)
+    if not common.update_index_row(
+        owner_uuid,
+        row,
+        expected_version=int(frontmatter.get("version") or 1),
+    ):
+        raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": etag})
+
+    moved, failed = _move_assets(owner_uuid, note_id, body)
     common.write_search_delete(
         owner_uuid,
         note_id,

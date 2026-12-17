@@ -92,25 +92,28 @@ def _write_note(user_uuid: str, key: str, frontmatter: Mapping[str, Any], body: 
     )
 
 
-def _index_row_for(user_uuid: str, note_id: str) -> dict[str, Any] | None:
-    return common.read_index_rows(user_uuid, missing_ok=True).get(note_id)
-
-
 def _update_index(user_uuid: str, note_id: str, frontmatter: Mapping[str, Any], pointer: Mapping[str, Any], state: str, trashed_at: int | None = None, size_bytes: int | None = None) -> None:
-    existing = _index_row_for(user_uuid, note_id) or {}
-    row = common.note_index_row(
-        user_uuid,
-        pointer,
-        frontmatter,
-        int(size_bytes if size_bytes is not None else existing.get("size_bytes") or 0),
-        active_share_count=int(existing.get("active_share_count") or 0),
-        state=state,
-        trashed_at=trashed_at,
-        has_public_token=bool(frontmatter.get("public_token")),
-        links=existing.get("links"),
-        files=existing.get("files"),
-    )
-    common.append_index_row(user_uuid, row)
+    """条件更新笔记行；行缺失时条件新建。版本冲突重试一次，仍失败抛错进失败清单。"""
+    for _attempt in range(2):
+        existing = common.get_note_row(user_uuid, note_id) or {}
+        row = common.note_index_row(
+            user_uuid,
+            pointer,
+            frontmatter,
+            int(size_bytes if size_bytes is not None else existing.get("size_bytes") or 0),
+            state=state,
+            trashed_at=trashed_at,
+            has_public_token=bool(frontmatter.get("public_token")),
+            links=existing.get("links"),
+            files=existing.get("files"),
+        )
+        if existing:
+            ok = common.update_index_row(user_uuid, row, expected_version=int(existing.get("version") or 1))
+        else:
+            ok = common.create_index_row(user_uuid, row)
+        if ok:
+            return
+    raise RuntimeError("index_conflict")
 
 
 def _move_assets_to_trash(user_uuid: str, note_id: str, body: str) -> int:
@@ -663,8 +666,8 @@ def _revoke_shares_for_purge(owner: str, job: Mapping[str, Any]) -> int:
                 should_revoke = True
         if not should_revoke:
             continue
-        common.revoke_share_record(record, owner, now)
-        revoked += 1
+        if common.revoke_share_record(record, owner, now):
+            revoked += 1
     return revoked
 
 
@@ -910,6 +913,17 @@ def _reset_public_index() -> None:
     common.delete(common.public_index_compaction_key())
 
 
+def _note_share_counts(owner: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for record in common.list_outgoing_shares(owner):
+        if record.get("status") != const.TARGET_ACTIVE or record.get("target_type") != "note":
+            continue
+        note_id = str(record.get("target_note_id") or "")
+        if note_id:
+            counts[note_id] = counts.get(note_id, 0) + 1
+    return counts
+
+
 def _rebuild_scan_batch(
     owner: str, keys: list[str]
 ) -> tuple[int, dict[str, list[str]], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int]:
@@ -919,6 +933,7 @@ def _rebuild_scan_batch(
     public_rows: list[dict[str, Any]] = []
     scanned = 0
     corrupt = 0
+    share_counts = _note_share_counts(owner)
     trash_prefix = common.user_key(owner, const.TRASH)
     for key in keys:
         obj = common.get_object(key, missing_ok=True)
@@ -957,6 +972,7 @@ def _rebuild_scan_batch(
             {"note_id": note_id, "slug": slug, "category_path": category},
             frontmatter,
             len(obj["body"]),
+            active_share_count=share_counts.get(note_id, 0),
             state=state,
             trashed_at=frontmatter.get("trashed_at"),
             links=common.parse_wiki_links(body),

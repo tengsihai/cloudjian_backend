@@ -88,7 +88,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "revoked_at": None,
         "revoked_by": None,
     }
-    common.write_share_record(record, if_none_match=True)
+    if not common.write_share_record(record, if_none_match=True):
+        raise common.ApiError(500, "INTERNAL_ERROR")
 
     common.log_audit(
         "share.create",

@@ -12,8 +12,8 @@
 
 ## 契约自检
 
-- [ ] `routes.json` 与 04 一致（45 条路由 = 44 JWT + 1 NONE）
-- [ ] 函数数 47（45 路由 + `cloudjian-jobs-run-api` + `cloudjian-maintenance-api`）
+- [ ] `routes.json` 与 04 一致（51 条路由 = 50 JWT + 1 NONE）
+- [ ] 函数数 55（51 路由 + `cloudjian-jobs-run-api` + `cloudjian-export-pdf-run-api` + `cloudjian-pdf-render-api` + `cloudjian-maintenance-api`）
 - [ ] 新增 / 修改的错误码已在 04 与 `layers/cloudjian-common/.../const.py` 同步
 - [ ] 涉及 Layer 时已确认与 `src/` 分 PR（04-Layer设计 §5）
 

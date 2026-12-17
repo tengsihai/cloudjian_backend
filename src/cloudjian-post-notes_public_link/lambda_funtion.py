@@ -55,19 +55,19 @@ def _write_publink(owner_uuid: str, note_id: str, token: str, expires_at: int | 
     _write_owner_index(owner_uuid, token, note_id, True)
 
 
-def _update_index(owner_uuid: str, note_id: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], body: str) -> None:
+def _update_index(owner_uuid: str, note_id: str, pointer: Mapping[str, Any], frontmatter: Mapping[str, Any], body: str) -> bool:
     existing = common.get_note_row(owner_uuid, note_id) or {}
     row = common.note_index_row(
         owner_uuid,
         pointer,
         frontmatter,
         int(existing.get("size_bytes") or len(body.encode("utf-8"))),
-        active_share_count=int(existing.get("active_share_count") or 0),
         has_public_token=bool(frontmatter.get("public_token")),
         links=existing.get("links"),
         files=existing.get("files"),
     )
-    common.append_index_row(owner_uuid, row)
+    expected_version = int(existing.get("version") or frontmatter.get("version") or 1)
+    return common.update_index_row(owner_uuid, row, expected_version=expected_version)
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -118,7 +118,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         except common.S3Conflict as exc:
             latest = common.head(key)
             raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": (latest or {}).get("etag")}) from exc
-        _update_index(owner_uuid, note_id, pointer, new_fm, body_text)
+        if not _update_index(owner_uuid, note_id, pointer, new_fm, body_text):
+            raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": new_etag})
         common.write_public_search_delete(
             note_id,
             str(frontmatter.get("title") or ""),
@@ -155,7 +156,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     except common.S3Conflict as exc:
         latest = common.head(key)
         raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": (latest or {}).get("etag")}) from exc
-    _update_index(owner_uuid, note_id, pointer, new_fm, body_text)
+    if not _update_index(owner_uuid, note_id, pointer, new_fm, body_text):
+        raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": new_etag})
     common.write_public_search_upsert(
         note_id,
         str(new_fm.get("title") or ""),

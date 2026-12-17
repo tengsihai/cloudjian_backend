@@ -90,18 +90,25 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     new_frontmatter = dict(moved_frontmatter)
     new_frontmatter["slug"] = actual_slug
 
-    existing_row = common.get_note_row(owner_uuid, note_id)
     row = common.note_index_row(
         owner_uuid,
         {"note_id": note_id, "key": key, "category_path": target, "slug": actual_slug},
         new_frontmatter,
         len(document.encode("utf-8")),
-        active_share_count=int(existing_row.get("active_share_count") or 0),
         has_public_token=bool(new_frontmatter.get("public_token")),
-        links=existing_row.get("links"),
-        files=existing_row.get("files"),
+        links=common.parse_wiki_links(note_body),
+        files=common.parse_file_refs(note_body),
     )
-    common.append_index_row(owner_uuid, row)
+    if not common.update_index_row(
+        owner_uuid,
+        row,
+        expected_version=int(frontmatter.get("version") or 1),
+    ):
+        try:
+            common.delete(key)
+        except Exception:  # noqa: BLE001 - 新对象清理失败由对账处理
+            pass
+        raise common.ApiError(412, "NOTE_CONFLICT")
 
     old_key = str(pointer.get("key") or "")
     if old_key and old_key != key:

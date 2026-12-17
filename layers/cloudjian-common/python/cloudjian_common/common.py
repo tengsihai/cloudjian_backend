@@ -2308,26 +2308,33 @@ def list_versions(owner_uuid: str, note_id: str) -> list[dict[str, Any]]:
     return items
 
 
-def version_snapshot_key(owner_uuid: str, note_id: str, now: int) -> tuple[str | None, bool]:
-    """返回 (ts, 是否新增)。10 分钟窗口内复用最新 ts；到 50 条上限返回 (None, False)。"""
-
+def _plan_version_snapshot(owner_uuid: str, note_id: str, now: int) -> tuple[str, bool, list[dict[str, Any]]]:
+    """返回 (ts, 是否新增, 现有版本列表)。10 分钟窗口内复用最新 ts。"""
     versions = list_versions(owner_uuid, note_id)
     if versions:
         latest = versions[0]["ts"]
         latest_ms = int(latest)
         if now - latest_ms < const.VERSION_MERGE_WINDOW_MS:
-            return latest, False
-        if len(versions) >= const.MAX_VERSIONS:
-            return None, False
+            return latest, False, versions
         candidate = max(now, latest_ms + 1)
-        return ts13(candidate), True
-    return ts13(now), True
+        return ts13(candidate), True, versions
+    return ts13(now), True, versions
+
+
+def version_snapshot_key(owner_uuid: str, note_id: str, now: int) -> tuple[str | None, bool]:
+    """返回 (ts, 是否新增)。10 分钟窗口内复用最新 ts；达到 50 条上限不再跳过新快照，超出部分由 save_version_snapshot 删最旧。"""
+    ts, is_new, _versions = _plan_version_snapshot(owner_uuid, note_id, now)
+    return ts, is_new
+
+
+def _trim_old_versions(owner_uuid: str, note_id: str, obsolete: Sequence[Mapping[str, Any]]) -> None:
+    for item in obsolete:
+        delete(version_key(owner_uuid, note_id, str(item["ts"])))
 
 
 def save_version_snapshot(owner_uuid: str, note_id: str, document_text: str, now: int | None = None) -> tuple[bool, str | None]:
-    ts, is_new = version_snapshot_key(owner_uuid, note_id, now or now_ms())
-    if ts is None:
-        return False, None
+    """写保存前快照；10 分钟窗口合并同一 ts，新增后超过 50 条时删除最旧版本对象。"""
+    ts, is_new, versions = _plan_version_snapshot(owner_uuid, note_id, now or now_ms())
     put_bytes(
         version_key(owner_uuid, note_id, ts),
         document_text.encode("utf-8"),
@@ -2336,6 +2343,8 @@ def save_version_snapshot(owner_uuid: str, note_id: str, document_text: str, now
         cache_control="private, no-store",
         if_none_match=is_new,
     )
+    if is_new and len(versions) >= const.MAX_VERSIONS:
+        _trim_old_versions(owner_uuid, note_id, versions[const.MAX_VERSIONS - 1:])
     return True, ts
 
 

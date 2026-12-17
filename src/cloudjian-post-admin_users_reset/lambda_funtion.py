@@ -32,8 +32,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     elif not common.password_policy_ok(new_password):
         raise common.ApiError(400, "PASSWORD_POLICY")
 
-    rows = common.read_registry() or []
-    target = next((row for row in rows if row.get("user_uuid") == target_uuid), None)
+    target = common.registry_row(target_uuid)
     if target is None or target.get("status") == const.USER_STATUS_DELETING:
         raise common.ApiError(404, "USER_NOT_FOUND")
 
@@ -51,11 +50,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(500, "COGNITO_ERROR") from exc
 
     now = common.now_ms()
-    updated = dict(target)
-    updated["password_changed_at"] = now
-    updated["must_change_password"] = True
-    updated["updated_at"] = now
-    common.write_registry([updated if row.get("user_uuid") == target_uuid else row for row in rows])
+    fields = {"password_changed_at": now, "must_change_password": True, "updated_at": now}
+    if not common.update_registry_fields(target_uuid, fields, forbid_deleting=True):
+        current = common.registry_row(target_uuid)
+        if current is None or current.get("status") == const.USER_STATUS_DELETING:
+            raise common.ApiError(404, "USER_NOT_FOUND")
+        if not common.update_registry_fields(target_uuid, fields, forbid_deleting=True):
+            raise common.ApiError(500, "INTERNAL_ERROR")
 
     common.log_audit("admin.user.reset", caller["user_uuid"], {"user_uuid": target_uuid, "password_changed_at": now}, "ok")
     common.attach_log(event, target_uuid=target_uuid, generated_password=generated, signout=True)

@@ -45,26 +45,19 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             raise common.ApiError(400, "PREVIOUS_PASSWORD_WRONG") from exc
         raise common.ApiError(500, "COGNITO_ERROR") from exc
 
-    rows = common.read_registry() or []
-    now = common.now_ms()
-    updated = None
-    new_rows = []
-    for row in rows:
-        if row.get("user_uuid") == user_uuid:
-            updated = dict(row)
-            updated["password_changed_at"] = now
-            updated["must_change_password"] = False
-            updated["updated_at"] = now
-            new_rows.append(updated)
-        else:
-            new_rows.append(row)
-    if updated is None:
+    row = common.registry_row(user_uuid)
+    if row is None:
         raise common.ApiError(401, "AUTH_TOKEN_STALE")
-    common.write_registry(new_rows)
+    now = common.now_ms()
+    if not common.update_registry_fields(
+        user_uuid,
+        {"password_changed_at": now, "must_change_password": False, "updated_at": now},
+    ):
+        raise common.ApiError(401, "AUTH_TOKEN_STALE")
 
     signout_ok = True
     try:
-        cognito.admin_user_global_sign_out(UserPoolId=common.user_pool_id(), Username=str(updated.get("username") or ""))
+        cognito.admin_user_global_sign_out(UserPoolId=common.user_pool_id(), Username=str(row.get("username") or ""))
     except Exception as exc:  # noqa: BLE001 - 改密已生效，登出失败待对账
         signout_ok = False
         print(json.dumps({"level": "ERROR", "event": "signout_failed", "reason": type(exc).__name__}, ensure_ascii=False))

@@ -22,6 +22,14 @@ PUBLIC_SHORT_CACHE = {"Cache-Control": "public, max-age=60"}
 # 时间
 MS_PER_SEC = 1000
 MS_PER_DAY = 86_400_000
+TTL_LEGACY_MS_THRESHOLD = 100_000_000_000
+
+
+def epoch_sec(ms: int) -> int:
+    """毫秒时间戳 → DynamoDB TTL 使用的 epoch 秒（向下取整）。"""
+    return int(ms) // MS_PER_SEC
+
+
 TRASH_RETENTION_DAYS = 14
 TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * MS_PER_DAY
 RETENTION_DAYS = 30

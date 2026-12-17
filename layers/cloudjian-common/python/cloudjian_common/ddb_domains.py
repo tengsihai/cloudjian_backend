@@ -6,7 +6,7 @@ notes 表的读写留在 `ddb.py`；这里复用其客户端与类型转换。
 from __future__ import annotations
 
 import time
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
@@ -423,9 +423,145 @@ def get_registry_item(user_uuid: str, consistent: bool = True) -> dict[str, Any]
 
 
 def put_registry_row(row: Mapping[str, Any]) -> None:
+    """整行无条件覆盖；仅限 `write_registry` 的 bootstrap / 离线重建使用。"""
     item = registry_item_from_row(row)
     if item.get("user_uuid"):
         _table_for(const.ENV_USERS_TABLE).put_item(Item=item)
+
+
+def create_registry_row(row: Mapping[str, Any]) -> bool:
+    """条件新建注册表行：该 user_uuid 尚无注册表项时写入，已存在返回 False。"""
+    item = registry_item_from_row(row)
+    if not item.get("user_uuid"):
+        return False
+    try:
+        _table_for(const.ENV_USERS_TABLE).put_item(
+            Item=item,
+            ConditionExpression="attribute_not_exists(pk)",
+        )
+        return True
+    except ClientError as exc:
+        code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+        if code == "ConditionalCheckFailedException":
+            return False
+        raise
+
+
+def _update_registry_item(
+    user_uuid: str,
+    sets: Mapping[str, Any],
+    removes: Sequence[str] = (),
+    *,
+    condition: str = "",
+    names: Mapping[str, str] | None = None,
+    values: Mapping[str, Any] | None = None,
+) -> bool:
+    attr_names: dict[str, str] = dict(names or {})
+    attr_values: dict[str, Any] = dict(values or {})
+    remove_fields = list(dict.fromkeys(removes))
+    set_parts: list[str] = []
+    for index, (field, value) in enumerate(sets.items()):
+        if value is None:
+            if field not in remove_fields:
+                remove_fields.append(field)
+            continue
+        name_key = f"#s{index}"
+        value_key = f":s{index}"
+        attr_names[name_key] = field
+        attr_values[value_key] = value
+        set_parts.append(f"{name_key} = {value_key}")
+    remove_parts: list[str] = []
+    for index, field in enumerate(remove_fields):
+        name_key = f"#r{index}"
+        attr_names[name_key] = field
+        remove_parts.append(name_key)
+    if not set_parts and not remove_parts:
+        return True
+    expressions: list[str] = []
+    if set_parts:
+        expressions.append("SET " + ", ".join(set_parts))
+    if remove_parts:
+        expressions.append("REMOVE " + ", ".join(remove_parts))
+    condition_expr = "attribute_exists(pk)"
+    if condition:
+        condition_expr = f"{condition_expr} AND ({condition})"
+    kwargs: dict[str, Any] = {
+        "Key": {"pk": f"USER#{user_uuid}", "sk": "REGISTRY"},
+        "UpdateExpression": " ".join(expressions),
+        "ConditionExpression": condition_expr,
+        "ExpressionAttributeNames": attr_names,
+    }
+    if attr_values:
+        kwargs["ExpressionAttributeValues"] = attr_values
+    try:
+        _table_for(const.ENV_USERS_TABLE).update_item(**kwargs)
+        return True
+    except ClientError as exc:
+        code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+        if code == "ConditionalCheckFailedException":
+            return False
+        raise
+
+
+def update_registry_fields(
+    user_uuid: str,
+    sets: Mapping[str, Any],
+    removes: Sequence[str] = (),
+    *,
+    expected_updated_at: int | None = None,
+    forbid_deleting: bool = False,
+) -> bool:
+    """单行条件更新注册表：只写指定字段，不整行覆盖。
+
+    条件：行必须存在；给了 expected_updated_at 时要求 updated_at 相等（乐观锁）；
+    forbid_deleting 时要求 status != deleting。返回 False 表示条件不满足（行不存在或被并发修改）。
+    """
+    names: dict[str, str] = {}
+    values: dict[str, Any] = {}
+    clauses: list[str] = []
+    if expected_updated_at is not None:
+        names["#c_updated"] = "updated_at"
+        values[":c_updated"] = int(expected_updated_at)
+        clauses.append("#c_updated = :c_updated")
+    if forbid_deleting:
+        names["#c_status"] = "status"
+        values[":c_deleting"] = const.USER_STATUS_DELETING
+        clauses.append("#c_status <> :c_deleting")
+    return _update_registry_item(
+        user_uuid,
+        sets,
+        removes,
+        condition=" AND ".join(clauses),
+        names=names,
+        values=values,
+    )
+
+
+def update_registry_last_login(
+    user_uuid: str,
+    expected_last_login_at: int,
+    last_login_at: int,
+    last_login_ip: str | None,
+    access_logs: Sequence[Mapping[str, Any]],
+) -> bool:
+    """条件写最近登录与访问记录：last_login_at 自读取后未变才写，避免覆盖并发更新。"""
+    sets: dict[str, Any] = {
+        "last_login_at": int(last_login_at),
+        "access_logs": [dict(entry) for entry in access_logs],
+    }
+    removes: list[str] = []
+    if last_login_ip:
+        sets["last_login_ip"] = last_login_ip
+    else:
+        removes.append("last_login_ip")
+    return _update_registry_item(
+        user_uuid,
+        sets,
+        removes,
+        condition="attribute_not_exists(#c_last) OR #c_last = :c_last",
+        names={"#c_last": "last_login_at"},
+        values={":c_last": int(expected_last_login_at)},
+    )
 
 
 def delete_registry_item(user_uuid: str) -> None:

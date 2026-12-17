@@ -29,13 +29,19 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     target_note_id: str | None = None
     target_dir: str | None = None
+    note_pointer: dict[str, Any] | None = None
     if target_type == "note":
         raw_note_id = body.get("target_note_id")
         if not common.is_ulid(raw_note_id):
             raise common.ApiError(400, "SHARE_TARGET_INVALID")
         target_note_id = str(raw_note_id).upper()
-        pointer = common.get_note_map(user_uuid, target_note_id)
-        if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
+        owner_uuid = common.find_note_owner(user_uuid, target_note_id)
+        if not owner_uuid:
+            raise common.ApiError(404, "NOTE_NOT_FOUND")
+        if owner_uuid != user_uuid:
+            raise common.ApiError(403, "SHARE_FORBIDDEN")
+        note_pointer = common.get_note_map(user_uuid, target_note_id)
+        if not note_pointer or note_pointer.get("state") != const.TARGET_ACTIVE:
             raise common.ApiError(404, "NOTE_NOT_FOUND")
     else:
         if "target_dir" not in body:
@@ -48,9 +54,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         conflict = common.dir_job_conflict(user_uuid, target_dir)
         if conflict:
             raise common.job_running_error(conflict)
-    elif target_type == "note" and target_note_id:
-        pointer = common.get_note_map(user_uuid, target_note_id) or {}
-        conflict = common.dir_job_conflict(user_uuid, str(pointer.get("category_path") or ""))
+    elif target_type == "note" and target_note_id and note_pointer:
+        conflict = common.dir_job_conflict(user_uuid, str(note_pointer.get("category_path") or ""))
         if conflict:
             raise common.job_running_error(conflict)
 

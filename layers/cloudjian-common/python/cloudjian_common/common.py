@@ -1144,6 +1144,11 @@ def read_registry() -> list[dict[str, Any]] | None:
 
 
 def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
+    """全量覆盖注册表；仅限 bootstrap / 离线重建使用。
+
+    在线单用户变更一律走单行条件写：create_registry_row / update_registry_fields /
+    delete_registry_row，避免 scan→全量 put 造成并发覆盖或误删其他用户。
+    """
     keep = {str(row.get("user_uuid") or "") for row in rows}
     existing = {str(row.get("user_uuid") or "") for row in ddbx.scan_registry_rows()}
     for row in rows:
@@ -1151,6 +1156,31 @@ def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
     for user_uuid in existing - keep:
         if user_uuid:
             ddbx.delete_registry_item(user_uuid)
+
+
+def create_registry_row(row: Mapping[str, Any]) -> bool:
+    return ddbx.create_registry_row(row)
+
+
+def update_registry_fields(
+    user_uuid: str,
+    sets: Mapping[str, Any],
+    removes: Sequence[str] = (),
+    *,
+    expected_updated_at: int | None = None,
+    forbid_deleting: bool = False,
+) -> bool:
+    return ddbx.update_registry_fields(
+        user_uuid,
+        sets,
+        removes,
+        expected_updated_at=expected_updated_at,
+        forbid_deleting=forbid_deleting,
+    )
+
+
+def delete_registry_row(user_uuid: str) -> None:
+    ddbx.delete_registry_item(user_uuid)
 
 
 def registry_row(user_uuid: str) -> dict[str, Any] | None:
@@ -1274,30 +1304,35 @@ def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip:
 
     iat 前进时写一次；同一 iat 但注册表里还没有 IP 时补写一次。
     同一会话的后续请求 iat 不变且已有 IP，不再写。写失败只记日志，不阻断本次请求。
+    写入只更新 last_login_at/last_login_ip/access_logs，并以读取到的 last_login_at
+    为条件；并发冲突时重读重试，绝不整行覆盖 status/role/password_changed_at。
     """
     try:
-        item = ddbx.get_registry_item(user_uuid)
-        if not item:
-            return
-        last = int(item.get("last_login_at") or 0)
-        logs = [entry for entry in (item.get("access_logs") or []) if isinstance(entry, dict)]
-        if last < iat_ms:
-            item["last_login_at"] = iat_ms
-            item["last_login_ip"] = ip
-            _upsert_access_log(logs, event, iat_ms, ip)
-            item["access_logs"] = logs[: const.ACCESS_LOG_LIMIT]
-        elif last == iat_ms and ip and not item.get("last_login_ip"):
-            item["last_login_ip"] = ip
-            if logs and int(logs[0].get("accessed_at") or 0) == iat_ms:
-                logs[0]["ip"] = ip
-                logs[0]["location"] = region_of_ip(ip)
-            else:
+        for _ in range(3):
+            item = ddbx.get_registry_item(user_uuid)
+            if not item:
+                return
+            last = int(item.get("last_login_at") or 0)
+            logs = [entry for entry in (item.get("access_logs") or []) if isinstance(entry, dict)]
+            if last < iat_ms:
+                new_last = iat_ms
+                new_ip = ip
                 _upsert_access_log(logs, event, iat_ms, ip)
-                item["access_logs"] = logs[: const.ACCESS_LOG_LIMIT]
-        else:
-            return
-        ddbx.put_registry_row(item)
-        attach_log(event, last_login_at=iat_ms, last_login_ip=ip, access_logs=len(logs))
+            elif last == iat_ms and ip and not item.get("last_login_ip"):
+                new_last = last
+                new_ip = ip
+                if logs and int(logs[0].get("accessed_at") or 0) == iat_ms:
+                    logs[0]["ip"] = ip
+                    logs[0]["location"] = region_of_ip(ip)
+                else:
+                    _upsert_access_log(logs, event, iat_ms, ip)
+            else:
+                return
+            new_logs = logs[: const.ACCESS_LOG_LIMIT]
+            if ddbx.update_registry_last_login(user_uuid, last, new_last, new_ip, new_logs):
+                attach_log(event, last_login_at=new_last, last_login_ip=new_ip, access_logs=len(new_logs))
+                return
+        attach_log(event, last_login_conflict=True)
     except Exception as exc:  # 最近登录只是展示信息
         attach_log(event, last_login_error=type(exc).__name__)
 

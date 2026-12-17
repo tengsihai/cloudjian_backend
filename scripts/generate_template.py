@@ -1,4 +1,4 @@
-"""从路由表生成 template.yaml 与 routes.json。
+"""从路由表生成 template.yaml、routes.json 与 maintenance 契约清单。
 
 路由与函数清单以 docs/backend/共同设计/02-Lambda与API-Gateway映射.md 为准。
 改路由时先改这里，再运行：python scripts/generate_template.py
@@ -66,6 +66,13 @@ ROUTES = [
     ("cloudjian-get-profile_access_logs", "cloudjian-profile-access-logs-api", "GET /profile/access-logs", "JWT", []),
 ]
 
+# template.yaml 中 Layer 逻辑 ID -> Lambda Layer 名
+LAYER_NAMES = {
+    "CommonLayer": "cloudjian-common",
+    "LibLayer": "cloudjian-lib",
+    "PdfLayer": "cloudjian-pdf",
+}
+
 WORKERS = [
     # 账号并发上限过低（部署报 UnreservedConcurrentExecution < 10），先不设保留并发；
     # 账号配额提到 ≥12 后把 2 加回（见 docs/backend 共同设计 02 §1）
@@ -81,6 +88,21 @@ WORKERS = [
 def logical_id(function_name: str) -> str:
     stripped = function_name.removeprefix("cloudjian-").removesuffix("-api")
     return "".join(part.capitalize() for part in stripped.split("-"))
+
+
+def function_layers(layers: list[str] | None) -> tuple[str, ...]:
+    """函数实际引用的 Layer 名集合。
+
+    未单独声明 Layers 的 Python 函数继承 Globals 的 CommonLayer + LibLayer；
+    声明了 Layers 的函数会 IgnoreGlobals.Layers，只保留自身列表（pdf-render）。
+    """
+    if layers:
+        return tuple(LAYER_NAMES[layer] for layer in layers)
+    return ("cloudjian-common", "cloudjian-lib")
+
+
+def _py_str(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def main() -> None:
@@ -323,6 +345,63 @@ def main() -> None:
     routes.append({"route_key": None, "function": "cloudjian-pdf-render-api", "folder": "cloudjian-pdf-render", "auth": "NONE", "job_types": [], "worker": False})
     routes.append({"route_key": None, "function": "cloudjian-maintenance-api", "folder": "cloudjian-maintenance", "auth": "NONE", "job_types": [], "worker": False})
     (ROOT / "routes.json").write_text(json.dumps({"routes": routes}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    manifest_routes = tuple(route_key for _, _, route_key, _, _ in ROUTES)
+    function_layers_map: dict[str, tuple[str, ...]] = {
+        function: function_layers(None) for _, function, _, _, _ in ROUTES
+    }
+    for (
+        _folder,
+        function,
+        _memory,
+        _timeout,
+        _concurrency,
+        _is_maintenance,
+        _runtime,
+        layers,
+        _handler,
+        _ephemeral,
+    ) in WORKERS:
+        function_layers_map[function] = function_layers(layers)
+    manifest_functions = tuple(function_layers_map.keys())
+
+    manifest: list[str] = [
+        '"""部署契约清单（由 scripts/generate_template.py 生成，请勿手改）。',
+        "",
+        "与 template.yaml / routes.json 同源，供 cloudjian-maintenance-api 的",
+        "weekly_contract 校验路由、函数、别名与 Layer 版本。",
+        '"""',
+        "",
+        "from __future__ import annotations",
+        "",
+        "ROUTES = (",
+    ]
+    for route_key in manifest_routes:
+        manifest.append(f"    {_py_str(route_key)},")
+    manifest.extend([
+        ")",
+        "",
+        "FUNCTIONS = (",
+    ])
+    for function in manifest_functions:
+        manifest.append(f"    {_py_str(function)},")
+    manifest.extend([
+        ")",
+        "",
+        "FUNCTION_LAYERS = {",
+    ])
+    for function, layers in function_layers_map.items():
+        if len(layers) == 1:
+            layers_literal = f"({_py_str(layers[0])},)"
+        else:
+            layers_literal = "(" + ", ".join(_py_str(layer) for layer in layers) + ")"
+        manifest.append(f"    {_py_str(function)}: {layers_literal},")
+    manifest.extend([
+        "}",
+        "",
+    ])
+    manifest_path = ROOT / "src" / "cloudjian-maintenance" / "contract_manifest.py"
+    manifest_path.write_text("\n".join(manifest), encoding="utf-8")
 
 
 if __name__ == "__main__":

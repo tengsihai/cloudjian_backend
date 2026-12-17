@@ -116,7 +116,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     scores: dict[str, int] = {}
     segments_scanned = 0
     for owner_uuid in owners:
-        owner_postings, _snippets, scanned = common.read_search_postings(owner_uuid, terms)
+        # 索引不存摘要（第二项仅为兼容旧函数包恒为空），摘要由下方 search_snippet 从正文生成
+        owner_postings, _legacy_snippets, scanned = common.read_search_postings(owner_uuid, terms)
         segments_scanned += scanned
         if not owner_postings:
             continue

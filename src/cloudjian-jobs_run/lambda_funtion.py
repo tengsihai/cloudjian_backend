@@ -12,7 +12,7 @@ import time
 import zipfile
 from typing import Any, Mapping, Sequence
 
-from cloudjian_common import common, const, ddb_domains as ddbx
+from cloudjian_common import common, const, ddb, ddb_domains as ddbx
 
 BATCH = const.JOB_BATCH_SIZE
 MAX_FAILED_KEYS = 200
@@ -709,25 +709,62 @@ def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, li
     return processed, failed, done, result
 
 
+_DELETE_USER_COUNT_KEYS = ("objects", "notes", "dirs", "shares", "jobs")
+
+
+def _delete_user_counts(cursor: Any) -> dict[str, int]:
+    if isinstance(cursor, dict) and isinstance(cursor.get("counts"), dict):
+        return {key: int(cursor["counts"].get(key) or 0) for key in _DELETE_USER_COUNT_KEYS}
+    return {key: 0 for key in _DELETE_USER_COUNT_KEYS}
+
+
 def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
     job_id = str(job.get("job_id") or "")
+    phase = str(cursor.get("phase") or "objects") if isinstance(cursor, dict) else "objects"
+    phase_order = ("objects", "notes", "dirs", "shares", "jobs", "finish")
+    if phase not in phase_order:
+        phase = "objects"
+    counts = _delete_user_counts(cursor)
     exclude = {common.job_key(owner, job_id), common.lock_key_file(owner, common.lock_key("delete_user", owner))}
-    items = common.list_all(common.user_prefix(owner)) + common.list_all(common.export_prefix(owner))
-    remaining = [item for item in items if item["key"] not in exclude and not item["key"].startswith(common.user_key(owner, const.LOCKS))]
-    processed = 0
-    if remaining:
-        batch = remaining[:BATCH]
-        common.delete_many([item["key"] for item in batch])
-        processed = len(batch)
-        left = [
-            item for item in common.list_all(common.user_prefix(owner)) + common.list_all(common.export_prefix(owner))
-            if item["key"] not in exclude and not item["key"].startswith(common.user_key(owner, const.LOCKS))
-        ]
-        if left:
-            return processed, [], False, {"phase": "objects"}
-        # 本批已清空，继续做账号收尾
+    legacy_locks = common.user_key(owner, const.LOCKS)
 
-    # 清理公开链接与收件箱
+    def _object_keys() -> list[str]:
+        items = common.list_all(common.user_prefix(owner)) + common.list_all(common.export_prefix(owner))
+        return [
+            item["key"]
+            for item in items
+            if item["key"] not in exclude and not item["key"].startswith(legacy_locks)
+        ]
+
+    while phase != "finish":
+        if phase == "objects":
+            keys = _object_keys()
+            if keys:
+                batch = keys[:BATCH]
+                common.delete_many(batch)
+                counts["objects"] += len(batch)
+                return len(batch), [], False, {"cursor": {"phase": "objects", "counts": counts}}
+            phase = "notes"
+            continue
+        if phase == "notes":
+            deleted = ddb.delete_notes_for_owner_batch(owner, BATCH)
+        elif phase == "dirs":
+            deleted = ddbx.delete_dirs_for_owner_batch(owner, BATCH)
+        elif phase == "shares":
+            deleted = ddbx.delete_shares_for_user_batch(owner, BATCH)
+        else:  # phase == "jobs"
+            deleted = ddbx.delete_jobs_for_owner_batch(
+                owner,
+                current_job_id=job_id,
+                current_lock_key=common.lock_key("delete_user", owner),
+                limit=BATCH,
+            )
+        if deleted:
+            counts[phase] += deleted
+            return deleted, [], False, {"cursor": {"phase": phase, "counts": counts}}
+        phase = phase_order[phase_order.index(phase) + 1]
+
+    # 收尾：公开链接与收件箱 → users 辅助项 → AdminDeleteUser → 最后删除 REGISTRY 行
     owner_doc, _etag = common.get_json(common.publish_owner_key(owner), missing_ok=True)
     if isinstance(owner_doc, dict):
         for token in owner_doc.get("tokens") or []:
@@ -736,7 +773,13 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
                 common.delete(common.publish_key(str(value)))
     common.delete(common.publish_owner_key(owner))
 
-    username = str((common.registry_row(owner) or {}).get("username") or "")
+    row = common.registry_row(owner) or {}
+    username = str(row.get("username") or "")
+    username_lower = str(row.get("username_lower") or username.lower())
+    ddbx.delete_all_file_items(owner)
+    ddbx.delete_profile_item(owner)
+    if username_lower:
+        ddbx.delete_username_item(username_lower)
     if username:
         try:
             common.cognito().admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)
@@ -744,9 +787,17 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
             code = str((getattr(exc, "res" + "ponse", {}).get("Error") or {}).get("Code") or "")
             if code != "UserNotFoundException":
                 raise
-    ddbx.delete_all_file_items(owner)
     common.delete_registry_row(owner)
-    return processed, [], True, {"deleted": True}
+    result = {
+        "deleted": True,
+        "objects_deleted": counts["objects"],
+        "notes_deleted": counts["notes"],
+        "dirs_deleted": counts["dirs"],
+        "shares_deleted": counts["shares"],
+        "jobs_deleted": counts["jobs"],
+        "cursor": {"phase": "finish", "counts": counts},
+    }
+    return 0, [], True, result
 
 
 def _export_zip(owner: str, note_ids: list[str], root_path: str) -> tuple[bytes, int]:
@@ -836,11 +887,15 @@ def _rebuild_note_keys(owner: str) -> list[str]:
 
 
 def _rebuild_reset_user(owner: str) -> None:
-    """scan 起点：清掉 DDB 笔记索引、refs 与回收站目录，等待从 S3 正文重扫。"""
+    """scan 起点：清掉 DDB 笔记索引、refs、回收站目录与用户搜索索引，等待从 S3 正文重扫。"""
 
     common.clear_ddb_notes(owner)
     common.write_refs(owner, {"schema_version": const.SCHEMA_VERSION, "updated_at": common.now_ms(), "refs": {}})
     ddbx.delete_trashed_dirs(owner)
+    # 旧 base/段可能携带历史 snippet 列或过期 posting，重建先清空该用户整个 search/ 前缀
+    search_keys = [item["key"] for item in common.list_all(common.search_prefix(owner))]
+    if search_keys:
+        common.delete_many(search_keys)
 
 
 def _reset_public_index() -> None:
@@ -1215,6 +1270,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}, ensure_ascii=False))
         return {"ok": True, "conflict": True}
 
+    final_counts: dict[str, int] = {}
     if not done:
         try:
             common.invoke_job_worker(job_id, "continue", owner)
@@ -1227,6 +1283,14 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         if not _finalize(owner, updated, all_failed, final_result):
             print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict", "phase": "finalize"}, ensure_ascii=False))
             return {"ok": True, "conflict": True}
+        if job_type == "delete_user":
+            for key in ("objects_deleted", "notes_deleted", "dirs_deleted", "shares_deleted", "jobs_deleted"):
+                final_counts[key] = int(final_result.get(key) or 0)
+            if not all_failed:
+                try:
+                    common.delete_job(owner, job_id)
+                except Exception as exc:  # noqa: BLE001 - 任务记录由 TTL 兜底
+                    print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_delete_failed", "error": type(exc).__name__}, ensure_ascii=False))
 
     elapsed = int((time.perf_counter() - started) * 1000)
     print(
@@ -1244,6 +1308,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 "total": total,
                 "ms": elapsed,
                 "reason": reason,
+                **final_counts,
             },
             ensure_ascii=False,
         )

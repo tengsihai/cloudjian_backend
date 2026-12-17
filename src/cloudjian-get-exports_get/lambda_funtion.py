@@ -17,6 +17,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     job = common.get_job(user_uuid, job_id)
     if job is None or job.get("type") not in ("export_dir", "export_pdf"):
         raise common.ApiError(404, "EXPORT_NOT_FOUND")
+    if str(job.get("owner_uuid") or "") != user_uuid:
+        raise common.ApiError(403, "EXPORT_FORBIDDEN", "无权查看该导出任务")
     if int(job.get("expires_at") or 0) and int(job.get("expires_at") or 0) < common.now_ms():
         raise common.ApiError(410, "EXPORT_EXPIRED")
 

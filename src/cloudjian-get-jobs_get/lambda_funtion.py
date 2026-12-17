@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from cloudjian_common import common, const
+from cloudjian_common import common
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -16,22 +16,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     job_id = job_id.upper()
     job = common.get_job(user_uuid, job_id)
     if job is None:
-        # delete_user 任务建在被删用户前缀下，由 admin 查看进度；其他任务只认发起人
-        if caller.get("role") != "admin":
-            raise common.ApiError(404, "JOB_NOT_FOUND")
-        found_owner = None
-        for prefix in common.list_common_prefixes(const.USERS):
-            candidate = prefix[len(const.USERS) :].rstrip("/")
-            if not candidate or candidate.startswith("_"):
-                continue
-            if common.get_job(candidate, job_id) is not None:
-                found_owner = candidate
-                break
-        if not found_owner:
-            raise common.ApiError(404, "JOB_NOT_FOUND")
-        job = common.get_job(found_owner, job_id)
-        if not job:
-            raise common.ApiError(404, "JOB_NOT_FOUND")
+        raise common.ApiError(404, "JOB_NOT_FOUND")
+    if caller.get("role") != "admin" and str(job.get("owner_uuid") or "") != user_uuid:
+        raise common.ApiError(403, "JOB_FORBIDDEN")
     if int(job.get("expires_at") or 0) and int(job.get("expires_at") or 0) < common.now_ms():
         raise common.ApiError(410, "JOB_EXPIRED")
     common.attach_log(event, job_type=job.get("type"), job_status=job.get("status"), progress=int(job.get("progress") or 0))

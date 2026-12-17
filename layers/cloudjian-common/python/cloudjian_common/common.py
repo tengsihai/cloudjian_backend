@@ -643,6 +643,10 @@ def lock_key_file(user_uuid: str, lock_key: str) -> str:
     return user_key(user_uuid, f"{const.LOCKS}{lock_key}.json")
 
 
+def search_prefix(user_uuid: str) -> str:
+    return user_key(user_uuid, const.SEARCH)
+
+
 def search_segments_prefix(user_uuid: str) -> str:
     return user_key(user_uuid, const.SEARCH_SEGMENTS)
 
@@ -1089,7 +1093,7 @@ def read_parquet(key: str, columns: Sequence[str] | None = None, missing_ok: boo
     pq = _pq()
     try:
         if columns:
-            # 旧分片/压缩后的分片可能缺列（如 op / snippet）：与文件 schema 取交集，避免整表读失败
+            # 旧分片/压缩后的分片可能缺列（如 op）：与文件 schema 取交集，避免整表读失败
             parquet = pq.ParquetFile(io.BytesIO(data))
             available = set(parquet.schema_arrow.names)
             selected = [name for name in columns if name in available]
@@ -1101,6 +1105,21 @@ def read_parquet(key: str, columns: Sequence[str] | None = None, missing_ok: boo
     except Exception as exc:  # noqa: BLE001
         raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED") from exc
     return _plain_rows(table.to_pylist())
+
+
+def parquet_columns(key: str, missing_ok: bool = False) -> list[str] | None:
+    """只读 Parquet 文件的列名（不读数据行）；缺失时 missing_ok 返回 None，否则抛 S3NotFound。"""
+
+    data = get_bytes(key, missing_ok=True)
+    if data is None:
+        if missing_ok:
+            return None
+        raise S3NotFound(key)
+    try:
+        parquet = _pq().ParquetFile(io.BytesIO(data))
+        return [str(name) for name in parquet.schema_arrow.names]
+    except Exception as exc:  # noqa: BLE001
+        raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED") from exc
 
 
 def write_parquet(key: str, rows: Sequence[Mapping[str, Any]], schema: Any = None, tags: Mapping[str, str] | None = None, if_match: str | None = None, if_none_match: bool = False) -> str | None:
@@ -2461,8 +2480,11 @@ def log_audit(event: str, actor: str, target: Mapping[str, Any] | str | None, re
 
 SEARCH_FIELD_WEIGHTS = {"title": 3, "tag": 2, "body": 1}
 SEARCH_SEGMENT_LIMIT = 500
-# 查询期列裁剪：倒排分片只取打分与删除所需的列，避免整表读入 snippet 等大字段
-SEARCH_READ_COLUMNS = ("term", "note_id", "field", "op", "tf", "snippet")
+# 索引行 schema：base 只允许前四列，段另有 op；摘要不落索引（查询回读正文生成）
+SEARCH_INDEX_COLUMNS = ("term", "note_id", "field", "tf")
+SEARCH_SEGMENT_COLUMNS = ("term", "note_id", "field", "tf", "op")
+# 查询期列裁剪：只读取打分与删除所需的列，不读取历史文件里的 snippet 列
+SEARCH_READ_COLUMNS = ("term", "note_id", "field", "op", "tf")
 PUBLIC_SEARCH_READ_COLUMNS = ("term", "note_id", "field", "op", "tf")
 SEARCH_BASE_SHARDS = 64
 SEARCH_SNIPPET_LEN = 160
@@ -2527,7 +2549,6 @@ def _postings_rows(
     title: str,
     tags: Sequence[str],
     body: str,
-    snippet: str | None = None,
 ) -> list[dict[str, Any]]:
     counts: dict[tuple[str, str], int] = {}
 
@@ -2541,10 +2562,24 @@ def _postings_rows(
     bump("body", body or "")
     if not counts:
         return []
-    stored_snippet = snippet if snippet is not None else search_excerpt(body or "")
     return [
-        {"term": term, "note_id": note_id, "field": field, "tf": tf, "op": op, "snippet": stored_snippet}
+        {"term": term, "note_id": note_id, "field": field, "tf": tf, "op": op}
         for (term, field), tf in counts.items()
+    ]
+
+
+def _segment_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """段行统一裁剪为允许列（term/note_id/field/tf/op），丢弃历史或调用方多余字段。"""
+
+    return [
+        {
+            "term": row.get("term"),
+            "note_id": row.get("note_id"),
+            "field": row.get("field"),
+            "tf": row.get("tf"),
+            "op": row.get("op") or "upsert",
+        }
+        for row in rows
     ]
 
 
@@ -2554,7 +2589,7 @@ def write_search_segment(user_uuid: str, rows: Sequence[Mapping[str, Any]]) -> N
     try:
         write_parquet(
             search_segment_key(user_uuid),
-            list(rows),
+            _segment_rows(rows),
             tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D},
         )
     except Exception as exc:  # noqa: BLE001 - 搜索索引可重建，失败不阻断写接口
@@ -2564,9 +2599,10 @@ def write_search_segment(user_uuid: str, rows: Sequence[Mapping[str, Any]]) -> N
 def search_postings_rows(
     note_id: str, op: str, title: str, tags: Sequence[str], body: str, snippet: str | None = None
 ) -> list[dict[str, Any]]:
-    """供重建任务按批组装段行（与写接口同一分词口径）。"""
+    """供重建任务按批组装段行（与写接口同一分词口径）；snippet 参数仅为兼容旧函数包保留，不落索引。"""
 
-    return _postings_rows(note_id, op, title, tags, body, snippet)
+    _ = snippet
+    return _postings_rows(note_id, op, title, tags, body)
 
 
 def write_search_upsert(user_uuid: str, note_id: str, title: str, tags: Sequence[str], body: str) -> None:
@@ -2592,7 +2628,7 @@ def write_search_update(
     new_keys = {(row["term"], row["field"]) for row in new_rows}
     removed = old_keys - new_keys
     delete_rows = [
-        {"term": term, "note_id": note_id, "field": field, "tf": 0, "op": "delete", "snippet": None}
+        {"term": term, "note_id": note_id, "field": field, "tf": 0, "op": "delete"}
         for term, field in sorted(removed)
     ]
     write_search_segment(user_uuid, delete_rows + new_rows)
@@ -2601,13 +2637,12 @@ def write_search_update(
 def read_search_postings(
     user_uuid: str, terms: Sequence[str]
 ) -> tuple[dict[str, dict[tuple[str, str], int]], dict[str, str], int]:
-    """合并 base 分片与增量段，返回 {note_id: {(term, field): tf}}、snippet、扫描段数。"""
+    """合并 base 分片与增量段，返回 {note_id: {(term, field): tf}}、空摘要字典（兼容旧调用方）、扫描段数。"""
 
     wanted = set(terms)
     postings: dict[str, dict[tuple[str, str], int]] = {}
-    snippets: dict[str, str] = {}
     if not wanted:
-        return postings, snippets, 0
+        return postings, {}, 0
 
     scanned = 0
     for shard in sorted({search_shard(term) for term in wanted}):
@@ -2624,8 +2659,6 @@ def read_search_postings(
                 postings.get(note_id, {}).pop((term, field), None)
             else:
                 postings.setdefault(note_id, {})[(term, field)] = int(row.get("tf") or 1)
-            if row.get("snippet"):
-                snippets[note_id] = str(row.get("snippet"))
 
     segments = list_all(search_segments_prefix(user_uuid))
     segments.sort(key=lambda item: item["key"])
@@ -2645,9 +2678,7 @@ def read_search_postings(
                 postings.get(note_id, {}).pop((term, field), None)
             else:
                 postings.setdefault(note_id, {})[(term, field)] = int(row.get("tf") or 1)
-            if row.get("snippet"):
-                snippets[note_id] = str(row.get("snippet"))
-    return postings, snippets, scanned
+    return postings, {}, scanned
 
 
 def search_score(fields: Mapping[tuple[str, str], int]) -> int:
@@ -2679,7 +2710,7 @@ def write_public_search_segment(rows: Sequence[Mapping[str, Any]]) -> None:
     if not rows:
         return
     try:
-        write_parquet(public_index_segment_key(), list(rows), tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D})
+        write_parquet(public_index_segment_key(), _segment_rows(rows), tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D})
     except Exception as exc:  # noqa: BLE001 - 公开索引可重建，失败不阻断写接口
         print(json.dumps({"level": "WARN", "event": "public_index_write_failed", "reason": type(exc).__name__}, ensure_ascii=False))
 
@@ -2705,7 +2736,7 @@ def write_public_search_update(
     new_rows = _postings_rows(note_id, "upsert", new_title, new_tags, new_body)
     new_keys = {(row["term"], row["field"]) for row in new_rows}
     delete_rows = [
-        {"term": term, "note_id": note_id, "field": field, "tf": 0, "op": "delete", "snippet": None}
+        {"term": term, "note_id": note_id, "field": field, "tf": 0, "op": "delete"}
         for term, field in sorted(old_keys - new_keys)
     ]
     write_public_search_segment(delete_rows + new_rows)

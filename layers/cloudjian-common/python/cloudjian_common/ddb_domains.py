@@ -12,7 +12,7 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 from . import const
-from .ddb import _batch_delete_keys, _int, _plain, _table_for
+from .ddb import _batch_delete_keys, _int, _is_conditional_failure, _plain, _table_for
 
 _META_SK = "META"
 
@@ -287,9 +287,55 @@ def share_record_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def put_share_record(record: Mapping[str, Any], ttl: int | None = None) -> None:
+    """整行覆盖写共享项；仅兼容/修复使用，在线创建走 create_share_record、撤销走 revoke_share_doc。"""
     item = share_item_from_record(record, ttl)
     if item.get("share_id"):
         _table_for(const.ENV_SHARES_TABLE).put_item(Item=item)
+
+
+def create_share_record(record: Mapping[str, Any], ttl: int | None = None) -> bool:
+    """条件新建共享项：PutItem + attribute_not_exists(pk)；已存在返回 False。"""
+    item = share_item_from_record(record, ttl)
+    if not item.get("share_id"):
+        return False
+    try:
+        _table_for(const.ENV_SHARES_TABLE).put_item(
+            Item=item,
+            ConditionExpression="attribute_not_exists(pk)",
+        )
+        return True
+    except ClientError as exc:
+        if _is_conditional_failure(exc):
+            return False
+        raise
+
+
+def revoke_share_doc(share_id: str, revoked_by: str, now: int, ttl: int) -> bool:
+    """条件撤销共享：UpdateItem 条件 status=active，只 SET 撤销字段与 ttl；未命中返回 False。"""
+    if not share_id:
+        return False
+    try:
+        _table_for(const.ENV_SHARES_TABLE).update_item(
+            Key={"pk": f"SHARE#{share_id}", "sk": _META_SK},
+            UpdateExpression=(
+                "SET #status = :revoked, revoked_at = :now, revoked_by = :by, "
+                "updated_at = :now, #ttl = :ttl"
+            ),
+            ConditionExpression="attribute_exists(pk) AND #status = :active",
+            ExpressionAttributeNames={"#status": "status", "#ttl": "ttl"},
+            ExpressionAttributeValues={
+                ":revoked": "revoked",
+                ":active": const.TARGET_ACTIVE,
+                ":now": int(now),
+                ":by": revoked_by,
+                ":ttl": int(ttl),
+            },
+        )
+        return True
+    except ClientError as exc:
+        if _is_conditional_failure(exc):
+            return False
+        raise
 
 
 def get_share_record(share_id: str, consistent: bool = True) -> dict[str, Any] | None:

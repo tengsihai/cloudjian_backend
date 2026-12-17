@@ -1708,22 +1708,39 @@ def find_share(share_id: str) -> dict[str, Any] | None:
     return ddbx.get_share_record(share_id)
 
 
+def _adjust_note_share_count(note_id: str, delta: int) -> None:
+    """单篇共享计数增减；计数可由索引重建重算，失败不阻断共享主流程。"""
+    if not note_id:
+        return
+    try:
+        ddb.add_note_share_count(note_id, delta)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def write_share_record(
     record: Mapping[str, Any],
     if_none_match: bool = False,
     ttl: int | None = None,
-) -> None:
-    ddbx.put_share_record(record, ttl)
+) -> bool:
+    """写共享记录；if_none_match=True 时条件新建（attribute_not_exists(pk)），返回是否写入成功。"""
+    if if_none_match:
+        created = ddbx.create_share_record(record, ttl)
+    else:
+        ddbx.put_share_record(record, ttl)
+        created = True
+    if created and record.get("status") == const.TARGET_ACTIVE and record.get("target_type") == "note":
+        _adjust_note_share_count(str(record.get("target_note_id") or ""), 1)
+    return created
 
 
-def revoke_share_record(record: Mapping[str, Any], revoked_by: str, now: int) -> dict[str, Any]:
-    updated = dict(record)
-    updated["status"] = "revoked"
-    updated["revoked_at"] = now
-    updated["revoked_by"] = revoked_by
-    updated["updated_at"] = now
-    ddbx.put_share_record(updated, ttl=const.epoch_sec(now + const.RETENTION_MS))
-    return updated
+def revoke_share_record(record: Mapping[str, Any], revoked_by: str, now: int) -> bool:
+    """条件撤销共享（status=active）；返回 True 表示本次成功把 active 置为 revoked。"""
+    ttl = const.epoch_sec(now + const.RETENTION_MS)
+    revoked = ddbx.revoke_share_doc(str(record.get("share_id") or ""), revoked_by, now, ttl)
+    if revoked and record.get("target_type") == "note":
+        _adjust_note_share_count(str(record.get("target_note_id") or ""), -1)
+    return revoked
 
 
 def find_incoming_shares(caller_uuid: str) -> list[dict[str, Any]]:
@@ -1982,8 +1999,18 @@ def read_index_rows(user_uuid: str, columns: Sequence[str] | None = None, missin
     return rows
 
 
+def create_index_row(user_uuid: str, row: Mapping[str, Any]) -> bool:
+    """条件新建笔记索引行（PutItem 条件 attribute_not_exists(pk)）；已存在返回 False。"""
+    return ddb.create_note_item(row)
+
+
+def update_index_row(user_uuid: str, row: Mapping[str, Any], expected_version: int | None = None) -> bool:
+    """单行条件更新笔记索引行（UpdateItem；expected_version 给出时条件 version = :expected，不覆盖 active_share_count）。"""
+    return ddb.update_note_item(row, expected_version)
+
+
 def append_index_row(user_uuid: str, row: Mapping[str, Any]) -> None:
-    """写 DynamoDB 笔记索引行。"""
+    """整行覆盖写 DynamoDB 笔记索引行（仅索引重建/修复使用；在线写路径用 create_index_row / update_index_row）。"""
     ddb.put_note_row(row)
 
 

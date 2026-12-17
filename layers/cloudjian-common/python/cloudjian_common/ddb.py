@@ -14,12 +14,20 @@ from typing import Any, Iterable, Mapping
 import boto3
 from boto3.dynamodb.conditions import Key
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 from . import const
 
 _resource: Any = None
 
 _NOTE_META_SK = "META"
+_NOTE_UPDATE_SKIP = frozenset({"pk", "sk", "active_share_count"})
+_NOTE_UPDATE_REMOVE = ("links", "files", "trashed_at", "purge_after", "gsi_category_pk", "gsi_category_sk")
+
+
+def _is_conditional_failure(exc: ClientError) -> bool:
+    code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+    return code == "ConditionalCheckFailedException"
 
 
 def _table_for(env_name: str) -> Any:
@@ -160,6 +168,7 @@ def get_note_item(note_id: str, consistent: bool = True) -> dict[str, Any] | Non
 
 
 def put_note_row(row: Mapping[str, Any]) -> None:
+    """整行覆盖写笔记项；仅索引重建/修复使用，在线写路径用 create_note_item / update_note_item。"""
     if str(row.get("state") or "") == const.TARGET_DELETED:
         delete_note_item(str(row.get("note_id") or ""))
         return
@@ -167,6 +176,93 @@ def put_note_row(row: Mapping[str, Any]) -> None:
     if not item.get("note_id"):
         return
     _table().put_item(Item=item)
+
+
+def create_note_item(row: Mapping[str, Any]) -> bool:
+    """条件新建笔记项：PutItem + attribute_not_exists(pk)；已存在返回 False。"""
+    item = note_item_from_row(row)
+    if not item.get("note_id"):
+        return False
+    try:
+        _table().put_item(Item=item, ConditionExpression="attribute_not_exists(pk)")
+        return True
+    except ClientError as exc:
+        if _is_conditional_failure(exc):
+            return False
+        raise
+
+
+def update_note_item(row: Mapping[str, Any], expected_version: int | None = None) -> bool:
+    """单行条件更新笔记项：UpdateItem，不整行覆盖、不触碰 active_share_count。
+
+    条件：行必须存在；expected_version 给出时要求 version = :expected（乐观锁）。
+    新行中缺省的可选字段（links/files/trashed_at/purge_after/gsi_category_*）会被 REMOVE。
+    返回 False 表示条件未命中（行不存在或版本已变化）。
+    """
+    item = note_item_from_row(row)
+    if not item.get("note_id"):
+        return False
+    attr_names: dict[str, str] = {}
+    attr_values: dict[str, Any] = {}
+    set_parts: list[str] = []
+    for index, (field, value) in enumerate(item.items()):
+        if field in _NOTE_UPDATE_SKIP:
+            continue
+        name_key = f"#s{index}"
+        value_key = f":s{index}"
+        attr_names[name_key] = field
+        attr_values[value_key] = value
+        set_parts.append(f"{name_key} = {value_key}")
+    remove_parts: list[str] = []
+    for index, field in enumerate(_NOTE_UPDATE_REMOVE):
+        if field in item:
+            continue
+        name_key = f"#r{index}"
+        attr_names[name_key] = field
+        remove_parts.append(name_key)
+    expressions: list[str] = []
+    if set_parts:
+        expressions.append("SET " + ", ".join(set_parts))
+    if remove_parts:
+        expressions.append("REMOVE " + ", ".join(remove_parts))
+    if not expressions:
+        return False
+    clauses = ["attribute_exists(pk)"]
+    if expected_version is not None:
+        attr_names["#c_version"] = "version"
+        attr_values[":c_version"] = int(expected_version)
+        clauses.append("#c_version = :c_version")
+    try:
+        _table().update_item(
+            Key={"pk": f"NOTE#{item['note_id']}", "sk": _NOTE_META_SK},
+            UpdateExpression=" ".join(expressions),
+            ConditionExpression=" AND ".join(clauses),
+            ExpressionAttributeNames=attr_names,
+            ExpressionAttributeValues=attr_values,
+        )
+        return True
+    except ClientError as exc:
+        if _is_conditional_failure(exc):
+            return False
+        raise
+
+
+def add_note_share_count(note_id: str, delta: int) -> bool:
+    """单篇共享计数增减：UpdateItem ADD active_share_count :delta（条件 attribute_exists(pk)）。"""
+    if not note_id or not delta:
+        return False
+    try:
+        _table().update_item(
+            Key={"pk": f"NOTE#{note_id}", "sk": _NOTE_META_SK},
+            UpdateExpression="ADD active_share_count :delta",
+            ConditionExpression="attribute_exists(pk)",
+            ExpressionAttributeValues={":delta": int(delta)},
+        )
+        return True
+    except ClientError as exc:
+        if _is_conditional_failure(exc):
+            return False
+        raise
 
 
 def delete_note_item(note_id: str) -> None:

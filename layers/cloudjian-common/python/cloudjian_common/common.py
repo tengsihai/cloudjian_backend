@@ -1167,8 +1167,8 @@ def read_registry() -> list[dict[str, Any]] | None:
 def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
     """全量覆盖注册表；仅限 bootstrap / 离线重建使用。
 
-    在线单用户变更一律走单行条件写：create_registry_row / update_registry_fields /
-    delete_registry_row，避免 scan→全量 put 造成并发覆盖或误删其他用户。
+    在线单用户变更一律走单行条件写：create_registry_row / create_user_records /
+    update_registry_fields / delete_registry_row，避免 scan→全量 put 造成并发覆盖或误删其他用户。
     """
     keep = {str(row.get("user_uuid") or "") for row in rows}
     existing = {str(row.get("user_uuid") or "") for row in ddbx.scan_registry_rows()}
@@ -1181,6 +1181,14 @@ def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
 
 def create_registry_row(row: Mapping[str, Any]) -> bool:
     return ddbx.create_registry_row(row)
+
+
+def create_user_records(row: Mapping[str, Any]) -> bool:
+    """事务新建用户：用户名唯一项、注册表行与默认 PROFILE 三项原子写入。
+
+    用户名唯一项条件失败返回 False（调用方按 409 USER_EXISTS 处理）；其余失败抛出。
+    """
+    return ddbx.create_user_records(row)
 
 
 def update_registry_fields(
@@ -2413,20 +2421,8 @@ def write_profile(
     return None
 
 
-_PROFILE_DEFAULTS = {
-    "ui_lang": "zh-CN",
-    "nickname": None,
-    "tz": "Asia/Tokyo",
-    "theme": "system",
-    "editor_mode": "wysiwyg",
-    "list_sort": "updated",
-    "page_size": 20,
-    "avatar": None,
-}
-
-
 def profile_defaults() -> dict[str, Any]:
-    return dict(_PROFILE_DEFAULTS)
+    return dict(const.PROFILE_DEFAULTS)
 
 
 # ---------------------------------------------------------------------------

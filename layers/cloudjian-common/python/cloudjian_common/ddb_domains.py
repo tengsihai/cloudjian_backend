@@ -673,6 +673,22 @@ def registry_row_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
     return _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
 
 
+def username_item_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    username_lower = str(row.get("username_lower") or "")
+    user_uuid = str(row.get("user_uuid") or "")
+    if not username_lower or not user_uuid:
+        return {}
+    return _drop_none(
+        {
+            "pk": f"USERNAME#{username_lower}",
+            "sk": _META_SK,
+            "user_uuid": user_uuid,
+            "username_lower": username_lower,
+            "created_at": row.get("created_at"),
+        }
+    )
+
+
 def get_registry_item(user_uuid: str, consistent: bool = True) -> dict[str, Any] | None:
     response = _table_for(const.ENV_USERS_TABLE).get_item(
         Key={"pk": f"USER#{user_uuid}", "sk": "REGISTRY"},
@@ -919,6 +935,64 @@ def put_profile_item(
     except ClientError as exc:
         code = str((exc.response or {}).get("Error", {}).get("Code") or "")
         if code == "ConditionalCheckFailedException":
+            return False
+        raise
+
+
+def create_user_records(row: Mapping[str, Any]) -> bool:
+    """事务新建用户：用户名唯一项、注册表行、默认偏好三项原子写入。
+
+    三项均带条件 attribute_not_exists(pk)，任一失败全部不落库。用户名唯一项
+    条件失败（用户名已被占用）返回 False；注册表/偏好条件失败或其它错误抛出。
+    """
+    user_uuid = str(row.get("user_uuid") or "")
+    registry_item = registry_item_from_row(row)
+    username_item = username_item_from_row(row)
+    if not user_uuid or not registry_item or not username_item:
+        raise ValueError("invalid user records")
+    profile = dict(const.PROFILE_DEFAULTS)
+    profile["version"] = 1
+    created_at = _int(row.get("created_at"), 0) or _int(row.get("updated_at"), 0) or int(time.time() * 1000)
+    profile["updated_at"] = created_at
+    profile_item = profile_item_from_doc(user_uuid, profile)
+    table = _table_for(const.ENV_USERS_TABLE)
+    try:
+        table.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Put": {
+                        "TableName": table.name,
+                        "Item": username_item,
+                        "ConditionExpression": "attribute_not_exists(pk)",
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": table.name,
+                        "Item": registry_item,
+                        "ConditionExpression": "attribute_not_exists(pk)",
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": table.name,
+                        "Item": profile_item,
+                        "ConditionExpression": "attribute_not_exists(pk)",
+                    }
+                },
+            ]
+        )
+        return True
+    except ClientError as exc:
+        code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+        if code != "TransactionCanceledException":
+            raise
+        reasons = (exc.response or {}).get("CancellationReasons") or []
+        if (
+            reasons
+            and isinstance(reasons[0], Mapping)
+            and str(reasons[0].get("Code") or "") == "ConditionalCheckFailed"
+        ):
             return False
         raise
 

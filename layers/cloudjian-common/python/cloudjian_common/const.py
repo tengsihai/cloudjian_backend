@@ -154,6 +154,17 @@ USER_ROLES = ("admin", "user")
 USER_STATUS_ACTIVE = "active"
 USER_STATUS_DISABLED = "disabled"
 USER_STATUS_DELETING = "deleting"
+# 个人偏好默认值（01-存储Schema §3.11）
+PROFILE_DEFAULTS = {
+    "ui_lang": "zh-CN",
+    "nickname": None,
+    "tz": "Asia/Tokyo",
+    "theme": "system",
+    "editor_mode": "wysiwyg",
+    "list_sort": "updated",
+    "page_size": DEFAULT_PAGE_SIZE,
+    "avatar": None,
+}
 TARGET_ACTIVE = "active"
 TARGET_TRASHED = "trashed"
 TARGET_DELETED = "deleted"

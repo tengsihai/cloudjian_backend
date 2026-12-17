@@ -21,6 +21,13 @@ def _normalize_role(value: Any) -> str:
     raise common.ApiError(400, "USER_INVALID")
 
 
+def _rollback_cognito(cognito: Any, username: str) -> None:
+    try:
+        cognito.admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def logic(event: Mapping[str, Any]) -> common.Response:
     caller = common.auth_guard(event, require_admin=True)
     body = common.parse_json_body(event, required=True, code="USER_INVALID")
@@ -66,29 +73,20 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             Permanent=True,
         )
     except Exception as exc:  # noqa: BLE001 - 回滚 Cognito
-        try:
-            cognito.admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)
-        except Exception:  # noqa: BLE001
-            pass
+        _rollback_cognito(cognito, username)
         raise common.ApiError(500, "COGNITO_ERROR") from exc
 
     user = created.get("User") or {}
     attributes = {item.get("Name"): item.get("Value") for item in (user.get("Attributes") or [])}
     user_uuid = str(attributes.get("sub") or "")
     if not user_uuid:
-        try:
-            cognito.admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)
-        except Exception:  # noqa: BLE001
-            pass
+        _rollback_cognito(cognito, username)
         raise common.ApiError(500, "COGNITO_ERROR")
 
     try:
         cognito.admin_add_user_to_group(UserPoolId=common.user_pool_id(), Username=username, GroupName=role)
     except Exception as exc:  # noqa: BLE001
-        try:
-            cognito.admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)
-        except Exception:  # noqa: BLE001
-            pass
+        _rollback_cognito(cognito, username)
         raise common.ApiError(500, "COGNITO_ERROR") from exc
 
     now = common.now_ms()
@@ -110,14 +108,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "deleted_at": None,
     }
     try:
-        if not common.create_registry_row(row):
-            raise RuntimeError("registry row already exists")
+        created_records = common.create_user_records(row)
     except Exception as exc:  # noqa: BLE001 - 回滚 Cognito
-        try:
-            cognito.admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)
-        except Exception:  # noqa: BLE001
-            pass
+        _rollback_cognito(cognito, username)
         raise common.ApiError(500, "COGNITO_ERROR") from exc
+    if not created_records:
+        _rollback_cognito(cognito, username)
+        raise common.ApiError(409, "USER_EXISTS")
 
     common.log_audit("admin.user.create", caller["user_uuid"], {"user_uuid": user_uuid, "username": username, "role": role}, "ok")
     common.attach_log(event, new_user_uuid=user_uuid, role=role, rolled_back=False)

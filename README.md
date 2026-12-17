@@ -92,13 +92,13 @@ cloudjian_backend/
 
 ## 首个管理员（bootstrap）
 
-系统没有自助注册，`POST /admin/users` 又需要 admin JWT，所以第一个管理员必须直接写 Cognito + 注册表：
+系统没有自助注册，`POST /admin/users` 又需要 admin JWT，所以第一个管理员必须直接写 Cognito + 用户表：
 
 ```bash
 python scripts/bootstrap_admin.py --username admin
 ```
 
-脚本会创建 Cognito 用户（`FORCE_CHANGE_PASSWORD`）、加入 `admin` 组、写 DynamoDB 用户注册表，并打印一次性临时密码；首次登录强制改密。已有 admin 行时脚本拒绝重复执行。这是除 infra 状态桶 bootstrap 外，唯一需要直接写生产数据的入口，其余仍走 PR + CI。
+脚本会创建 Cognito 用户（`FORCE_CHANGE_PASSWORD`）、加入 `admin` 组，并通过 `TransactWriteItems` 写入 DynamoDB 注册表、用户名唯一项与默认个人设置（`PROFILE`，`version=1`），打印一次性临时密码；首次登录强制改密。已有 admin 行时脚本拒绝重复执行。这是除 infra 状态桶 bootstrap 外，唯一需要直接写生产数据的入口，其余仍走 PR + CI。
 
 ## 本地校验
 

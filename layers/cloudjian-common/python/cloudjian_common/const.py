@@ -19,6 +19,14 @@ PDF_CONTENT_TYPE = "application/pdf"
 NO_STORE = {"Cache-Control": "private, no-store"}
 PUBLIC_SHORT_CACHE = {"Cache-Control": "public, max-age=60"}
 
+# CloudWatch 自定义指标
+METRIC_NAMESPACE = "cloudjian"
+# 对外错误码 -> 自动 EMF 指标名（common.dispatch 写入，口径见 03 §7.6）
+ERROR_METRICS = {
+    "JOB_RUNNING": "JobRunning",
+    "SHARE_REVOKED": "ShareRevoked",
+}
+
 # 时间
 MS_PER_SEC = 1000
 MS_PER_DAY = 86_400_000

@@ -1693,7 +1693,7 @@ def revoke_share_record(record: Mapping[str, Any], revoked_by: str, now: int) ->
     updated["revoked_at"] = now
     updated["revoked_by"] = revoked_by
     updated["updated_at"] = now
-    ddbx.put_share_record(updated, ttl=now + const.RETENTION_MS)
+    ddbx.put_share_record(updated, ttl=const.epoch_sec(now + const.RETENTION_MS))
     return updated
 
 

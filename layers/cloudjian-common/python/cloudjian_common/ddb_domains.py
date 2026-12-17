@@ -299,7 +299,7 @@ def job_item_from_doc(job: Mapping[str, Any], ttl: int | None = None) -> dict[st
     if ttl is not None:
         item["ttl"] = _int(ttl)
     elif job.get("expires_at") is not None:
-        item["ttl"] = _int(job.get("expires_at")) + const.RETENTION_MS
+        item["ttl"] = const.epoch_sec(_int(job.get("expires_at")) + const.RETENTION_MS)
     return _drop_none(item)
 
 
@@ -729,3 +729,67 @@ def delete_all_file_items(owner_uuid: str) -> None:
         file_id = str(item.get("file_id") or "")
         if file_id:
             delete_file_item(owner_uuid, file_id)
+
+
+# ---------------------------------------------------------------------------
+# TTL 历史数据修正（一次性维护任务 repair_ttl）
+# ---------------------------------------------------------------------------
+
+
+def repair_legacy_ttl(table_env: str) -> dict[str, int]:
+    """扫描表中毫秒量级的 ttl 属性并原地改为 epoch 秒。
+
+    仅筛选 `attribute_exists(ttl) AND ttl >= const.TTL_LEGACY_MS_THRESHOLD` 的项，
+    用单行条件 UpdateItem 只 SET ttl（条件 ttl 仍等于旧值），不覆盖其他字段；
+    条件失败计为 conflicts，由下一次执行收敛。返回扫描/修正/冲突计数与页数。
+    """
+    table = _table_for(table_env)
+    scanned = 0
+    repaired = 0
+    conflicts = 0
+    pages = 0
+    start: dict[str, Any] | None = None
+    while True:
+        kwargs: dict[str, Any] = {
+            "FilterExpression": "attribute_exists(#ttl) AND #ttl >= :threshold",
+            "ProjectionExpression": "pk, sk, #ttl",
+            "ExpressionAttributeNames": {"#ttl": "ttl"},
+            "ExpressionAttributeValues": {":threshold": const.TTL_LEGACY_MS_THRESHOLD},
+        }
+        if start:
+            kwargs["ExclusiveStartKey"] = start
+        response = table.scan(**kwargs)
+        pages += 1
+        for item in response.get("Items") or []:
+            if not isinstance(item, dict):
+                continue
+            pk = item.get("pk")
+            sk = item.get("sk")
+            old_ttl = _int(item.get("ttl"))
+            if not pk or not sk or old_ttl < const.TTL_LEGACY_MS_THRESHOLD:
+                continue
+            scanned += 1
+            new_ttl = const.epoch_sec(old_ttl)
+            try:
+                table.update_item(
+                    Key={"pk": pk, "sk": sk},
+                    UpdateExpression="SET #ttl = :new_ttl",
+                    ConditionExpression="attribute_exists(pk) AND #ttl = :old_ttl",
+                    ExpressionAttributeNames={"#ttl": "ttl"},
+                    ExpressionAttributeValues={":new_ttl": new_ttl, ":old_ttl": old_ttl},
+                )
+                repaired += 1
+            except ClientError as exc:
+                code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+                if code != "ConditionalCheckFailedException":
+                    raise
+                conflicts += 1
+        start = response.get("LastEvaluatedKey")
+        if not start:
+            break
+    return {
+        "scanned": scanned,
+        "repaired": repaired,
+        "conflicts": conflicts,
+        "pages": pages,
+    }

@@ -1019,14 +1019,20 @@ def _rebuild_flush_batch(
             "updated_at": deleted_at,
             "created_by": owner,
         }
-        common.write_dir_meta(
-            owner,
-            path,
-            meta,
-            state=const.TARGET_TRASHED,
-            trashed_at=deleted_at,
-            purge_after=purge_after,
-        )
+        try:
+            # 仅在不存在同名目录项时补建回收站项：active 笔记本（只是其中部分笔记进了回收站）
+            # 的原值必须保留，不能被覆盖成 state=trashed。
+            common.write_dir_meta(
+                owner,
+                path,
+                meta,
+                state=const.TARGET_TRASHED,
+                trashed_at=deleted_at,
+                purge_after=purge_after,
+                if_none_match=True,
+            )
+        except common.S3Conflict:
+            continue
     if search_rows:
         common.write_search_segment(owner, list(search_rows))
 

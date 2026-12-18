@@ -82,7 +82,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         items=len(items),
         target_type=target_type,
         filtered=bool(target_note_id or target_dir or target_type),
-        cached=False,
     )
     return common.ok({"items": items, "page": page, "page_size": page_size, "has_more": total > page * page_size})
 

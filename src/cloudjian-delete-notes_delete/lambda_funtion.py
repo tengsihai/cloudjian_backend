@@ -81,6 +81,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
     if pointer.get("state") == const.TARGET_TRASHED:
         raise common.ApiError(409, "DELETE_CONFLICT")
+    conflict = common.note_job_conflict(owner_uuid, note_id)
+    if conflict:
+        raise common.job_running_error(conflict)
 
     note = common.get_note(owner_uuid, note_id)
     if note is None:

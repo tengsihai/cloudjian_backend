@@ -469,26 +469,48 @@ def _job_delete_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Bu
     return processed, failed, True, result
 
 
+def _restore_dir_occupied(owner: str, path: str) -> bool:
+    parent = path.rsplit("/", 1)[0] if "/" in path else ""
+    leaf = path.rsplit("/", 1)[-1]
+    if common.dir_exists(owner, path):
+        return True
+    return common.head(common.note_key(owner, parent, leaf)) is not None
+
+
+def _unique_restore_base(owner: str, base: str) -> str:
+    if not _restore_dir_occupied(owner, base):
+        return base
+    parent = base.rsplit("/", 1)[0] if "/" in base else ""
+    leaf = base.rsplit("/", 1)[-1]
+    for attempt in range(1, const.MAX_SLUG_RETRIES + 1):
+        name = f"{leaf[: const.MAX_SEGMENT_LEN - len(str(attempt)) - 1]}-{attempt}"
+        candidate = f"{parent}/{name}" if parent else name
+        if not _restore_dir_occupied(owner, candidate):
+            return candidate
+    raise common.ApiError(409, "DIR_EXISTS")
+
+
 def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
     scope = job.get("scope") or {}
     kind = str(scope.get("kind") or "note")
     target_override = scope.get("target_path")
-    target_override = str(target_override) if target_override is not None else None
+    target_override = str(target_override) if target_override else None
     attempts = _attempts(cursor)
     processed = 0
     failed: list[str] = []
 
-    def _restore_one(note_id: str, base_path: str | None) -> None:
+    def _restore_one(note_id: str, base_path: str | None, dest_base: str | None = None) -> None:
         obj = common.get_object(common.trash_key(owner, note_id), missing_ok=True)
         if obj is None:
             return
         frontmatter, body = common.document_from_bytes(obj["body"])
         original_category = str(frontmatter.get("original_category") or frontmatter.get("category") or "")
-        if base_path is None:
+        if dest_base is None:
             category = original_category
         else:
-            relative = original_category[len(base_path) :].strip("/") if original_category.startswith(base_path) else ""
-            category = f"{target_override}/{relative}" if target_override is not None and relative else (target_override if target_override is not None else (f"{base_path}/{relative}" if relative else base_path))
+            root = base_path or ""
+            relative = original_category[len(root) :].strip("/") if root and _under(original_category, root) else ""
+            category = f"{dest_base}/{relative}" if relative else dest_base
         _ensure_dir(owner, category, owner)
         title = str(frontmatter.get("title") or const.DEFAULT_SLUG)
         slug = common.ensure_unique_name(owner, category, common.slugify(title), False)
@@ -550,6 +572,17 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
         return processed, failed, done, {"cursor": {"attempts": attempts, "phase": "note"}}
 
     path = str((scope.get("paths") or [""])[0] or "")
+    trashed_dirs = [
+        value
+        for value in sorted(ddbx.query_trashed_dirs(owner), key=lambda item: str(item.get("path") or ""))
+        if str(value.get("path") or "") and _under(str(value.get("path") or ""), path)
+    ]
+    restore_base = str(cursor.get("restore_base") or "") if isinstance(cursor, dict) else ""
+    if not restore_base:
+        desired_base = target_override if target_override is not None else path
+        has_root_dir = any(str(value.get("path") or "") == path for value in trashed_dirs)
+        restore_base = _unique_restore_base(owner, desired_base) if has_root_dir else desired_base
+
     trash_notes: list[str] = []
     for item in common.list_all(common.user_key(owner, const.TRASH)):
         if not item["key"].endswith(".md"):
@@ -569,7 +602,7 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
             if budget.expired():
                 break
             try:
-                _restore_one(note_id, path)
+                _restore_one(note_id, path, restore_base)
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
             processed += 1
@@ -577,17 +610,12 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
         _mark(attempts, done_ids)
         remaining = [note_id for note_id in trash_notes if common.head(common.trash_key(owner, note_id)) is not None]
         if _pending(remaining, attempts):
-            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes"}}
+            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes", "restore_base": restore_base}}
         if budget.expired():
-            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes"}}
+            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes", "restore_base": restore_base}}
     elif trash_notes:
-        return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "notes"}}
+        return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "notes", "restore_base": restore_base}}
 
-    trashed_dirs = [
-        value
-        for value in sorted(ddbx.query_trashed_dirs(owner), key=lambda item: str(item.get("path") or ""))
-        if str(value.get("path") or "") and _under(str(value.get("path") or ""), path)
-    ]
     pending_dirs = _pending([str(value.get("path") or "") for value in trashed_dirs], attempts)
     if pending_dirs:
         batch_paths = pending_dirs[:BATCH]
@@ -599,9 +627,8 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
             value = by_path.get(original)
             if value is None:
                 continue
-            relative = original[len(path) :].strip("/") if original.startswith(path) else ""
-            base = target_override if target_override is not None else path
-            new_path = f"{base}/{relative}" if relative else base
+            relative = original[len(path) :].strip("/") if path and _under(original, path) else ""
+            new_path = f"{restore_base}/{relative}" if relative else restore_base
             done_dirs.append(original)
             try:
                 _ensure_dir(owner, new_path, owner)
@@ -624,11 +651,10 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
             if str(value.get("path") or "") and _under(str(value.get("path") or ""), path)
         ]
         if _pending(remaining_dirs, attempts):
-            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "dirs"}}
+            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "dirs", "restore_base": restore_base}}
         if remaining_dirs:
-            return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
-    return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
-
+            return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs", "restore_base": restore_base}}
+    return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs", "restore_base": restore_base}}
 
 
 

@@ -1354,13 +1354,14 @@ def _note_share_counts(owner: str) -> dict[str, int]:
 
 def _rebuild_scan_batch(
     owner: str, keys: list[str], budget: _Budget | None = None
-) -> tuple[int, dict[str, list[str]], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int, int]:
+) -> tuple[int, dict[str, list[str]], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int, list[str], int]:
     refs_acc: dict[str, list[str]] = {}
     dirs_acc: dict[str, Any] = {}
     search_rows: list[dict[str, Any]] = []
     public_rows: list[dict[str, Any]] = []
     scanned = 0
     corrupt = 0
+    corrupt_keys: list[str] = []
     consumed = 0
     share_counts = _note_share_counts(owner)
     trash_prefix = common.user_key(owner, const.TRASH)
@@ -1373,12 +1374,14 @@ def _rebuild_scan_batch(
             continue
         try:
             frontmatter, body = common.document_from_bytes(obj["body"])
-        except Exception:  # noqa: BLE001 - 正文损坏：跳过并计数，不中断整批
+        except Exception:  # noqa: BLE001 - 正文损坏：跳过并记入失败清单，不中断整批
             corrupt += 1
+            corrupt_keys.append(key)
             continue
         note_id = str(frontmatter.get("note_id") or "")
         if not note_id:
             corrupt += 1
+            corrupt_keys.append(key)
             continue
         is_trash = key.startswith(trash_prefix)
         state = const.TARGET_TRASHED if is_trash else const.TARGET_ACTIVE
@@ -1434,7 +1437,7 @@ def _rebuild_scan_batch(
             if has_public_link:
                 public_rows.extend(common.search_postings_rows(note_id, "upsert", title, tags, body))
         scanned += 1
-    return scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt, consumed
+    return scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt, corrupt_keys, consumed
 
 
 def _rebuild_flush_batch(
@@ -1559,7 +1562,9 @@ def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any, budget: 
             key_cursor = None
             continue
         batch = keys[: BATCH - processed]
-        scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt, consumed = _rebuild_scan_batch(uuid, batch, budget)
+        scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt, corrupt_keys, consumed = _rebuild_scan_batch(
+            uuid, batch, budget
+        )
         if consumed:
             _rebuild_flush_batch(uuid, refs_acc, dirs_acc, search_rows)
             if public_rows:
@@ -1567,6 +1572,7 @@ def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any, budget: 
             processed += consumed
             scanned_this_call += scanned
             corrupt_this_call += corrupt
+            failed.extend(corrupt_keys)
             key_cursor = batch[consumed - 1]
         if consumed < len(batch):
             break

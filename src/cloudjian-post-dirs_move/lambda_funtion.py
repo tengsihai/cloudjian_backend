@@ -80,7 +80,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(400, "DIR_PATH_INVALID")
     if new_path.startswith(source_path + "/"):
         raise common.ApiError(400, "DIR_MOVE_INTO_SELF")
-    if common.dir_exists(user_uuid, new_path):
+    leaf_name = new_path.rsplit("/", 1)[-1]
+    if common.dir_exists(user_uuid, new_path) or common.head(common.note_key(user_uuid, target_parent, leaf_name)) is not None:
         raise common.ApiError(409, "DIR_EXISTS")
 
     notes = _notes_under(user_uuid, source_path)

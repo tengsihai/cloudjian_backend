@@ -41,7 +41,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     target_path: str | None = None
     if "target_path" in body and body.get("target_path") is not None:
-        target_path = common.validate_category_path(body.get("target_path"), code="DIR_PATH_INVALID")
+        target_path = common.validate_category_path(body.get("target_path"), code="DIR_PATH_INVALID") or None
 
     total = 0
     scope_payload: dict[str, Any] = {"kind": scope}

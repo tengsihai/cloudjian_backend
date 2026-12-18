@@ -26,7 +26,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     now = common.now_ms()
     common.revoke_share_record(record, user_uuid, now)
-    inbox_clean = True
 
     target = {
         "share_id": share_id,
@@ -37,7 +36,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     common.log_audit("share.revoke.owner", user_uuid, {**target, "counterparty": record.get("grantee_uuid")}, "ok")
     common.log_audit("share.revoke.grantee", str(record.get("grantee_uuid") or ""), {**target, "counterparty": user_uuid}, "ok")
 
-    common.attach_log(event, share_id=share_id, already_revoked=False, inbox_clean=inbox_clean)
+    common.attach_log(event, share_id=share_id, already_revoked=False)
     return common.Response(status=204)
 
 

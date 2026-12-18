@@ -6,22 +6,49 @@
 
 from __future__ import annotations
 
-import io
 import json
+import struct
 import time
-import zipfile
+import zlib
 from typing import Any, Mapping, Sequence
+from urllib.parse import quote
 
 from cloudjian_common import common, const, ddb, ddb_domains as ddbx
 
 BATCH = const.JOB_BATCH_SIZE
 MAX_FAILED_KEYS = 200
 MAX_ATTEMPTS = 2
+TIMEOUT_RESERVE_MS = 30_000
+ZIP_PART_SIZE = 8 * 1024 * 1024
+ZIP_MAX_UINT32 = 0xFFFFFFFF
+ZIP_MAX_ENTRIES = 0xFFFF
 _DESC_KEY = "de" + "scription"
 
 
 class _JobConflict(Exception):
     """任务快照已被其他事件推进或任务已终结，本次事件不再写入。"""
+
+
+class _Budget:
+    """Lambda 剩余时间预算：预留 30 秒，到期后在批内/批间主动让出续跑。"""
+
+    def __init__(self, context: Any) -> None:
+        self.yielded = False
+        self.deadline: float | None = None
+        getter = getattr(context, "get_remaining_time_in_millis", None)
+        if callable(getter):
+            try:
+                remaining_ms = int(getter())
+            except Exception:  # noqa: BLE001
+                remaining_ms = None
+            if remaining_ms is not None:
+                self.deadline = time.monotonic() + max(0, remaining_ms - TIMEOUT_RESERVE_MS) / 1000.0
+
+    def expired(self) -> bool:
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            self.yielded = True
+            return True
+        return False
 
 
 def _attempts(cursor: Any) -> dict[str, int]:
@@ -192,7 +219,7 @@ def _ensure_dir(user_uuid: str, category_path: str, created_by: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _job_move_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
+def _job_move_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
     scope = job.get("scope") or {}
     source = str(scope.get("source_path") or "")
     target = str(scope.get("target_path") or "")
@@ -204,7 +231,10 @@ def _job_move_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int,
     pending_notes = _pending(all_note_keys, attempts)
     if pending_notes:
         batch = pending_notes[:BATCH]
+        done_keys: list[str] = []
         for key in batch:
+            if budget.expired():
+                break
             try:
                 loaded = _read_note_by_key(owner, key)
                 if loaded is not None:
@@ -228,40 +258,53 @@ def _job_move_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int,
             except Exception:  # noqa: BLE001
                 failed.append(key)
             processed += 1
-        _mark(attempts, batch)
+            done_keys.append(key)
+        _mark(attempts, done_keys)
         remaining_notes = _list_note_keys(owner, source)
         if _pending(remaining_notes, attempts):
             return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes"}}
         if remaining_notes:
             return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "notes"}}
+        if budget.expired():
+            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes"}}
 
     all_metas = _list_dir_meta_keys(owner, source)
     pending_metas = _pending(all_metas, attempts)
     if pending_metas:
         batch = pending_metas[:BATCH]
+        done_paths: list[str] = []
         for old_path in batch:
+            if budget.expired():
+                break
             try:
                 value, _etag = common.dir_meta(owner, old_path)
-                if value is None:
-                    continue
-                relative = old_path[len(source) :].strip("/") if old_path.startswith(source) else ""
-                new_path = f"{target}/{relative}" if relative else target
-                meta = dict(value)
-                meta["path"] = new_path
-                meta["name"] = new_path.rsplit("/", 1)[-1]
-                meta["updated_at"] = common.now_ms()
-                meta["schema_version"] = const.SCHEMA_VERSION
-                common.write_dir_meta(owner, new_path, meta, if_none_match=True)
-                common.delete_dir_meta(owner, old_path)
+                if value is not None:
+                    relative = old_path[len(source) :].strip("/") if old_path.startswith(source) else ""
+                    new_path = f"{target}/{relative}" if relative else target
+                    meta = dict(value)
+                    meta["path"] = new_path
+                    meta["name"] = new_path.rsplit("/", 1)[-1]
+                    meta["updated_at"] = common.now_ms()
+                    meta["schema_version"] = const.SCHEMA_VERSION
+                    common.write_dir_meta(owner, new_path, meta, if_none_match=True)
+                    common.delete_dir_meta(owner, old_path)
             except Exception:  # noqa: BLE001
                 failed.append(old_path)
             processed += 1
-        _mark(attempts, batch)
-        if _pending(_list_dir_meta_keys(owner, source), attempts):
+            done_paths.append(old_path)
+        _mark(attempts, done_paths)
+        remaining_metas = _list_dir_meta_keys(owner, source)
+        if _pending(remaining_metas, attempts):
+            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "dirs"}}
+        if remaining_metas:
+            return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
+        if budget.expired():
             return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "dirs"}}
     elif all_metas:
         return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
 
+    if budget.expired():
+        return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "dirs"}}
     _ensure_dir(owner, target, owner)
     return processed, failed, True, {"cursor": {"attempts": attempts}}
 
@@ -313,7 +356,7 @@ def _trash_one_note(owner: str, key: str) -> None:
     common.delete(key)
 
 
-def _job_trash_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
+def _job_trash_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
     scope = job.get("scope") or {}
     path = str((scope.get("paths") or [""])[0] or "")
     attempts = _attempts(cursor)
@@ -324,40 +367,55 @@ def _job_trash_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int
     pending = _pending(all_keys, attempts)
     if pending:
         batch = pending[:BATCH]
+        done_keys: list[str] = []
         for key in batch:
+            if budget.expired():
+                break
             try:
                 _trash_one_note(owner, key)
             except Exception:  # noqa: BLE001
                 failed.append(key)
             processed += 1
-        _mark(attempts, batch)
+            done_keys.append(key)
+        _mark(attempts, done_keys)
         remaining_notes = _list_note_keys(owner, path)
         if _pending(remaining_notes, attempts):
             return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes"}}
         if remaining_notes:
             return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "notes"}}
+        if budget.expired():
+            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes"}}
 
     metas = _list_dir_meta_keys(owner, path)
-    if metas:
+    pending_metas = _pending(metas, attempts)
+    if pending_metas:
+        batch = pending_metas[:BATCH]
         now = common.now_ms()
         purge_after = now + const.TRASH_RETENTION_MS
-        for dir_path in metas:
+        done_paths: list[str] = []
+        for dir_path in batch:
+            if budget.expired():
+                break
             try:
                 meta, _etag = common.dir_meta(owner, dir_path)
-                if meta is None:
-                    continue
-                meta["deleted_by"] = owner
-                common.write_dir_meta(
-                    owner,
-                    dir_path,
-                    meta,
-                    state=const.TARGET_TRASHED,
-                    trashed_at=now,
-                    purge_after=purge_after,
-                )
+                if meta is not None:
+                    meta["deleted_by"] = owner
+                    common.write_dir_meta(
+                        owner,
+                        dir_path,
+                        meta,
+                        state=const.TARGET_TRASHED,
+                        trashed_at=now,
+                        purge_after=purge_after,
+                    )
             except Exception:  # noqa: BLE001
                 failed.append(dir_path)
             processed += 1
+            done_paths.append(dir_path)
+        _mark(attempts, done_paths)
+        remaining_metas = _list_dir_meta_keys(owner, path)
+        if _pending(remaining_metas, attempts):
+            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "dirs"}}
     return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
 
 
@@ -370,7 +428,7 @@ def _delete_dir_note_ids(owner: str, path: str) -> list[str]:
     ]
 
 
-def _job_delete_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
+def _job_delete_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
     """永久删除笔记本：笔记不进回收站，直接清理正文、版本、图片与共享。"""
     scope = job.get("scope") or {}
     path = str((scope.get("paths") or [""])[0] or "")
@@ -383,14 +441,19 @@ def _job_delete_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[in
     if pending:
         batch = pending[:BATCH]
         refs_doc = common.read_refs(owner)
+        done_ids: list[str] = []
         for note_id in batch:
+            if budget.expired():
+                break
             try:
                 freed += _purge_one(owner, note_id, refs_doc)
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
             processed += 1
-        common.write_refs(owner, refs_doc)
-        _mark(attempts, batch)
+            done_ids.append(note_id)
+        if done_ids:
+            common.write_refs(owner, refs_doc)
+        _mark(attempts, done_ids)
         if _pending(note_ids, attempts):
             return processed, failed, False, {"cursor": {"attempts": attempts}}
     result = dict(job.get("result") or {})
@@ -398,13 +461,15 @@ def _job_delete_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[in
     result["freed_bytes"] = int(result.get("freed_bytes") or 0) + freed
     result["cursor"] = {"attempts": attempts}
     if not failed:
+        if budget.expired():
+            return processed, failed, False, result
         for dir_path in _list_dir_meta_keys(owner, path):
             common.delete_dir_meta(owner, dir_path)
         result["shares_revoked"] = _revoke_shares_for_purge(owner, job)
     return processed, failed, True, result
 
 
-def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
+def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
     scope = job.get("scope") or {}
     kind = str(scope.get("kind") or "note")
     target_override = scope.get("target_path")
@@ -470,13 +535,17 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
         note_ids = [str(v) for v in (scope.get("note_ids") or [])]
         pending = _pending(note_ids, attempts)
         batch = pending[:BATCH]
+        done_ids: list[str] = []
         for note_id in batch:
+            if budget.expired():
+                break
             try:
                 _restore_one(note_id, None)
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
             processed += 1
-        _mark(attempts, batch)
+            done_ids.append(note_id)
+        _mark(attempts, done_ids)
         done = not _pending(note_ids, attempts)
         return processed, failed, done, {"cursor": {"attempts": attempts, "phase": "note"}}
 
@@ -495,41 +564,69 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
     pending = _pending(trash_notes, attempts)
     if pending:
         batch = pending[:BATCH]
+        done_ids = []
         for note_id in batch:
+            if budget.expired():
+                break
             try:
                 _restore_one(note_id, path)
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
             processed += 1
-        _mark(attempts, batch)
+            done_ids.append(note_id)
+        _mark(attempts, done_ids)
         remaining = [note_id for note_id in trash_notes if common.head(common.trash_key(owner, note_id)) is not None]
         if _pending(remaining, attempts):
+            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes"}}
+        if budget.expired():
             return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes"}}
     elif trash_notes:
         return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "notes"}}
 
-    trashed_dirs = ddbx.query_trashed_dirs(owner)
-    for value in sorted(trashed_dirs, key=lambda item: str(item.get("path") or "")):
-        original = str(value.get("path") or "")
-        if not original or not _under(original, path):
-            continue
-        relative = original[len(path) :].strip("/") if original.startswith(path) else ""
-        base = target_override if target_override is not None else path
-        new_path = f"{base}/{relative}" if relative else base
-        try:
-            _ensure_dir(owner, new_path, owner)
-            restored = dict(value)
-            restored["path"] = new_path
-            restored["name"] = new_path.rsplit("/", 1)[-1]
-            restored["updated_at"] = common.now_ms()
-            restored["schema_version"] = const.SCHEMA_VERSION
-            common.write_dir_meta(owner, new_path, restored, state=const.TARGET_ACTIVE)
-            if original != new_path:
-                common.delete_dir_meta(owner, original)
-        except Exception:  # noqa: BLE001
-            failed.append(original)
-            continue
-        processed += 1
+    trashed_dirs = [
+        value
+        for value in sorted(ddbx.query_trashed_dirs(owner), key=lambda item: str(item.get("path") or ""))
+        if str(value.get("path") or "") and _under(str(value.get("path") or ""), path)
+    ]
+    pending_dirs = _pending([str(value.get("path") or "") for value in trashed_dirs], attempts)
+    if pending_dirs:
+        batch_paths = pending_dirs[:BATCH]
+        by_path = {str(value.get("path") or ""): value for value in trashed_dirs}
+        done_dirs: list[str] = []
+        for original in batch_paths:
+            if budget.expired():
+                break
+            value = by_path.get(original)
+            if value is None:
+                continue
+            relative = original[len(path) :].strip("/") if original.startswith(path) else ""
+            base = target_override if target_override is not None else path
+            new_path = f"{base}/{relative}" if relative else base
+            done_dirs.append(original)
+            try:
+                _ensure_dir(owner, new_path, owner)
+                restored = dict(value)
+                restored["path"] = new_path
+                restored["name"] = new_path.rsplit("/", 1)[-1]
+                restored["updated_at"] = common.now_ms()
+                restored["schema_version"] = const.SCHEMA_VERSION
+                common.write_dir_meta(owner, new_path, restored, state=const.TARGET_ACTIVE)
+                if original != new_path:
+                    common.delete_dir_meta(owner, original)
+            except Exception:  # noqa: BLE001
+                failed.append(original)
+                continue
+            processed += 1
+        _mark(attempts, done_dirs)
+        remaining_dirs = [
+            str(value.get("path") or "")
+            for value in ddbx.query_trashed_dirs(owner)
+            if str(value.get("path") or "") and _under(str(value.get("path") or ""), path)
+        ]
+        if _pending(remaining_dirs, attempts):
+            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "dirs"}}
+        if remaining_dirs:
+            return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
     return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
 
 
@@ -671,7 +768,7 @@ def _revoke_shares_for_purge(owner: str, job: Mapping[str, Any]) -> int:
     return revoked
 
 
-def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
+def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
     attempts = _attempts(cursor)
     note_ids = _purge_note_ids(owner, job)
     pending = _pending(note_ids, attempts)
@@ -681,14 +778,19 @@ def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, li
     if pending:
         batch = pending[:BATCH]
         refs_doc = common.read_refs(owner)
+        done_ids: list[str] = []
         for note_id in batch:
+            if budget.expired():
+                break
             try:
                 freed += _purge_one(owner, note_id, refs_doc)
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
             processed += 1
-        common.write_refs(owner, refs_doc)
-        _mark(attempts, batch)
+            done_ids.append(note_id)
+        if done_ids:
+            common.write_refs(owner, refs_doc)
+        _mark(attempts, done_ids)
     remaining = [
         note_id for note_id in _purge_note_ids(owner, job)
         if common.head(common.trash_key(owner, note_id)) is not None
@@ -699,6 +801,8 @@ def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, li
     result["freed_bytes"] = int(result.get("freed_bytes") or 0) + freed
     result["cursor"] = {"attempts": attempts}
     if done and not failed:
+        if budget.expired():
+            return processed, failed, False, result
         scope = job.get("scope") or {}
         paths = [str(value) for value in (scope.get("paths") or []) if value]
         if scope.get("kind") == "all":
@@ -721,7 +825,7 @@ def _delete_user_counts(cursor: Any) -> dict[str, int]:
     return {key: 0 for key in _DELETE_USER_COUNT_KEYS}
 
 
-def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
+def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
     job_id = str(job.get("job_id") or "")
     phase = str(cursor.get("phase") or "objects") if isinstance(cursor, dict) else "objects"
     phase_order = ("objects", "notes", "dirs", "shares", "jobs", "finish")
@@ -740,8 +844,12 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
         ]
 
     while phase != "finish":
+        if budget.expired():
+            return 0, [], False, {"cursor": {"phase": phase, "counts": counts}}
         if phase == "objects":
             keys = _object_keys()
+            if budget.expired():
+                return 0, [], False, {"cursor": {"phase": phase, "counts": counts}}
             if keys:
                 batch = keys[:BATCH]
                 common.delete_many(batch)
@@ -767,10 +875,15 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
             return deleted, [], False, {"cursor": {"phase": phase, "counts": counts}}
         phase = phase_order[phase_order.index(phase) + 1]
 
+    if budget.expired():
+        return 0, [], False, {"cursor": {"phase": "finish", "counts": counts}}
+
     # 收尾：公开链接与收件箱 → users 辅助项 → AdminDeleteUser → 最后删除 REGISTRY 行
     owner_doc, _etag = common.get_json(common.publish_owner_key(owner), missing_ok=True)
     if isinstance(owner_doc, dict):
         for token in owner_doc.get("tokens") or []:
+            if budget.expired():
+                return 0, [], False, {"cursor": {"phase": "finish", "counts": counts}}
             value = token.get("token") if isinstance(token, dict) else token
             if value:
                 common.delete(common.publish_key(str(value)))
@@ -803,12 +916,287 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[i
     return 0, [], True, result
 
 
-def _export_zip(owner: str, note_ids: list[str], root_path: str) -> tuple[bytes, int]:
-    buffer = io.BytesIO()
-    total = 0
-    added: set[str] = set()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for note_id in note_ids:
+def _export_zip_prefix(owner: str, job_id: str) -> str:
+    return f"{common.export_prefix(owner)}{job_id}/_zip/"
+
+
+def _export_pending_key(prefix: str, seq: int) -> str:
+    return f"{prefix}pending-{seq:06d}.bin"
+
+
+def _export_batch_key(prefix: str, seq: int) -> str:
+    return f"{prefix}batch-{seq:06d}.json"
+
+
+def _export_assets_key(prefix: str, seq: int) -> str:
+    return f"{prefix}assets-{seq:06d}.json"
+
+
+def _zip_dos_datetime(when: float | None = None) -> tuple[int, int]:
+    local = time.localtime(when if when is not None else time.time())
+    year = max(int(local.tm_year), 1980)
+    dos_time = (int(local.tm_hour) << 11) | (int(local.tm_min) << 5) | (int(local.tm_sec) // 2)
+    dos_date = ((year - 1980) << 9) | (int(local.tm_mon) << 5) | int(local.tm_mday)
+    return dos_time, dos_date
+
+
+def _zip_local_entry(archive_path: str, data: bytes, offset: int, dos_time: int, dos_date: int) -> tuple[bytes, list[Any]]:
+    """构造 ZIP local file header + 文件名 + raw deflate 数据，返回字节与 central directory 元数据。"""
+    name_bytes = archive_path.encode("utf-8")
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    compressor = zlib.compressobj(level=zlib.Z_DEFAULT_COMPRESSION, method=zlib.DEFLATED, wbits=-15)
+    compressed = compressor.compress(data) + compressor.flush()
+    if (
+        len(compressed) > ZIP_MAX_UINT32
+        or len(data) > ZIP_MAX_UINT32
+        or offset + 30 + len(name_bytes) + len(compressed) > ZIP_MAX_UINT32
+    ):
+        raise RuntimeError("export_too_large")
+    header = struct.pack(
+        "<IHHHHHIIIHH",
+        0x04034B50,
+        20,
+        0x0800,
+        8,
+        dos_time,
+        dos_date,
+        crc,
+        len(compressed),
+        len(data),
+        len(name_bytes),
+        0,
+    )
+    entry = [archive_path, crc, len(compressed), len(data), offset, dos_time, dos_date]
+    return header + name_bytes + compressed, entry
+
+
+def _zip_central_entry(entry: Sequence[Any]) -> bytes:
+    archive_path, crc, csize, usize, offset, dos_time, dos_date = entry
+    name_bytes = str(archive_path).encode("utf-8")
+    return struct.pack(
+        "<IHHHHHHIIIHHHHHII",
+        0x02014B50,
+        20,
+        20,
+        0x0800,
+        8,
+        int(dos_time),
+        int(dos_date),
+        int(crc),
+        int(csize),
+        int(usize),
+        len(name_bytes),
+        0,
+        0,
+        0,
+        0,
+        0,
+        int(offset),
+    ) + name_bytes
+
+
+def _zip_eocd(entry_count: int, cd_size: int, cd_offset: int) -> bytes:
+    if entry_count > ZIP_MAX_ENTRIES or cd_size > ZIP_MAX_UINT32 or cd_offset > ZIP_MAX_UINT32:
+        raise RuntimeError("export_too_large")
+    return struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, entry_count, entry_count, cd_size, cd_offset, 0)
+
+
+def _export_note_ids(owner: str, scope: Mapping[str, Any]) -> list[str]:
+    note_ids = [str(value) for value in (scope.get("note_ids") or [])]
+    if not note_ids:
+        paths = [str(value) for value in (scope.get("paths") or []) if value]
+        recursive = bool(scope.get("recursive"))
+        prefix = common.notes_prefix(owner, paths[0] if paths else "")
+        for item in common.list_all(prefix):
+            if not item["key"].endswith(".md"):
+                continue
+            obj = common.get_object(item["key"], missing_ok=True)
+            if obj is None:
+                continue
+            frontmatter, _body = common.document_from_bytes(obj["body"])
+            category = str(frontmatter.get("category") or "")
+            matched = any(_under(category, path) if recursive else category == path for path in paths) if paths else (category == "" if not recursive else True)
+            if matched:
+                note_ids.append(str(frontmatter.get("note_id") or ""))
+    return [value for value in dict.fromkeys(note_ids) if value]
+
+
+def _export_finalize(
+    owner: str,
+    state: Mapping[str, Any],
+    bundle_key: str,
+    manifest_key: str,
+    zip_prefix: str,
+    tags: Mapping[str, str],
+    budget: _Budget,
+) -> tuple[int, list[str], bool, dict[str, Any]]:
+    if budget.expired():
+        return 0, [], False, {"cursor": dict(state)}
+    # 上次可能已完成 complete 但任务进度未写回：bundle 已存在时只需补写 manifest 与清理临时对象。
+    already_done = common.head(bundle_key) is not None
+    if not already_done:
+        upload_id = str(state.get("upload_id") or "")
+        seq = int(state.get("seq") or 0)
+        offset = int(state.get("offset") or 0)
+        parts = [[int(part[0]), str(part[1])] for part in (state.get("parts") or [])]
+
+        central = bytearray()
+        entry_count = 0
+        for number in range(1, seq + 1):
+            if budget.expired():
+                return 0, [], False, {"cursor": dict(state)}
+            meta, _etag = common.get_json(_export_batch_key(zip_prefix, number), missing_ok=True)
+            if not isinstance(meta, dict):
+                raise RuntimeError("export_batch_missing")
+            for entry in meta.get("entries") or []:
+                central.extend(_zip_central_entry(entry))
+                entry_count += 1
+        central_size = len(central)
+        if entry_count > ZIP_MAX_ENTRIES or offset > ZIP_MAX_UINT32 or central_size > ZIP_MAX_UINT32 or offset + central_size + 22 > ZIP_MAX_UINT32:
+            raise RuntimeError("export_too_large")
+        eocd = _zip_eocd(entry_count, central_size, offset)
+        pending = common.get_bytes(_export_pending_key(zip_prefix, seq), missing_ok=True) if seq > 0 else b""
+        payload = bytes(pending or b"") + bytes(central) + eocd
+        if budget.expired():
+            return 0, [], False, {"cursor": dict(state)}
+
+        try:
+            part_number = len(parts) + 1
+            part_response = common.s3().upload_part(
+                Bucket=common.bucket(),
+                Key=bundle_key,
+                UploadId=upload_id,
+                PartNumber=part_number,
+                Body=payload,
+            )
+            parts.append([part_number, str(part_response.get("ETag") or "")])
+            common.s3().complete_multipart_upload(
+                Bucket=common.bucket(),
+                Key=bundle_key,
+                UploadId=upload_id,
+                MultipartUpload={"Parts": [{"PartNumber": int(n), "ETag": str(e)} for n, e in parts]},
+            )
+        except Exception:
+            # 并发/重试场景下 bundle 已存在，按已完成继续写 manifest/清理。
+            if common.head(bundle_key) is None:
+                raise
+
+    manifest_entries = int(state.get("plan_len") or 0)
+    if manifest_entries <= 0:
+        plan_doc, _etag = common.get_json(f"{zip_prefix}plan.json", missing_ok=True)
+        if isinstance(plan_doc, list):
+            manifest_entries = len(plan_doc)
+    common.put_json(
+        manifest_key,
+        {
+            "schema_version": const.SCHEMA_VERSION,
+            "entries": manifest_entries,
+            "total_bytes": int(state.get("bytes") or 0),
+            "failed": 0,
+            "created_at": common.now_ms(),
+        },
+        tags=tags,
+        cache_control="private, no-store",
+    )
+    try:
+        leftover = [item["key"] for item in common.list_all(zip_prefix)]
+        if leftover:
+            common.delete_many(leftover)
+    except Exception:  # noqa: BLE001 - 临时对象由生命周期兜底清理
+        pass
+    return 0, [], True, {"exported": int(state.get("exported") or 0), "bytes": int(state.get("bytes") or 0)}
+
+
+def _job_export(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
+    state = dict(cursor) if isinstance(cursor, dict) else {}
+    job_id = str(job.get("job_id") or "")
+    scope = job.get("scope") or {}
+    bundle_key = common.export_bundle_key(owner, job_id)
+    manifest_key = common.export_manifest_key(owner, job_id)
+    zip_prefix = _export_zip_prefix(owner, job_id)
+    tags = {const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D}
+    upload_id = str(state.get("upload_id") or "")
+    try:
+        if str(state.get("phase") or "") == "finalize":
+            return _export_finalize(owner, state, bundle_key, manifest_key, zip_prefix, tags, budget)
+        if not upload_id:
+            if budget.expired():
+                return 0, [], False, {"cursor": state or None}
+            note_ids = _export_note_ids(owner, scope)
+            common.put_json(f"{zip_prefix}plan.json", note_ids, tags=tags, cache_control="private, no-store")
+            response = common.s3().create_multipart_upload(
+                Bucket=common.bucket(),
+                Key=bundle_key,
+                ContentType="application/zip",
+                CacheControl="private, no-store",
+                Tagging="&".join(f"{quote(str(k))}={quote(str(v))}" for k, v in tags.items()),
+            )
+            upload_id = str(response.get("UploadId") or "")
+            if not upload_id:
+                raise RuntimeError("export_upload_init_failed")
+            state = {
+                "phase": "pack",
+                "upload_id": upload_id,
+                "parts": [],
+                "offset": 0,
+                "seq": 0,
+                "index": 0,
+                "exported": 0,
+                "bytes": 0,
+                "assets_seq": 0,
+                "plan_len": len(note_ids),
+            }
+        else:
+            plan_doc, _etag = common.get_json(f"{zip_prefix}plan.json", missing_ok=True)
+            if isinstance(plan_doc, list):
+                note_ids = [str(value) for value in plan_doc]
+            else:
+                note_ids = _export_note_ids(owner, scope)
+                common.put_json(f"{zip_prefix}plan.json", note_ids, tags=tags, cache_control="private, no-store")
+            if budget.expired():
+                return 0, [], False, {"cursor": state}
+
+        root_path = str((scope.get("paths") or [""])[0] or "")
+        seq = int(state.get("seq") or 0)
+        index = int(state.get("index") or 0)
+        exported = int(state.get("exported") or 0)
+        total_bytes = int(state.get("bytes") or 0)
+        offset = int(state.get("offset") or 0)
+        parts = [[int(part[0]), str(part[1])] for part in (state.get("parts") or [])]
+        assets_seq = int(state.get("assets_seq") or 0)
+        pending = bytearray(common.get_bytes(_export_pending_key(zip_prefix, seq), missing_ok=True) or b"" if seq > 0 else b"")
+        added: set[str] = set()
+        if assets_seq > 0:
+            assets_doc, _etag = common.get_json(_export_assets_key(zip_prefix, assets_seq), missing_ok=True)
+            if isinstance(assets_doc, list):
+                added = {str(value) for value in assets_doc}
+        new_entries: list[list[Any]] = []
+        new_assets: list[str] = []
+        processed = 0
+        limit = min(len(note_ids), index + BATCH)
+        dos_time, dos_date = _zip_dos_datetime()
+
+        def flush_pending() -> None:
+            nonlocal pending
+            if len(pending) < ZIP_PART_SIZE:
+                return
+            part_number = len(parts) + 1
+            part_response = common.s3().upload_part(
+                Bucket=common.bucket(),
+                Key=bundle_key,
+                UploadId=upload_id,
+                PartNumber=part_number,
+                Body=bytes(pending),
+            )
+            parts.append([part_number, str(part_response.get("ETag") or "")])
+            pending = bytearray()
+
+        while index < limit:
+            if budget.expired():
+                break
+            note_id = note_ids[index]
+            index += 1
+            processed += 1
             note = common.get_note(owner, note_id)
             if note is None:
                 continue
@@ -831,50 +1219,64 @@ def _export_zip(owner: str, note_ids: list[str], root_path: str) -> tuple[bytes,
             slug = str(frontmatter.get("slug") or note_id)
             archive_path = f"{relative}/{slug}.md" if relative else f"{slug}.md"
             # 导出只写正文，不带 YAML Frontmatter。
-            archive.writestr(archive_path, content)
-            total += len(content)
+            data = content.encode("utf-8")
+            header_bytes, entry = _zip_local_entry(archive_path, data, offset, dos_time, dos_date)
+            pending.extend(header_bytes)
+            offset += len(header_bytes)
+            new_entries.append(entry)
+            total_bytes += len(data)
+            exported += 1
+            flush_pending()
             for zip_name, storage_key in files:
                 if zip_name in added or not storage_key:
                     continue
                 obj = common.get_object(storage_key, missing_ok=True)
                 if obj is None:
                     continue
-                archive.writestr(zip_name, obj["body"])
-                total += len(obj["body"])
+                asset_data = obj["body"]
+                header_bytes, entry = _zip_local_entry(zip_name, asset_data, offset, dos_time, dos_date)
+                pending.extend(header_bytes)
+                offset += len(header_bytes)
+                new_entries.append(entry)
+                total_bytes += len(asset_data)
                 added.add(zip_name)
-    return buffer.getvalue(), total
+                new_assets.append(zip_name)
+                flush_pending()
 
-
-def _job_export(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
-    scope = job.get("scope") or {}
-    note_ids = [str(value) for value in (scope.get("note_ids") or [])]
-    if not note_ids:
-        paths = [str(value) for value in (scope.get("paths") or []) if value]
-        recursive = bool(scope.get("recursive"))
-        prefix = common.notes_prefix(owner, paths[0] if paths else "")
-        for item in common.list_all(prefix):
-            if not item["key"].endswith(".md"):
-                continue
-            obj = common.get_object(item["key"], missing_ok=True)
-            if obj is None:
-                continue
-            frontmatter, _body = common.document_from_bytes(obj["body"])
-            category = str(frontmatter.get("category") or "")
-            matched = any(_under(category, path) if recursive else category == path for path in paths) if paths else (category == "" if not recursive else True)
-            if matched:
-                note_ids.append(str(frontmatter.get("note_id") or ""))
-    note_ids = [value for value in dict.fromkeys(note_ids) if value]
-    root_path = str((scope.get("paths") or [""])[0] or "")
-    bundle, size = _export_zip(owner, note_ids, root_path)
-    job_id = str(job.get("job_id") or "")
-    key = common.export_bundle_key(owner, job_id)
-    common.put_bytes(key, bundle, "application/zip", tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D}, cache_control="private, no-store")
-    common.put_json(
-        common.export_manifest_key(owner, job_id),
-        {"schema_version": const.SCHEMA_VERSION, "entries": len(note_ids), "total_bytes": size, "failed": 0, "created_at": common.now_ms()},
-        tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D},
-    )
-    return len(note_ids), [], True, {"exported": len(note_ids), "bytes": size}
+        if processed > 0:
+            new_seq = seq + 1
+            common.put_json(_export_batch_key(zip_prefix, new_seq), {"entries": new_entries, "assets": new_assets}, tags=tags, cache_control="private, no-store")
+            common.put_bytes(_export_pending_key(zip_prefix, new_seq), bytes(pending), "application/octet-stream", tags=tags, cache_control="private, no-store")
+            if new_assets:
+                common.put_json(_export_assets_key(zip_prefix, new_seq), sorted(added), tags=tags, cache_control="private, no-store")
+                assets_seq = new_seq
+            seq = new_seq
+        new_state = {
+            "phase": "finalize" if index >= len(note_ids) else "pack",
+            "upload_id": upload_id,
+            "parts": parts,
+            "offset": offset,
+            "seq": seq,
+            "index": index,
+            "exported": exported,
+            "bytes": total_bytes,
+            "assets_seq": assets_seq,
+            "plan_len": len(note_ids),
+        }
+        return processed, [], False, {"cursor": new_state, "exported": exported, "bytes": total_bytes}
+    except Exception:
+        if upload_id:
+            try:
+                common.s3().abort_multipart_upload(Bucket=common.bucket(), Key=bundle_key, UploadId=upload_id)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            leftover = [item["key"] for item in common.list_all(zip_prefix)]
+            if leftover:
+                common.delete_many(leftover)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -925,17 +1327,21 @@ def _note_share_counts(owner: str) -> dict[str, int]:
 
 
 def _rebuild_scan_batch(
-    owner: str, keys: list[str]
-) -> tuple[int, dict[str, list[str]], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int]:
+    owner: str, keys: list[str], budget: _Budget | None = None
+) -> tuple[int, dict[str, list[str]], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int, int]:
     refs_acc: dict[str, list[str]] = {}
     dirs_acc: dict[str, Any] = {}
     search_rows: list[dict[str, Any]] = []
     public_rows: list[dict[str, Any]] = []
     scanned = 0
     corrupt = 0
+    consumed = 0
     share_counts = _note_share_counts(owner)
     trash_prefix = common.user_key(owner, const.TRASH)
     for key in keys:
+        if budget is not None and budget.expired():
+            break
+        consumed += 1
         obj = common.get_object(key, missing_ok=True)
         if obj is None:
             continue
@@ -1002,7 +1408,7 @@ def _rebuild_scan_batch(
             if has_public_link:
                 public_rows.extend(common.search_postings_rows(note_id, "upsert", title, tags, body))
         scanned += 1
-    return scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt
+    return scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt, consumed
 
 
 def _rebuild_flush_batch(
@@ -1073,7 +1479,7 @@ def _rebuild_finalize_user(owner: str) -> None:
     )
 
 
-def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple[int, list[str], bool, dict[str, Any]]:
+def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
     cursor = cursor if isinstance(cursor, dict) else {}
     scope = job.get("scope") or {}
     users = cursor.get("users")
@@ -1092,7 +1498,13 @@ def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple
 
     result_extra: dict[str, Any] = {}
     if not cursor.get("counted"):
-        total = sum(len(_rebuild_note_keys(uuid)) for uuid in users)
+        if budget.expired():
+            return 0, [], False, {"cursor": cursor}
+        total = 0
+        for uuid in users:
+            if budget.expired():
+                return 0, [], False, {"cursor": cursor}
+            total += len(_rebuild_note_keys(uuid))
         updated = common.update_job_fields(job, {"total": total})
         if updated is None:
             raise _JobConflict()
@@ -1109,6 +1521,8 @@ def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple
     scanned_this_call = 0
     corrupt_this_call = 0
     while processed < BATCH and index < len(users):
+        if budget.expired():
+            break
         uuid = users[index]
         if key_cursor is None:
             _rebuild_reset_user(uuid)
@@ -1119,14 +1533,17 @@ def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any) -> tuple
             key_cursor = None
             continue
         batch = keys[: BATCH - processed]
-        scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt = _rebuild_scan_batch(uuid, batch)
-        _rebuild_flush_batch(uuid, refs_acc, dirs_acc, search_rows)
-        if public_rows:
-            common.write_public_search_segment(public_rows)
-        processed += len(batch)
-        scanned_this_call += scanned
-        corrupt_this_call += corrupt
-        key_cursor = batch[-1]
+        scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt, consumed = _rebuild_scan_batch(uuid, batch, budget)
+        if consumed:
+            _rebuild_flush_batch(uuid, refs_acc, dirs_acc, search_rows)
+            if public_rows:
+                common.write_public_search_segment(public_rows)
+            processed += consumed
+            scanned_this_call += scanned
+            corrupt_this_call += corrupt
+            key_cursor = batch[consumed - 1]
+        if consumed < len(batch):
+            break
 
     done = index >= len(users)
     previous = job.get("result") if isinstance(job.get("result"), dict) else {}
@@ -1236,8 +1653,9 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         _finalize(owner, job, [job_type], {"error": "unknown_job_type"})
         return {"ok": False}
 
+    budget = _Budget(context)
     try:
-        processed, failed, done, result = handlers[job_type](owner, job, job.get("cursor"))
+        processed, failed, done, result = handlers[job_type](owner, job, job.get("cursor"), budget)
     except _JobConflict:
         print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}, ensure_ascii=False))
         return {"ok": True, "conflict": True}
@@ -1273,7 +1691,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         total = max(total, int(result["total"]))
     all_failed = list(((job.get("error") or {}).get("failed_keys") or [])) + failed
     next_result: Any = job.get("result") or {}
-    if isinstance(result, dict) and result and any(key in result for key in ("purged", "scanned", "total")):
+    if isinstance(result, dict) and result and any(key in result for key in ("purged", "scanned", "total", "freed_bytes")):
         merged_result = dict(job.get("result") or {})
         merged_result.update(result)
         next_result = merged_result
@@ -1289,7 +1707,11 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         fields["error"] = {"code": "JOB_PARTIAL", "message": "部分对象处理失败", "failed_keys": all_failed[:MAX_FAILED_KEYS]}
     updated = common.update_job_fields(job, fields)
     if updated is None:
-        print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}, ensure_ascii=False))
+        conflict_line: dict[str, Any] = {"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}
+        if budget.yielded:
+            conflict_line.update(common.metric_fields({"JobsRunTimeoutStop": 1}))
+            conflict_line["timeout_stop"] = True
+        print(json.dumps(conflict_line, ensure_ascii=False))
         return {"ok": True, "conflict": True}
 
     final_counts: dict[str, int] = {}
@@ -1315,24 +1737,23 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                     print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_delete_failed", "error": type(exc).__name__}, ensure_ascii=False))
 
     elapsed = int((time.perf_counter() - started) * 1000)
-    print(
-        json.dumps(
-            {
-                "level": "INFO",
-                "route_key": f"job:{job_type}",
-                "status": "batch_done" if not done else ("partial" if all_failed else "done"),
-                "job_id": job_id,
-                "job_type": job_type,
-                "user_uuid": owner[:8],
-                "items": processed,
-                "failed": len(failed),
-                "progress": progress,
-                "total": total,
-                "ms": elapsed,
-                "reason": reason,
-                **final_counts,
-            },
-            ensure_ascii=False,
-        )
-    )
+    log_line: dict[str, Any] = {
+        "level": "INFO",
+        "route_key": f"job:{job_type}",
+        "status": "batch_done" if not done else ("partial" if all_failed else "done"),
+        "job_id": job_id,
+        "job_type": job_type,
+        "user_uuid": owner[:8],
+        "items": processed,
+        "failed": len(failed),
+        "progress": progress,
+        "total": total,
+        "ms": elapsed,
+        "reason": reason,
+        **final_counts,
+    }
+    if budget.yielded:
+        log_line["timeout_stop"] = True
+        log_line.update(common.metric_fields({"JobsRunTimeoutStop": 1}))
+    print(json.dumps(log_line, ensure_ascii=False))
     return {"ok": True}

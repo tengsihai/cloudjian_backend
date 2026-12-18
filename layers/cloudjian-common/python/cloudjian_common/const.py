@@ -232,7 +232,6 @@ ERRORS: dict[str, tuple[int, str]] = {
     "SHARE_TARGET_INVALID": (400, "共享目标不合法"),
     "SHARE_ID_INVALID": (400, "共享 ID 不合法"),
     "SHARE_NOT_FOUND": (404, "共享不存在"),
-    "SHARE_INBOX_CONFLICT": (409, "共享写入冲突，请重试"),
     "SHARE_CANDIDATE_INVALID": (400, "搜索关键词不合法"),
     "USER_QUERY_INVALID": (400, "搜索关键词不合法"),
     # 图床

@@ -747,7 +747,7 @@ def export_prefix(user_uuid: str) -> str:
 
 
 def lock_key(job_type: str, scope: str | None = None) -> str:
-    if job_type == "purge_note" or job_type == "purge_notes" or job_type == "purge_dir" or job_type == "purge_all":
+    if job_type == "purge_note" or job_type == "purge_notes" or job_type == "purge_dir":
         return "trash_ops"
     if job_type == "restore_dir":
         return "trash_ops"
@@ -2272,7 +2272,7 @@ def note_job_conflict(owner_uuid: str, note_id: str) -> dict[str, Any] | None:
     if purge:
         job = purge.get("job") or {}
         note_ids = ((job.get("scope") or {}).get("note_ids") or [])
-        if note_id in note_ids or job.get("type") in ("purge_all", "purge_dir"):
+        if note_id in note_ids or job.get("type") == "purge_dir":
             return purge
         if job.get("type") in ("purge_note", "purge_notes"):
             return purge

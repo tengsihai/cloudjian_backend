@@ -69,7 +69,6 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_ASSET_BYTES = 10 * 1024 * 1024
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_ASSET_BATCH = 50
-MAX_PURGE_BATCH = 200
 MAX_VERSIONS = 50
 MAX_SLUG_RETRIES = 10
 MAX_LIST_PREFIX = 1000
@@ -107,7 +106,7 @@ TAG_RETENTION_1D = "1d"
 # ---------------------------------------------------------------------------
 # 任务
 # ---------------------------------------------------------------------------
-PURGE_JOB_TYPES = ("purge_note", "purge_notes", "purge_dir", "purge_all")
+PURGE_JOB_TYPES = ("purge_note", "purge_notes", "purge_dir")
 JOB_BATCH_SIZE = 100
 LOCK_TTL_SEC = 900
 JOB_STATUS_RUNNING = "running"
@@ -201,8 +200,6 @@ ERRORS: dict[str, tuple[int, str]] = {
     "TRASH_PARAM_INVALID": (400, "参数不合法"),
     "TRASH_PATH_NOT_FOUND": (404, "回收站路径不存在"),
     "TRASH_PURGE_SCOPE_INVALID": (400, "删除范围参数不合法"),
-    "TRASH_BATCH_EMPTY": (400, "未选择要删除的笔记"),
-    "TRASH_BATCH_TOO_LARGE": (400, "单次删除超过上限（≤200 篇）"),
     "TRASH_FORBIDDEN": (403, "没有删除权限"),
     "TRASH_ITEM_NOT_FOUND": (404, "目标不在回收站"),
     "TRASH_PURGE_FAILED": (500, "彻底删除失败"),

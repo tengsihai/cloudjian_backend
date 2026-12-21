@@ -158,7 +158,7 @@ USER_STATUS_DELETING = "deleting"
 PROFILE_DEFAULTS = {
     "ui_lang": "zh-CN",
     "nickname": None,
-    "tz": "Asia/Tokyo",
+    "tz": "Asia/Shanghai",
     "theme": "system",
     "editor_mode": "wysiwyg",
     "list_sort": "updated",

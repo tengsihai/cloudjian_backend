@@ -18,6 +18,7 @@ from cloudjian_common import common, const, ddb, ddb_domains as ddbx
 BATCH = const.JOB_BATCH_SIZE
 MAX_FAILED_KEYS = 200
 MAX_ATTEMPTS = 2
+MAX_RUN_RETRIES = 2
 TIMEOUT_RESERVE_MS = 30_000
 ZIP_PART_SIZE = 8 * 1024 * 1024
 ZIP_MAX_UINT32 = 0xFFFFFFFF
@@ -1497,6 +1498,64 @@ def _finalize(owner: str, job: dict[str, Any], failed_keys: list[str], result: d
     return True
 
 
+def _retry_or_fail(owner: str, job: dict[str, Any], job_type: str, job_id: str, exc: Exception) -> dict[str, Any]:
+    """运行级异常：前 2 次以 continue 重投，第 3 次置 failed 并保留已有失败清单。"""
+    existing_error = job.get("error") if isinstance(job.get("error"), dict) else {}
+    failed_keys = [str(value) for value in (existing_error.get("failed_keys") or []) if value]
+    attempts = int(job.get("attempts") or 0) + 1
+    invoke_error = ""
+    if attempts <= MAX_RUN_RETRIES:
+        updated = common.update_job_fields(job, {"attempts": attempts})
+        if updated is None:
+            print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}, ensure_ascii=False))
+            return {"ok": True, "conflict": True}
+        try:
+            common.invoke_job_worker(job_id, "continue", owner)
+        except Exception as invoke_exc:  # noqa: BLE001 - 重投失败直接置 failed
+            job = updated
+            invoke_error = type(invoke_exc).__name__
+        else:
+            print(
+                json.dumps(
+                    {
+                        "level": "WARN",
+                        "route_key": f"job:{job_type}",
+                        "job_id": job_id,
+                        "reason": type(exc).__name__,
+                        "attempts": attempts,
+                        "retrying": True,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return {"ok": True}
+    updated = common.update_job_fields(
+        job,
+        {
+            "status": const.JOB_STATUS_FAILED,
+            "attempts": attempts,
+            "error": {"code": "JOB_FAILED", "message": "任务执行失败", "failed_keys": failed_keys[:MAX_FAILED_KEYS]},
+        },
+    )
+    if updated is not None:
+        lock_value = _job_lock_value(job, owner)
+        if lock_value:
+            common.release_lock(owner, lock_value, job_id)
+    error_line: dict[str, Any] = {
+        "level": "ERROR",
+        "route_key": f"job:{job_type}",
+        "job_id": job_id,
+        "reason": type(exc).__name__,
+        "attempts": attempts,
+        "failed_keys": len(failed_keys),
+        "conflict": updated is None,
+    }
+    if invoke_error:
+        error_line["invoke_error"] = invoke_error
+    print(json.dumps(error_line, ensure_ascii=False))
+    return {"ok": False}
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.perf_counter()
     job_id = str(event.get("job_id") or "")
@@ -1513,7 +1572,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     job = common.get_job(owner, job_id)
     if not job:
         return {"ok": False}
-    if job.get("status") in (const.JOB_STATUS_DONE, const.JOB_STATUS_FAILED):
+    if job.get("status") in (const.JOB_STATUS_DONE, const.JOB_STATUS_FAILED, const.JOB_STATUS_PARTIAL):
         return {"ok": True}
     if int(job.get("expires_at") or 0) and int(job.get("expires_at") or 0) < common.now_ms():
         return {"ok": False}
@@ -1541,30 +1600,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}, ensure_ascii=False))
         return {"ok": True, "conflict": True}
     except Exception as exc:  # noqa: BLE001
-        updated = common.update_job_fields(
-            job,
-            {
-                "status": const.JOB_STATUS_FAILED,
-                "error": {"code": "JOB_FAILED", "message": "任务执行失败", "failed_keys": []},
-            },
-        )
-        if updated is not None:
-            lock_value = _job_lock_value(job, owner)
-            if lock_value:
-                common.release_lock(owner, lock_value, job_id)
-        print(
-            json.dumps(
-                {
-                    "level": "ERROR",
-                    "route_key": f"job:{job_type}",
-                    "job_id": job_id,
-                    "reason": type(exc).__name__,
-                    "conflict": updated is None,
-                },
-                ensure_ascii=False,
-            )
-        )
-        return {"ok": False}
+        return _retry_or_fail(owner, job, job_type, job_id, exc)
 
     progress = int(job.get("progress") or 0) + processed
     total = max(int(job.get("total") or 0), progress)
@@ -1583,6 +1619,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         "total": total,
         "cursor": result.get("cursor") if isinstance(result, dict) else job.get("cursor"),
         "result": next_result,
+        "attempts": 0,
     }
     if failed:
         fields["error"] = {"code": "JOB_PARTIAL", "message": "部分对象处理失败", "failed_keys": all_failed[:MAX_FAILED_KEYS]}
@@ -1599,8 +1636,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if not done:
         try:
             common.invoke_job_worker(job_id, "continue", owner)
-        except Exception:  # noqa: BLE001 - 交给平台重试/下次调度
-            pass
+        except Exception as exc:  # noqa: BLE001 - 续跑投递失败进入运行级异常重试
+            return _retry_or_fail(owner, updated, job_type, job_id, exc)
     else:
         final_result = updated.get("result") or {}
         if isinstance(result, dict):

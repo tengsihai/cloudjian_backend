@@ -71,9 +71,7 @@
       "auth": "JWT",
       "job_types": [
         "purge_note",
-        "purge_notes",
-        "purge_dir",
-        "purge_all"
+        "purge_dir"
       ],
       "worker": false
     },

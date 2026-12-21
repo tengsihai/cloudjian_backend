@@ -673,7 +673,7 @@ def _purge_note_ids(owner: str, job: Mapping[str, Any]) -> list[str]:
             continue
         frontmatter, _body = common.document_from_bytes(obj["body"])
         category = str(frontmatter.get("original_category") or "")
-        if kind == "all" or any(_under(category, path) for path in paths):
+        if any(_under(category, path) for path in paths):
             result.append(str(frontmatter.get("note_id") or item["key"].rsplit("/", 1)[-1][:-3]))
     return result
 
@@ -775,9 +775,7 @@ def _revoke_shares_for_purge(owner: str, job: Mapping[str, Any]) -> int:
         if record.get("status") != const.TARGET_ACTIVE:
             continue
         should_revoke = False
-        if kind == "all":
-            should_revoke = True
-        elif record.get("target_type") == "note":
+        if record.get("target_type") == "note":
             target_note_id = str(record.get("target_note_id") or "")
             if target_note_id in note_ids:
                 should_revoke = True
@@ -831,9 +829,7 @@ def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget)
             return processed, failed, False, result
         scope = job.get("scope") or {}
         paths = [str(value) for value in (scope.get("paths") or []) if value]
-        if scope.get("kind") == "all":
-            ddbx.delete_trashed_dirs(owner)
-        elif paths:
+        if paths:
             for value in ddbx.query_trashed_dirs(owner):
                 dir_path = str(value.get("path") or "")
                 if dir_path and any(_under(dir_path, path) for path in paths):
@@ -1676,7 +1672,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         "purge_note": _job_purge,
         "purge_notes": _job_purge,
         "purge_dir": _job_purge,
-        "purge_all": _job_purge,
         "delete_user": _job_delete_user,
         "export_dir": _job_export,
         "rebuild_index": _job_rebuild_index,

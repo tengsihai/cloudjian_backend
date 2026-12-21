@@ -21,7 +21,7 @@ ROUTES = [
     ("cloudjian-post-notes_move", "cloudjian-notes-move-api", "POST /notes/{note_id}/move", "JWT", []),
     ("cloudjian-post-notes_copy", "cloudjian-notes-copy-api", "POST /notes/{note_id}/copy", "JWT", []),
     ("cloudjian-get-trash_list", "cloudjian-trash-list-api", "GET /trash", "JWT", []),
-    ("cloudjian-post-trash_purge", "cloudjian-trash-purge-api", "POST /trash/purge", "JWT", ["purge_note", "purge_notes", "purge_dir", "purge_all"]),
+    ("cloudjian-post-trash_purge", "cloudjian-trash-purge-api", "POST /trash/purge", "JWT", ["purge_note", "purge_dir"]),
     ("cloudjian-post-notes_public_link", "cloudjian-notes-public-link-api", "POST /notes/{note_id}/public-link", "JWT", []),
     ("cloudjian-get-public_note_get", "cloudjian-public-note-get-api", "GET /public/notes/{public_token}", "NONE", []),
     ("cloudjian-get-versions_list", "cloudjian-versions-list-api", "GET /notes/{note_id}/versions", "JWT", []),

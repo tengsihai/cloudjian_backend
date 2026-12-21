@@ -76,6 +76,7 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
             {
                 "path": note_path,
                 "name": f"{slug}.md",
+                "icon": None,
                 # 树节点显示标题；path / name 仍是文件名，标题改名不改变路径
                 "title": str(row.get("title") or ""),
                 "type": "note",
@@ -140,6 +141,8 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
 
         if record.get("target_type") == "dir" and target_dir:
             root_name = target_dir.rsplit("/", 1)[-1]
+            root_meta, _ = common.dir_meta(owner_uuid, target_dir)
+            root_icon = root_meta.get("icon") if root_meta else None
             # 根节点的 has_children：owner 树里是否存在更深条目
             deeper = False
             rows = common.read_index_rows(owner_uuid, missing_ok=True)
@@ -164,6 +167,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     "owner_name": owner_name,
                     "level": level,
                     "name": root_name,
+                    "icon": root_icon,
                     "title": None,
                     "type": "dir",
                     "note_id": None,
@@ -196,6 +200,7 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     "owner_name": owner_name,
                     "level": level,
                     "name": f"{slug}.md",
+                    "icon": None,
                     "title": str(frontmatter.get("title") or ""),
                     "type": "note",
                     "note_id": note_id,

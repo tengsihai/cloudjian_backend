@@ -100,6 +100,13 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     )
     frontmatter["slug"] = actual_slug
 
+    asset_ids = common.asset_placeholders(source_body)
+    try:
+        common.merge_note_asset_refs(owner_uuid, note_id, asset_ids)
+    except Exception as exc:  # noqa: BLE001 - 引用索引失败时回滚新对象
+        common.delete(key, missing_ok=True)
+        raise common.ApiError(500, "INTERNAL_ERROR") from exc
+
     if not common.create_index_row(
         owner_uuid,
         common.note_index_row(

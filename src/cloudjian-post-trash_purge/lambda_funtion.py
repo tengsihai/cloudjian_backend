@@ -47,74 +47,43 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     user_uuid = caller["user_uuid"]
     body = common.parse_json_body(event, required=True, code="TRASH_PURGE_SCOPE_INVALID")
     scope = body.get("scope")
-    if scope not in ("note", "notes", "dir", "all"):
+    if scope not in ("note", "dir"):
         raise common.ApiError(400, "TRASH_PURGE_SCOPE_INVALID")
 
-    note_ids_raw = body.get("note_ids")
-    category_path = ""
-    rejected: list[dict[str, str]] = []
     accepted_notes = 0
     accepted_dirs = 0
     target_note_ids: list[str] = []
     target_paths: list[str] = []
 
-    trash_notes = _trash_notes(user_uuid)
-    trash_by_id = {row["note_id"]: row for row in trash_notes}
-    dirs_map = _trash_dirs(user_uuid)
-
-    if scope in ("note", "notes"):
-        if not isinstance(note_ids_raw, list):
+    if scope == "note":
+        note_ids_raw = body.get("note_ids")
+        if not isinstance(note_ids_raw, list) or len(note_ids_raw) != 1:
             raise common.ApiError(400, "TRASH_PURGE_SCOPE_INVALID")
-        if scope == "note" and len(note_ids_raw) != 1:
-            raise common.ApiError(400, "TRASH_PURGE_SCOPE_INVALID")
-        if scope == "notes":
-            if body.get("ack") is not True:
-                raise common.ApiError(400, "TRASH_PURGE_SCOPE_INVALID")
-            if not note_ids_raw:
-                raise common.ApiError(400, "TRASH_BATCH_EMPTY")
-            if len(note_ids_raw) > const.MAX_PURGE_BATCH:
-                raise common.ApiError(400, "TRASH_BATCH_TOO_LARGE")
-        deduped: list[str] = []
-        for value in note_ids_raw:
-            if not common.is_ulid(value):
-                rejected.append({"note_id": str(value), "code": "TRASH_ITEM_NOT_FOUND"})
-                continue
-            note_id = str(value).upper()
-            if note_id in deduped:
-                continue
-            deduped.append(note_id)
-            if note_id not in trash_by_id:
-                rejected.append({"note_id": note_id, "code": "TRASH_ITEM_NOT_FOUND"})
-                continue
-            target_note_ids.append(note_id)
-            accepted_notes += 1
-        if not target_note_ids:
+        value = note_ids_raw[0]
+        if not common.is_ulid(value):
             raise common.ApiError(404, "TRASH_ITEM_NOT_FOUND")
-    elif scope == "dir":
+        note_id = str(value).upper()
+        trash_ids = {row["note_id"] for row in _trash_notes(user_uuid)}
+        if note_id not in trash_ids:
+            raise common.ApiError(404, "TRASH_ITEM_NOT_FOUND")
+        target_note_ids = [note_id]
+        accepted_notes = 1
+    else:  # dir
         category_path = common.validate_category_path(body.get("category_path"), code="DIR_PATH_INVALID")
         if not category_path:
             raise common.ApiError(400, "TRASH_PURGE_SCOPE_INVALID")
-        if category_path not in dirs_map:
+        if category_path not in _trash_dirs(user_uuid):
             raise common.ApiError(404, "TRASH_ITEM_NOT_FOUND")
         target_paths = [category_path]
         accepted_dirs = 1
-        accepted_notes = sum(1 for row in trash_notes if _under(row["category"], category_path))
-    else:  # all
-        if body.get("confirm") != "EMPTY_ALL":
-            raise common.ApiError(400, "TRASH_PURGE_SCOPE_INVALID")
-        target_note_ids = [row["note_id"] for row in trash_notes]
-        target_paths = [str(value.get("path")) for value in dirs_map.values() if isinstance(value, dict) and value.get("path")]
-        accepted_notes = len(target_note_ids)
-        accepted_dirs = len(target_paths)
-        if accepted_notes == 0 and accepted_dirs == 0:
-            raise common.ApiError(404, "TRASH_ITEM_NOT_FOUND")
+        accepted_notes = sum(1 for row in _trash_notes(user_uuid) if _under(row["category"], category_path))
 
-    job_type = {"note": "purge_note", "notes": "purge_notes", "dir": "purge_dir", "all": "purge_all"}[scope]
+    job_type = {"note": "purge_note", "dir": "purge_dir"}[scope]
     total = accepted_notes + accepted_dirs
     job = common.create_job(
         user_uuid,
         job_type,
-        {"kind": "notes" if scope in ("note", "notes") else ("dir" if scope == "dir" else "all"), "note_ids": target_note_ids, "paths": target_paths},
+        {"kind": "notes" if scope == "note" else "dir", "note_ids": target_note_ids, "paths": target_paths},
         total,
         result={"purged": 0, "freed_bytes": 0},
     )
@@ -135,14 +104,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         event,
         scope=scope,
         accepted=accepted_notes,
-        rejected=len(rejected),
         job_id=job_id,
     )
     return common.ok(
         {
             "job_id": job_id,
             "accepted": {"notes": accepted_notes, "dirs": accepted_dirs},
-            "rejected": rejected,
         },
         status=202,
     )

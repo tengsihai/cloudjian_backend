@@ -2368,6 +2368,50 @@ def ref_note_ids(owner_uuid: str, asset_id: str, refs: Mapping[str, Any] | None 
     return [str(v) for v in value] if isinstance(value, list) else []
 
 
+def merge_note_asset_refs(
+    owner_uuid: str,
+    note_id: str,
+    asset_ids: Iterable[str],
+    max_attempts: int = 3,
+) -> None:
+    """把 note_id 合并进 assets/_refs.msgpack 的 asset 引用列表（条件写 + 冲突重试）。"""
+    wanted = list(dict.fromkeys(str(value).upper() for value in asset_ids if value))
+    if not wanted:
+        return
+    key = refs_key(owner_uuid)
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        value, etag = get_doc(key, missing_ok=True)
+        if isinstance(value, dict) and isinstance(value.get("refs"), dict):
+            doc = dict(value)
+            refs = dict(doc["refs"])
+        else:
+            doc = {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "refs": {}}
+            refs = {}
+        changed = False
+        for asset_id in wanted:
+            raw = refs.get(asset_id)
+            ids = [str(v) for v in raw] if isinstance(raw, list) else []
+            if note_id not in ids:
+                ids.append(note_id)
+                refs[asset_id] = ids
+                changed = True
+        if not changed:
+            return
+        doc["refs"] = refs
+        doc["updated_at"] = now_ms()
+        try:
+            if etag:
+                put_doc(key, doc, if_match=etag)
+            else:
+                put_doc(key, doc, if_none_match=True)
+            return
+        except S3Conflict:
+            if attempt + 1 >= attempts:
+                raise
+    raise S3Conflict(key)
+
+
 # 公开图片在正文里直接是 CDN 地址：/users/{uuid}/assets/public/{note_id}/{asset_id}/{filename}
 _ASSET_CDN_RE = re.compile(r"/assets/(?:public|private)/[^/\s\"')]+/([0-9A-HJKMNP-TV-Z]{26})/")
 # 完整 CDN URL（不含 #width= 等片段后缀），用于把正文里的 CDN 引用重写为目标地址

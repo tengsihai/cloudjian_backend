@@ -106,7 +106,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             frontmatter["slug"] = used_slug
             document = common.render_document(frontmatter, content)
     if etag is None:
-        raise common.ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code="SLUG_EXHAUSTED")
+        raise common.ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code=const.LOG_CODE_SLUG_EXHAUSTED)
 
     common.put_note_map(
         owner_uuid,

@@ -30,7 +30,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if "/" not in content_type or any(ch in content_type for ch in "\r\n"):
         content_type = "application/octet-stream"
     size = body.get("size")
-    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
         raise common.ApiError(400, "FILE_PARAM_INVALID")
     if size > const.MAX_FILE_BYTES:
         raise common.ApiError(413, "FILE_TOO_LARGE")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Mapping
 
 from cloudjian_common import common, const
@@ -39,21 +40,40 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     refs_doc = common.read_refs(owner_uuid)
     all_refs = refs_doc.get("refs") or {}
     now = common.now_ms()
-    items: list[dict[str, Any]] = []
-    failed: list[dict[str, str]] = []
     seen: set[str] = set()
+    slots: list[tuple[str, str | None]] = []
+    ordered: list[str] = []
     for raw_asset_id in asset_ids_raw:
         if not common.is_ulid(raw_asset_id):
-            failed.append({"asset_id": str(raw_asset_id), "code": "ASSET_NOT_FOUND"})
+            slots.append((str(raw_asset_id), "ASSET_NOT_FOUND"))
             continue
         asset_id = str(raw_asset_id).upper()
         if asset_id in seen:
             continue
         seen.add(asset_id)
         if note_id not in (all_refs.get(asset_id) or []):
-            failed.append({"asset_id": asset_id, "code": "ASSET_FORBIDDEN"})
+            slots.append((asset_id, "ASSET_FORBIDDEN"))
             continue
+        slots.append((asset_id, None))
+        ordered.append(asset_id)
+
+    def _read_meta(asset_id: str) -> Any:
         meta, _etag = common.asset_meta(owner_uuid, asset_id)
+        return meta
+
+    metas: dict[str, Any] = {}
+    if ordered:
+        with ThreadPoolExecutor(max_workers=min(8, len(ordered))) as pool:
+            for asset_id, meta in zip(ordered, pool.map(_read_meta, ordered)):
+                metas[asset_id] = meta
+
+    items: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    for asset_id, fixed_error in slots:
+        if fixed_error:
+            failed.append({"asset_id": asset_id, "code": fixed_error})
+            continue
+        meta = metas.get(asset_id)
         if not meta or meta.get("state") != "active":
             failed.append({"asset_id": asset_id, "code": "ASSET_NOT_FOUND"})
             continue

@@ -15,7 +15,7 @@
 | 函数名 | `cloudjian-<域>-<动作>-api`，别名固定 `live` |
 | 成功信封 | `{"statuscode": 200, "body": {…}}` |
 | 失败信封 | `{"statuscode": 412, "error_message": "…"}`（HTTP 状态与 `statuscode` 一致） |
-| 日志 | 每次调用一行 JSON（成功也写），字段见 `docs/backend/共同设计/03-命名与日志规范.md` |
+| 日志 | 每次调用一行 JSON（成功也写），字段见 `cloudjian_docs/backend/共同设计/03-命名与日志规范.md` |
 | 条件写 | 单资源响应带 `ETag`；写请求读 `If-Match`，缺失 400、不匹配 412 |
 | 共享代码 | 3 个 Layer；函数包内只放本路由的 `lambda_funtion.py`（PDF 渲染为 `index.mjs`） |
 | 运行时 | Python 3.14（x86_64）；`cloudjian-pdf-render-api` 为 Node.js 22；`cloudjian-pdf` 层只挂渲染函数 |
@@ -45,7 +45,7 @@ cloudjian_backend/
 
 ## 函数清单
 
-55 个函数见 `routes.json`，编号与 `docs/backend/功能设计/00-功能设计文档清单.md` 一致：
+55 个函数见 `routes.json`，编号与 `cloudjian_docs/backend/功能设计/00-功能设计文档清单.md` 一致：
 
 | 类型 | 数量 | 说明 |
 |-|-|-|
@@ -78,7 +78,7 @@ cloudjian_backend/
 | `/cloudjian/api-id` | `ApiId`：已有 HTTP API（网关基础配置在 infra） |
 | `/cloudjian/jwt-authorizer-id` | `JwtAuthorizerId`：JWT 授权器 ID |
 | `/cloudjian/lambda-exec-role-arn` | `LambdaRoleArn`：业务函数执行角色 |
-| `/cloudjian/maintenance-role-arn` | `MaintenanceRoleArn`：`cloudjian-maintenance-api` 专用角色（只读元数据 + 只写收件箱） |
+| `/cloudjian/maintenance-role-arn` | `MaintenanceRoleArn`：`cloudjian-maintenance-api` 专用角色（只读网关/Lambda 元数据与业务数据；写搜索索引合并产物、任务与锁、修复 shares/jobs TTL；可调用 jobs-run；不写笔记、图片与共享收件箱） |
 | `/cloudjian/lambda-alias` | `LambdaAlias`：别名，固定 `live` |
 | `/cloudjian/dynamodb-notes-table` | `NotesTable`：笔记元数据表 |
 | `/cloudjian/dynamodb-dirs-table` | `DirsTable`：笔记本元数据表 |
@@ -115,16 +115,16 @@ sam build
 
 分支模型：`feat/*` → PR 到 `release`（合并即上线）→ PR `release` → `main`（只归档）。禁止直推 `release`，`deploy.yml` 会拒绝未关联已合并 PR 的 commit。
 
-1. PR 阶段 `ci.yml`：生成物一致性检查（`template.yaml` / `routes.json` / `contract_manifest.py`）→ `compileall` → 构建 3 个 Layer → `sam validate --lint` → `sam build`（不带 AWS 凭证）；同时改动 `layers/` 与 `src/` 会提示分 PR（Layer 升级与功能改动解耦，见 `docs/backend/共同设计/04-Layer设计.md §5`）。
+1. PR 阶段 `ci.yml`：生成物一致性检查（`template.yaml` / `routes.json` / `contract_manifest.py`）→ `compileall` → 构建 3 个 Layer → `sam validate --lint` → `sam build`（不带 AWS 凭证）；同时改动 `layers/` 与 `src/` 会提示分 PR（Layer 升级与功能改动解耦，见 `cloudjian_docs/backend/共同设计/04-Layer设计.md §5`）。
 2. 合并 `release` 后 `deploy.yml`：校验 commit 来自已合并 PR → OIDC 取临时凭证 → 从 SSM 读部署契约 → 构建 Layer → `sam validate` / `sam build` / `sam deploy`（栈名 `cloudjian-backend`）→ 发布后校验每个函数的 `live` 别名指向最新已发布版本、日志保留 30 天 → 写 `/cloudjian/release/backend`；部署失败时 `publish-failed` job 写 `cloudjian/PublishFailed=1`。
-3. 本地禁止 `sam deploy`；仓库与流水线不写死账号、桶名、域名、ARN（契约见 `docs/infra/05-SSM参数总线.md`）。
+3. 本地禁止 `sam deploy`；仓库与流水线不写死账号、桶名、域名、ARN（契约见 `cloudjian_docs/infra/05-SSM参数总线.md`）。
 4. 上线顺序：**infra 先发布**（SSM 参数就绪）→ backend → frontend。回滚：revert 对应 PR 并重新合入 `release`。
 
 ## 新增一个接口
 
-1. 先改文档：`docs/共同文档/04-接口文档.md` 与 `docs/backend/共同设计/02-Lambda与API-Gateway映射.md`（路由、字段、错误码），文档 PR 合并后再改代码；
+1. 先改文档：`cloudjian_docs/共同文档/04-接口文档.md` 与 `cloudjian_docs/backend/共同设计/02-Lambda与API-Gateway映射.md`（路由、字段、错误码），文档 PR 合并后再改代码；
 2. 在 `scripts/generate_template.py` 的 `ROUTES` 表登记函数名、RouteKey、授权方式、`job_types`；
 3. 新建 `src/cloudjian-<method>-<action>/lambda_funtion.py`；
 4. 运行 `python scripts/generate_template.py`；
-5. 生成器会同步更新 `src/cloudjian-maintenance/contract_manifest.py`（`weekly_contract` 周检用，禁止手改）；CI 校验生成物一致。另行同步 `cloudjian_infra/scripts/verify_routes_live.sh` 与 `docs/infra/02-网关基础配置与路由规则.md` 的路由清单；
+5. 生成器会同步更新 `src/cloudjian-maintenance/contract_manifest.py`（`weekly_contract` 周检用，禁止手改）；CI 校验生成物一致。另行同步 `cloudjian_infra/scripts/verify_routes_live.sh` 与 `cloudjian_docs/infra/02-网关基础配置与路由规则.md` 的路由清单；
 6. 提 PR；合并 `release` 即发布。

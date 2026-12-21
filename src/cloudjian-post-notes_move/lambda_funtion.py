@@ -34,7 +34,7 @@ def _write_new_object(
         except common.S3Conflict:
             if attempt == 0:
                 used_slug = common.ensure_unique_slug(owner_uuid, category_path, title)
-    raise common.ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code="SLUG_EXHAUSTED")
+    raise common.ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code=const.LOG_CODE_SLUG_EXHAUSTED)
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:

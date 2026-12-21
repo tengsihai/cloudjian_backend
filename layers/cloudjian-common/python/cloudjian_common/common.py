@@ -197,21 +197,21 @@ _cognito_client: Any = None
 def bucket() -> str:
     value = os.environ.get(const.ENV_DATA_BUCKET)
     if not value:
-        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_CONFIG_MISSING)
     return value
 
 
 def cdn_domain() -> str:
     value = os.environ.get(const.ENV_CDN_DOMAIN)
     if not value:
-        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_CONFIG_MISSING)
     return value.rstrip("/")
 
 
 def user_pool_id() -> str:
     value = os.environ.get(const.ENV_USER_POOL_ID)
     if not value:
-        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_CONFIG_MISSING)
     return value
 
 
@@ -222,21 +222,21 @@ def lambda_alias() -> str:
 def jobs_worker_function() -> str:
     value = os.environ.get(const.ENV_JOBS_WORKER_FUNCTION)
     if not value:
-        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_CONFIG_MISSING)
     return value
 
 
 def pdf_worker_function() -> str:
     value = os.environ.get(const.ENV_PDF_WORKER_FUNCTION)
     if not value:
-        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_CONFIG_MISSING)
     return value
 
 
 def pdf_render_function() -> str:
     value = os.environ.get(const.ENV_PDF_RENDER_FUNCTION)
     if not value:
-        raise ApiError(500, "INTERNAL_ERROR", log_code="CONFIG_MISSING")
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_CONFIG_MISSING)
     return value
 
 
@@ -837,7 +837,7 @@ def get_json(key: str, missing_ok: bool = False) -> tuple[Any, str | None] | tup
     try:
         value = json.loads(obj["body"].decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED") from exc
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_INDEX_DAMAGED) from exc
     return value, obj["etag"]
 
 
@@ -906,7 +906,7 @@ def unpack_msgpack(data: bytes) -> Any:
     try:
         return _msgpack().unpackb(data, raw=False, strict_map_key=False)
     except Exception as exc:  # noqa: BLE001
-        raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED") from exc
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_INDEX_DAMAGED) from exc
 
 
 def get_msgpack(key: str, missing_ok: bool = False) -> tuple[Any, str | None] | tuple[None, None]:
@@ -1103,7 +1103,7 @@ def read_parquet(key: str, columns: Sequence[str] | None = None, missing_ok: boo
         else:
             table = pq.read_table(io.BytesIO(data))
     except Exception as exc:  # noqa: BLE001
-        raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED") from exc
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_INDEX_DAMAGED) from exc
     return _plain_rows(table.to_pylist())
 
 
@@ -1119,7 +1119,7 @@ def parquet_columns(key: str, missing_ok: bool = False) -> list[str] | None:
         parquet = _pq().ParquetFile(io.BytesIO(data))
         return [str(name) for name in parquet.schema_arrow.names]
     except Exception as exc:  # noqa: BLE001
-        raise ApiError(500, "INTERNAL_ERROR", log_code="INDEX_DAMAGED") from exc
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_INDEX_DAMAGED) from exc
 
 
 def write_parquet(key: str, rows: Sequence[Mapping[str, Any]], schema: Any = None, tags: Mapping[str, str] | None = None, if_match: str | None = None, if_none_match: bool = False) -> str | None:
@@ -1966,7 +1966,7 @@ def ensure_unique_slug(owner_uuid: str, category_path: str, title: str) -> str:
         slug = base if attempt == 0 else f"{base[: const.MAX_SEGMENT_LEN - len(str(attempt)) - 1]}-{attempt}"
         if head(note_key(owner_uuid, category_path, slug)) is None:
             return slug
-    raise ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code="SLUG_EXHAUSTED")
+    raise ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code=const.LOG_CODE_SLUG_EXHAUSTED)
 
 
 def ensure_unique_name(owner_uuid: str, parent_path: str, base_name: str, is_dir: bool) -> str:
@@ -2207,7 +2207,7 @@ def invoke_pdf_renderer(payload: Mapping[str, Any]) -> dict[str, Any]:
         Qualifier=lambda_alias(),
     )
     if response.get("FunctionError"):
-        raise ApiError(500, "EXPORT_JOB_FAILED", log_code="PDF_RENDER_FAILED")
+        raise ApiError(500, "EXPORT_JOB_FAILED", log_code=const.LOG_CODE_PDF_RENDER_FAILED)
     stream = response.get("Payload")
     raw = stream.read() if stream is not None else b""
     if not raw:
@@ -2215,7 +2215,7 @@ def invoke_pdf_renderer(payload: Mapping[str, Any]) -> dict[str, Any]:
     try:
         data = json.loads(raw)
     except (TypeError, ValueError) as exc:
-        raise ApiError(500, "EXPORT_JOB_FAILED", log_code="PDF_RENDER_BAD_RESPONSE") from exc
+        raise ApiError(500, "EXPORT_JOB_FAILED", log_code=const.LOG_CODE_PDF_RENDER_BAD_RESPONSE) from exc
     return data if isinstance(data, dict) else {}
 
 
@@ -2282,7 +2282,7 @@ def note_job_conflict(owner_uuid: str, note_id: str) -> dict[str, Any] | None:
 def job_running_error(found: Mapping[str, Any]) -> ApiError:
     job = found.get("job") or {}
     message = const.ERRORS["JOB_RUNNING"][1]
-    return ApiError(409, "JOB_RUNNING", message, headers={"X-Job-Id": str(job.get("job_id") or "")}, log_code="JOB_RUNNING")
+    return ApiError(409, "JOB_RUNNING", message, headers={"X-Job-Id": str(job.get("job_id") or "")}, log_code=const.LOG_CODE_JOB_RUNNING)
 
 
 # ---------------------------------------------------------------------------

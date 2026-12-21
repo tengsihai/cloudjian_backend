@@ -172,6 +172,15 @@ TARGET_DELETED = "deleted"
 # ---------------------------------------------------------------------------
 # 错误码与默认文案
 # ---------------------------------------------------------------------------
+# 日志内部码：只进日志与指标，不改变对外响应码（见 03-命名与日志规范 §8）
+LOG_CODE_CONFIG_MISSING = "CONFIG_MISSING"
+LOG_CODE_INDEX_DAMAGED = "INDEX_DAMAGED"
+LOG_CODE_SLUG_EXHAUSTED = "SLUG_EXHAUSTED"
+LOG_CODE_PDF_RENDER_FAILED = "PDF_RENDER_FAILED"
+LOG_CODE_PDF_RENDER_BAD_RESPONSE = "PDF_RENDER_BAD_RESPONSE"
+LOG_CODE_ASSET_MOVE_FAILED = "ASSET_MOVE_FAILED"
+LOG_CODE_JOB_RUNNING = "JOB_RUNNING"
+
 # 映射：code -> (http status, default message)
 # 文案逐字来自 04-接口文档；同一码在不同路由文案不同时，调用处显式传 message。
 ERRORS: dict[str, tuple[int, str]] = {
@@ -200,7 +209,6 @@ ERRORS: dict[str, tuple[int, str]] = {
     "TRASH_PARAM_INVALID": (400, "参数不合法"),
     "TRASH_PATH_NOT_FOUND": (404, "回收站路径不存在"),
     "TRASH_PURGE_SCOPE_INVALID": (400, "删除范围参数不合法"),
-    "TRASH_FORBIDDEN": (403, "没有删除权限"),
     "TRASH_ITEM_NOT_FOUND": (404, "目标不在回收站"),
     "TRASH_PURGE_FAILED": (500, "彻底删除失败"),
     "TRASH_RESTORE_SCOPE_INVALID": (400, "恢复范围不合法"),
@@ -229,7 +237,6 @@ ERRORS: dict[str, tuple[int, str]] = {
     "SHARE_TARGET_INVALID": (400, "共享目标不合法"),
     "SHARE_ID_INVALID": (400, "共享 ID 不合法"),
     "SHARE_NOT_FOUND": (404, "共享不存在"),
-    "SHARE_CANDIDATE_INVALID": (400, "搜索关键词不合法"),
     "USER_QUERY_INVALID": (400, "搜索关键词不合法"),
     # 图床
     "ASSET_TYPE_UNSUPPORTED": (400, "不支持的图片类型"),
@@ -280,12 +287,9 @@ ERRORS: dict[str, tuple[int, str]] = {
     # 个人设置
     "PROFILE_FIELD_INVALID": (400, "设置项不合法"),
     "PROFILE_CONFLICT": (412, "设置已被修改，请刷新"),
-    "PROFILE_NOT_FOUND": (404, "个人设置不存在"),
     # 通用
     "INTERNAL_ERROR": (500, "服务器内部错误"),
     # 内部码：只进日志与指标，响应统一 INTERNAL_ERROR
-    "INDEX_MISSING": (500, "服务器内部错误"),
     "INDEX_DAMAGED": (500, "服务器内部错误"),
-    "INDEX_DELTA_LARGE": (500, "服务器内部错误"),
     "CONFIG_MISSING": (500, "服务器内部错误"),
 }

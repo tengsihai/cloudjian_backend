@@ -755,8 +755,6 @@ def lock_key(job_type: str, scope: str | None = None) -> str:
         return f"delete_user:{scope or ''}"
     if job_type == "move_dir":
         return f"move_dir:{scope_hash(scope or '')}"
-    if job_type == "trash_dir":
-        return f"trash_dir:{scope_hash(scope or '')}"
     if job_type == "export_dir":
         return f"export_dir:{scope_hash(scope or '')}"
     if job_type == "rebuild_index":
@@ -2262,7 +2260,7 @@ def dir_job_conflict(owner_uuid: str, category_path: str, include_self: bool = T
     if not include_self and paths:
         paths = paths[:-1]
     for path in paths:
-        for job_type in ("move_dir", "trash_dir", "delete_dir"):
+        for job_type in ("move_dir", "delete_dir"):
             found = find_lock(owner_uuid, lock_key(job_type, path))
             if found:
                 return found

@@ -51,7 +51,7 @@ def _move_assets(owner_uuid: str, note_id: str, body: str) -> tuple[int, int]:
             common.log_access(
                 route_key="DELETE /notes/{note_id}",
                 status=200,
-                error_code="ASSET_MOVE_FAILED",
+                error_code=const.LOG_CODE_ASSET_MOVE_FAILED,
                 elapsed_ms=0,
                 extra={"reason": type(exc).__name__},
             )

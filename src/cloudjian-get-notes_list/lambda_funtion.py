@@ -127,11 +127,11 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     caller_uuid = caller["user_uuid"]
     query = common.parse_query(event)
 
-    scope = query.get("scope") or "mine"
+    scope = query.get("scope", "mine")
     if scope not in ("mine", "shared"):
         raise common.ApiError(400, "NOTE_QUERY_INVALID")
     all_raw = query.get("all")
-    if all_raw in (None, ""):
+    if all_raw is None:
         all_flag = False
     elif str(all_raw).lower() in ("1", "true"):
         all_flag = True
@@ -139,33 +139,43 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         all_flag = False
     else:
         raise common.ApiError(400, "NOTE_QUERY_INVALID")
-    include = query.get("include") or ""
-    if include not in ("", "snippet"):
+    include = query.get("include")
+    if include is None:
+        include_snippet = False
+    elif include == "snippet":
+        include_snippet = True
+    else:
         raise common.ApiError(400, "NOTE_QUERY_INVALID")
-    include_snippet = include == "snippet"
 
-    category_path = common.validate_category_path(query.get("category_path"))
+    category_path = common.validate_category_path(
+        query.get("category_path"), code="NOTE_QUERY_INVALID"
+    )
     if scope == "shared" and (all_flag or category_path):
         raise common.ApiError(400, "NOTE_QUERY_INVALID")
     if all_flag and category_path:
         raise common.ApiError(400, "NOTE_QUERY_INVALID")
-    tag = query.get("tag")
-    if tag is not None and tag != "":
-        tag = common.validate_tag(tag)
-    else:
+    tag_raw = query.get("tag")
+    if tag_raw is None:
         tag = None
-    sort = query.get("sort") or "updated"
+    else:
+        try:
+            tag = common.validate_tag(tag_raw)
+        except common.ApiError as exc:
+            raise common.ApiError(400, "NOTE_QUERY_INVALID") from exc
+    sort = query.get("sort", "updated")
     if sort not in const.SORTS:
         raise common.ApiError(400, "NOTE_QUERY_INVALID")
     sort_dir = query.get("sort_dir")
-    if sort_dir in (None, ""):
+    if sort_dir is None:
         direction = "desc" if sort in ("updated", "created") else "asc"
     elif sort_dir in ("asc", "desc"):
         direction = sort_dir
     else:
         raise common.ApiError(400, "NOTE_QUERY_INVALID")
-    locale = query.get("locale") or "zh-CN"
+    locale = query.get("locale", "zh-CN")
     if locale not in const.LOCALES:
+        raise common.ApiError(400, "NOTE_QUERY_INVALID")
+    if query.get("page") == "" or query.get("page_size") == "":
         raise common.ApiError(400, "NOTE_QUERY_INVALID")
     page, page_size = common.parse_paging(query)
 

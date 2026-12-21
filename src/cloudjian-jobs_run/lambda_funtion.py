@@ -143,39 +143,6 @@ def _update_index(user_uuid: str, note_id: str, frontmatter: Mapping[str, Any], 
     raise RuntimeError("index_conflict")
 
 
-def _move_assets_to_trash(user_uuid: str, note_id: str, body: str) -> int:
-    refs_doc = common.read_refs(user_uuid)
-    refs = refs_doc.get("refs") or {}
-    moved = 0
-    changed = False
-    for asset_id in dict.fromkeys(common.asset_placeholders(body)):
-        meta, _etag = common.asset_meta(user_uuid, asset_id)
-        if not meta or meta.get("state") != "active":
-            continue
-        if common.ref_note_ids(user_uuid, asset_id, refs_doc) != [note_id]:
-            continue
-        storage_key = str(meta.get("storage_key") or "")
-        if not storage_key or storage_key.startswith(common.user_key(user_uuid, const.ASSETS_TRASH)):
-            continue
-        filename = common.safe_filename(str(meta.get("filename") or "file"))
-        target = common.asset_trash_key(user_uuid, note_id, asset_id, filename)
-        common.copy_object(storage_key, target, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
-        updated = dict(meta)
-        updated["storage_key"] = target
-        updated["state"] = "trashed"
-        updated["updated_at"] = common.now_ms()
-        common.put_json(common.asset_meta_key(user_uuid, asset_id), updated)
-        common.delete(storage_key)
-        refs.pop(asset_id, None)
-        changed = True
-        moved += 1
-    if changed:
-        refs_doc["refs"] = refs
-        refs_doc["updated_at"] = common.now_ms()
-        common.write_refs(user_uuid, refs_doc)
-    return moved
-
-
 def _restore_assets_for_note(user_uuid: str, note_id: str, body: str) -> int:
     # 图片一律存公开区。
     refs_doc = common.read_refs(user_uuid)
@@ -307,116 +274,6 @@ def _job_move_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budg
         return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "dirs"}}
     _ensure_dir(owner, target, owner)
     return processed, failed, True, {"cursor": {"attempts": attempts}}
-
-
-def _trash_one_note(owner: str, key: str) -> None:
-    loaded = _read_note_by_key(owner, key)
-    if loaded is None:
-        return
-    frontmatter, body, text, _etag = loaded
-    note_id = str(frontmatter.get("note_id") or "")
-    if not note_id:
-        return
-    now = common.now_ms()
-    trashed = dict(frontmatter)
-    trashed["trashed_at"] = now
-    trashed["purge_after"] = now + const.TRASH_RETENTION_MS
-    trashed["deleted_by"] = owner
-    trashed["original_category"] = str(frontmatter.get("category") or "")
-    trashed["original_slug"] = str(frontmatter.get("slug") or "")
-    common.put_bytes(
-        common.trash_key(owner, note_id),
-        common.render_document(trashed, body).encode("utf-8"),
-        const.MARKDOWN_CONTENT_TYPE,
-        if_none_match=True,
-        tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D},
-        cache_control="private, no-store",
-    )
-    pointer = common.get_note_map(owner, note_id) or {}
-    new_pointer = dict(pointer)
-    new_pointer["state"] = const.TARGET_TRASHED
-    new_pointer["updated_at"] = now
-    common.put_note_map(owner, note_id, new_pointer)
-    _move_assets_to_trash(owner, note_id, body)
-    _update_index(owner, note_id, frontmatter, new_pointer, const.TARGET_TRASHED, trashed_at=now, size_bytes=len(text.encode("utf-8")))
-    common.write_search_delete(
-        owner,
-        note_id,
-        str(frontmatter.get("title") or ""),
-        list(frontmatter.get("tags") or []),
-        body,
-    )
-    if frontmatter.get("public_token"):
-        common.write_public_search_delete(
-            note_id,
-            str(frontmatter.get("title") or ""),
-            list(frontmatter.get("tags") or []),
-            body,
-        )
-    common.delete(key)
-
-
-def _job_trash_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
-    scope = job.get("scope") or {}
-    path = str((scope.get("paths") or [""])[0] or "")
-    attempts = _attempts(cursor)
-    processed = 0
-    failed: list[str] = []
-
-    all_keys = _list_note_keys(owner, path)
-    pending = _pending(all_keys, attempts)
-    if pending:
-        batch = pending[:BATCH]
-        done_keys: list[str] = []
-        for key in batch:
-            if budget.expired():
-                break
-            try:
-                _trash_one_note(owner, key)
-            except Exception:  # noqa: BLE001
-                failed.append(key)
-            processed += 1
-            done_keys.append(key)
-        _mark(attempts, done_keys)
-        remaining_notes = _list_note_keys(owner, path)
-        if _pending(remaining_notes, attempts):
-            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes"}}
-        if remaining_notes:
-            return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "notes"}}
-        if budget.expired():
-            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes"}}
-
-    metas = _list_dir_meta_keys(owner, path)
-    pending_metas = _pending(metas, attempts)
-    if pending_metas:
-        batch = pending_metas[:BATCH]
-        now = common.now_ms()
-        purge_after = now + const.TRASH_RETENTION_MS
-        done_paths: list[str] = []
-        for dir_path in batch:
-            if budget.expired():
-                break
-            try:
-                meta, _etag = common.dir_meta(owner, dir_path)
-                if meta is not None:
-                    meta["deleted_by"] = owner
-                    common.write_dir_meta(
-                        owner,
-                        dir_path,
-                        meta,
-                        state=const.TARGET_TRASHED,
-                        trashed_at=now,
-                        purge_after=purge_after,
-                    )
-            except Exception:  # noqa: BLE001
-                failed.append(dir_path)
-            processed += 1
-            done_paths.append(dir_path)
-        _mark(attempts, done_paths)
-        remaining_metas = _list_dir_meta_keys(owner, path)
-        if _pending(remaining_metas, attempts):
-            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "dirs"}}
-    return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs"}}
 
 
 def _delete_dir_note_ids(owner: str, path: str) -> list[str]:
@@ -1605,8 +1462,6 @@ def _job_lock_value(job: Mapping[str, Any], owner: str) -> str | None:
     scope = job.get("scope") or {}
     if job_type == "move_dir":
         return common.lock_key("move_dir", str(scope.get("source_path") or ""))
-    if job_type == "trash_dir":
-        return common.lock_key("trash_dir", str((scope.get("paths") or [""])[0] or ""))
     if job_type == "delete_dir":
         return common.lock_key("delete_dir", str((scope.get("paths") or [""])[0] or ""))
     if job_type == "restore_dir":
@@ -1670,7 +1525,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     job_type = str(job.get("type") or "")
     handlers = {
         "move_dir": _job_move_dir,
-        "trash_dir": _job_trash_dir,
         "delete_dir": _job_delete_dir,
         "restore_dir": _job_restore_dir,
         "purge_note": _job_purge,

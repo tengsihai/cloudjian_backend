@@ -2368,14 +2368,16 @@ def ref_note_ids(owner_uuid: str, asset_id: str, refs: Mapping[str, Any] | None 
     return [str(v) for v in value] if isinstance(value, list) else []
 
 
-_ASSET_PLACEHOLDER_RE = re.compile(r"asset://([0-9A-HJKMNP-TV-Z]{26})")
 # 公开图片在正文里直接是 CDN 地址：/users/{uuid}/assets/public/{note_id}/{asset_id}/{filename}
 _ASSET_CDN_RE = re.compile(r"/assets/(?:public|private)/[^/\s\"')]+/([0-9A-HJKMNP-TV-Z]{26})/")
+# 完整 CDN URL（不含 #width= 等片段后缀），用于把正文里的 CDN 引用重写为目标地址
+_ASSET_CDN_URL_RE = re.compile(
+    r"https?://[^\s\"'()#<>]+/assets/(?:public|private)/[^\s\"'()#<>/]+/([0-9A-HJKMNP-TV-Z]{26})/[^\s\"'()#<>]*"
+)
 
 
 def asset_placeholders(content: str) -> list[str]:
-    source = content or ""
-    return list(dict.fromkeys(_ASSET_PLACEHOLDER_RE.findall(source) + _ASSET_CDN_RE.findall(source)))
+    return list(dict.fromkeys(_ASSET_CDN_RE.findall(content or "")))
 
 
 def replace_asset_placeholders(content: str, resolver: Callable[[str], str | None]) -> str:
@@ -2384,7 +2386,7 @@ def replace_asset_placeholders(content: str, resolver: Callable[[str], str | Non
         url = resolver(asset_id)
         return url if url else match.group(0)
 
-    return _ASSET_PLACEHOLDER_RE.sub(_replace, content or "")
+    return _ASSET_CDN_URL_RE.sub(_replace, content or "")
 
 
 # 正文音频/视频嵌入中指向文件库的 src：<video|audio|source src="/files/{file_id}">

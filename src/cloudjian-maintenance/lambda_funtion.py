@@ -23,6 +23,8 @@ def _queue_expired_trash_purges() -> dict[str, int]:
         owner = str(row.get("user_uuid") or "")
         if not owner:
             continue
+        if common.rebuild_conflict(owner):
+            continue
         expired: list[str] = []
         for item in common.list_all(common.user_key(owner, const.TRASH)):
             key = item["key"]
@@ -93,17 +95,41 @@ def _repair_ttl() -> dict[str, Any]:
 SEARCH_COMPACT_THRESHOLD = 50
 
 
+def _compaction_pending_key(compaction_key: str) -> str:
+    if compaction_key.endswith("compaction.json"):
+        return compaction_key[: -len("compaction.json")] + "compaction.pending.json"
+    return f"{compaction_key}.pending"
+
+
 def _compact_index(
     base_key_fn: Any,
     segments_prefix: str,
     compaction_key: str,
     label: str,
 ) -> int:
-    """段数超阈值时把增量段回放进 base 分片并清段（幂等，可重试）。"""
+    """段数超阈值时把增量段回放进 base 分片并清段（两阶段、幂等、可重试）。"""
+
+    pending_key = _compaction_pending_key(compaction_key)
+    cleaned = 0
+    pending, _pending_etag = common.get_json(pending_key, missing_ok=True)
+    if isinstance(pending, dict):
+        # 上一轮已把 segment_keys 回放进 base，但清段时 DeleteObjects 返回逐键失败：
+        # 只重试删除这些待删段，绝不把它们重新回放（避免旧 upsert 复活已删除 posting）。
+        applied_keys = [str(value) for value in (pending.get("segment_keys") or []) if value]
+        if applied_keys:
+            existing_keys = {str(item["key"]) for item in common.list_all(segments_prefix)}
+            stale = [key for key in applied_keys if key in existing_keys]
+            if stale:
+                common.delete_many(stale)
+                cleaned = len(stale)
+        final_meta = {key: value for key, value in pending.items() if key != "segment_keys"}
+        if final_meta:
+            common.put_json(compaction_key, final_meta)
+        common.delete(pending_key)
 
     segments = common.list_all(segments_prefix)
     if len(segments) < SEARCH_COMPACT_THRESHOLD:
-        return 0
+        return cleaned
     segments.sort(key=lambda item: item["key"])
     state: dict[tuple[str, str, str], int] = {}
     for item in segments:
@@ -132,35 +158,39 @@ def _compact_index(
             base_key_fn(shard),
             [{"term": t, "note_id": n, "field": f, "tf": tf} for (t, n, f), tf in merged.items()],
         )
-    common.delete_many([item["key"] for item in segments])
-    common.put_json(
-        compaction_key,
-        {
-            "schema_version": const.SCHEMA_VERSION,
-            "generation": int((common.get_json(compaction_key, missing_ok=True)[0] or {}).get("generation") or 0) + 1,
-            "base_built_at": common.now_ms(),
-            "segment_cutoff_ulid": segments[-1]["key"].rsplit("/", 1)[-1][:-8],
-            "note_count": len({note_id for _t, note_id, _f in state}),
-            "term_count": len({term for term, _n, _f in state}),
-        },
-    )
-    return len(segments)
+    previous, _etag = common.get_json(compaction_key, missing_ok=True)
+    final_meta = {
+        "schema_version": const.SCHEMA_VERSION,
+        "generation": int((previous or {}).get("generation") or 0) + 1,
+        "base_built_at": common.now_ms(),
+        "segment_cutoff_ulid": segments[-1]["key"].rsplit("/", 1)[-1][:-8],
+        "note_count": len({note_id for _t, note_id, _f in state}),
+        "term_count": len({term for term, _n, _f in state}),
+    }
+    segment_keys = [item["key"] for item in segments]
+    common.put_json(pending_key, {**final_meta, "segment_keys": segment_keys})
+    common.delete_many(segment_keys)
+    common.put_json(compaction_key, final_meta)
+    common.delete(pending_key)
+    return cleaned + len(segments)
 
 
-def _compact_search(owner: str) -> int:
+def _compact_search(owner: str, generation: str | None = None) -> int:
+    gen = generation if generation is not None else common.active_index_generation(owner)
     return _compact_index(
-        lambda shard: common.search_base_key(owner, shard),
-        common.search_segments_prefix(owner),
-        common.search_compaction_key(owner),
+        lambda shard: common.search_base_key(owner, shard, gen),
+        common.search_segments_prefix(owner, gen),
+        common.search_compaction_key(owner, gen),
         f"users/{owner[:8]}",
     )
 
 
-def _compact_public_index() -> int:
+def _compact_public_index(generation: str | None = None) -> int:
+    gen = generation if generation is not None else common.public_index_active_generation()
     return _compact_index(
-        common.public_index_base_key,
-        common.public_index_segments_prefix(),
-        common.public_index_compaction_key(),
+        lambda shard: common.public_index_base_key(shard, gen),
+        common.public_index_segments_prefix(gen),
+        common.public_index_compaction_key(gen),
         "public_index",
     )
 
@@ -196,11 +226,16 @@ def _term_diffs(expected: dict[str, set[str]], base_key_fn: Any, segments_prefix
     return out
 
 
-def _search_term_diffs(owner: str, expected: dict[str, set[str]]) -> list[str]:
+def _search_term_diffs(
+    owner: str,
+    expected: dict[str, set[str]],
+    generation: str | None = None,
+) -> list[str]:
+    gen = generation if generation is not None else common.active_index_generation(owner)
     return _term_diffs(
         expected,
-        lambda shard: common.search_base_key(owner, shard),
-        common.search_segments_prefix(owner),
+        lambda shard: common.search_base_key(owner, shard, gen),
+        common.search_segments_prefix(owner, gen),
         f"users/{owner[:8]}/search",
     )
 
@@ -232,14 +267,15 @@ def _index_schema_diffs() -> list[str]:
         owner = prefix[len(const.USERS) :].rstrip("/")
         if not owner or owner.startswith("_"):
             continue
+        owner_generation = common.active_index_generation(owner)
         base_keys = sorted(
             item["key"]
-            for item in common.list_all(common.user_key(owner, const.SEARCH_BASE))
+            for item in common.list_all(common.search_base_prefix(owner, owner_generation))
             if item["key"].endswith(".parquet")
         )
         segment_keys = sorted(
             item["key"]
-            for item in common.list_all(common.search_segments_prefix(owner))
+            for item in common.list_all(common.search_segments_prefix(owner, owner_generation))
             if item["key"].endswith(".parquet")
         )
         if not base_keys and not segment_keys:
@@ -262,9 +298,10 @@ def _index_schema_diffs() -> list[str]:
             diffs.append(f"{label_owner}/schema ({type(exc).__name__})")
         break
     try:
+        public_generation = common.public_index_active_generation()
         public_base_keys = sorted(
             item["key"]
-            for item in common.list_all(f"{const.PUBLIC_INDEX}base/")
+            for item in common.list_all(common.public_index_base_prefix(public_generation))
             if item["key"].endswith(".parquet")
         )
         if public_base_keys:
@@ -275,7 +312,7 @@ def _index_schema_diffs() -> list[str]:
                     diffs.append(diff)
         public_segment_keys = sorted(
             item["key"]
-            for item in common.list_all(common.public_index_segments_prefix())
+            for item in common.list_all(common.public_index_segments_prefix(public_generation))
             if item["key"].endswith(".parquet")
         )
         if public_segment_keys:
@@ -306,18 +343,23 @@ def _daily_index_check() -> dict[str, Any]:
         if not owner or owner.startswith("_"):
             continue
         try:
-            compacted += _compact_search(owner)
+            owner_generation = common.active_index_generation(owner)
+        except Exception as exc:  # noqa: BLE001
+            diffs.append(f"users/{owner[:8]}/* ({type(exc).__name__})")
+            continue
+        try:
+            compacted += _compact_search(owner, owner_generation)
         except Exception as exc:  # noqa: BLE001 - 合并失败下一轮重试
             diffs.append(f"users/{owner[:8]}/search ({type(exc).__name__})")
         try:
-            rows = common.read_index_rows(owner, missing_ok=True)
+            rows = common.read_index_rows(owner, missing_ok=True, generation=owner_generation)
         except Exception:  # noqa: BLE001
             diffs.append(f"users/{owner[:8]}/*")
             continue
         refs_by_note: dict[str, set[str]] = {}
         refs_ok = True
         try:
-            refs_doc = common.read_refs(owner)
+            refs_doc = common.read_refs(owner, owner_generation)
             for asset_id, note_ids in (refs_doc.get("refs") or {}).items():
                 for referenced_note in note_ids or []:
                     refs_by_note.setdefault(str(referenced_note), set()).add(str(asset_id).upper())
@@ -329,12 +371,12 @@ def _daily_index_check() -> dict[str, Any]:
             if sampled >= 200:
                 break
             sampled += 1
-            pointer = common.get_note_map(owner, note_id)
+            pointer = common.get_note_map(owner, note_id, generation=owner_generation)
             if not pointer:
                 diffs.append(f"users/{owner[:8]}/note_map")
                 continue
             if row.get("state") == const.TARGET_ACTIVE:
-                note = common.get_note(owner, note_id)
+                note = common.get_note(owner, note_id, generation=owner_generation)
                 if note is None:
                     diffs.append(f"users/{owner[:8]}/notes")
                     continue
@@ -361,14 +403,15 @@ def _daily_index_check() -> dict[str, Any]:
                 if common.head(common.trash_key(owner, note_id)) is None:
                     diffs.append(f"users/{owner[:8]}/trash")
         try:
-            term_diffs.extend(_search_term_diffs(owner, expected_terms))
+            term_diffs.extend(_search_term_diffs(owner, expected_terms, owner_generation))
         except Exception as exc:  # noqa: BLE001
             term_diffs.append(f"users/{owner[:8]}/search-terms ({type(exc).__name__})")
     try:
+        public_generation = common.public_index_active_generation()
         public_diffs = _term_diffs(
             public_expected,
-            common.public_index_base_key,
-            common.public_index_segments_prefix(),
+            lambda shard: common.public_index_base_key(shard, public_generation),
+            common.public_index_segments_prefix(public_generation),
             "public_index",
         )
     except Exception as exc:  # noqa: BLE001

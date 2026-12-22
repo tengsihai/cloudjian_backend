@@ -105,6 +105,8 @@ python scripts/bootstrap_admin.py --username admin
 ```bash
 python -m compileall -q src layers
 python -m pyflakes layers src
+python -m unittest discover -s tests -v   # 授权/公开链接/账号删除/S3 批删失败关闭回归测试（无需 AWS / boto3）
+
 bash scripts/build_layers.sh       # 需要 Linux x86_64 + Python 3.14 + Node 24（CI 中执行）
 python scripts/generate_template.py   # 生成 template.yaml / routes.json / src/cloudjian-maintenance/contract_manifest.py
 sam validate --lint --region ap-northeast-1

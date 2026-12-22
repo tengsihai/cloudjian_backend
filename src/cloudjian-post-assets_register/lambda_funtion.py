@@ -44,89 +44,95 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     owner_uuid = common.find_note_owner(user_uuid, note_id)
     if not owner_uuid:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
-    pointer = common.get_note_map(owner_uuid, note_id)
-    if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
-        raise common.ApiError(404, "NOTE_NOT_FOUND")
-    common.require_note_access(
-        user_uuid,
-        owner_uuid,
-        note_id,
-        str(pointer.get("category_path") or ""),
-        need="edit",
-        forbidden_code="ASSET_NOTE_FORBIDDEN",
-    )
-
-    filename = common.safe_filename(posixpath.basename(key))
-    if not common.asset_key_matches(owner_uuid, note_id, asset_id, filename, key):
-        raise common.ApiError(400, "ASSET_KEY_MISMATCH")
-
-    head = common.head(key)
-    if head is None:
-        raise common.ApiError(400, "ASSET_NOT_UPLOADED")
-    if int(head.get("content_length") or 0) > const.MAX_ASSET_BYTES:
-        raise common.ApiError(400, "ASSET_TOO_LARGE")
-    if int(head.get("content_length") or 0) != size:
-        raise common.ApiError(400, "ASSET_KEY_MISMATCH")
-    if str(head.get("etag") or "").strip('"') != etag.strip('"'):
-        raise common.ApiError(400, "ASSET_KEY_MISMATCH")
-    if str(head.get("content_type") or "").split(";")[0].strip() != str(content_type):
-        raise common.ApiError(400, "ASSET_KEY_MISMATCH")
-
-    now = common.now_ms()
-    meta_key = common.asset_meta_key(owner_uuid, asset_id)
-    existing, _etag = common.asset_meta(owner_uuid, asset_id)
-    if existing is not None:
-        same = (
-            existing.get("note_id") == note_id
-            and existing.get("storage_key") == key
-            and str(existing.get("etag") or "").strip('"') == etag.strip('"')
-            and int(existing.get("size") or 0) == size
-            and existing.get("content_type") == content_type
-        )
-        if not same:
-            raise common.ApiError(409, "ASSET_ALREADY_REGISTERED")
-        preview = common.asset_url_for_meta(owner_uuid, existing)
-        return common.ok(_public_body(asset_id, preview, now + const.ASSET_PRESIGN_SEC * 1000), status=200)
-
-    meta = {
-        "schema_version": const.SCHEMA_VERSION,
-        "asset_id": asset_id,
-        "owner_uuid": owner_uuid,
-        "note_id": note_id,
-        "registered_by": user_uuid,
-        "filename": filename,
-        "size": size,
-        "content_type": content_type,
-        "etag": etag.strip('"'),
-        "storage_key": key,
-        "state": "active",
-        "created_at": now,
-        "updated_at": now,
-    }
-    common.put_json(meta_key, meta, if_none_match=True)
-    try:
-        note_ids = common.add_note_asset_ref(
+    conflict = common.rebuild_conflict(owner_uuid)
+    if conflict:
+        raise common.job_running_error(conflict)
+    with common.rebuild_write_guard(owner_uuid):
+        generation = common.active_index_generation(owner_uuid)
+        pointer = common.get_note_map(owner_uuid, note_id, generation=generation)
+        if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
+            raise common.ApiError(404, "NOTE_NOT_FOUND")
+        common.require_note_access(
+            user_uuid,
             owner_uuid,
             note_id,
-            asset_id,
-            max_note_assets=const.MAX_ASSET_PER_NOTE,
+            str(pointer.get("category_path") or ""),
+            need="edit",
+            forbidden_code="ASSET_NOTE_FORBIDDEN",
         )
-    except common.ApiError:
-        try:
-            common.delete(meta_key)
-        except Exception:  # noqa: BLE001 - 回滚失败不覆盖原始错误
-            pass
-        raise
-    except Exception as exc:  # noqa: BLE001 - 回滚 meta
-        try:
-            common.delete(meta_key)
-        except Exception:  # noqa: BLE001 - 回滚失败不覆盖原始错误
-            pass
-        raise common.ApiError(500, "INTERNAL_ERROR") from exc
 
-    preview = common.asset_url_for_meta(owner_uuid, meta)
-    common.attach_log(event, asset_id_tail=asset_id[-5:], size=size, content_type=content_type, ref_count=len(note_ids))
-    return common.ok(_public_body(asset_id, preview, now + const.ASSET_PRESIGN_SEC * 1000), status=201)
+        filename = common.safe_filename(posixpath.basename(key))
+        if not common.asset_key_matches(owner_uuid, note_id, asset_id, filename, key):
+            raise common.ApiError(400, "ASSET_KEY_MISMATCH")
+
+        head = common.head(key)
+        if head is None:
+            raise common.ApiError(400, "ASSET_NOT_UPLOADED")
+        if int(head.get("content_length") or 0) > const.MAX_ASSET_BYTES:
+            raise common.ApiError(400, "ASSET_TOO_LARGE")
+        if int(head.get("content_length") or 0) != size:
+            raise common.ApiError(400, "ASSET_KEY_MISMATCH")
+        if str(head.get("etag") or "").strip('"') != etag.strip('"'):
+            raise common.ApiError(400, "ASSET_KEY_MISMATCH")
+        if str(head.get("content_type") or "").split(";")[0].strip() != str(content_type):
+            raise common.ApiError(400, "ASSET_KEY_MISMATCH")
+
+        now = common.now_ms()
+        meta_key = common.asset_meta_key(owner_uuid, asset_id)
+        existing, _etag = common.asset_meta(owner_uuid, asset_id)
+        if existing is not None:
+            same = (
+                existing.get("note_id") == note_id
+                and existing.get("storage_key") == key
+                and str(existing.get("etag") or "").strip('"') == etag.strip('"')
+                and int(existing.get("size") or 0) == size
+                and existing.get("content_type") == content_type
+            )
+            if not same:
+                raise common.ApiError(409, "ASSET_ALREADY_REGISTERED")
+            preview = common.asset_url_for_meta(owner_uuid, existing)
+            return common.ok(_public_body(asset_id, preview, now + const.ASSET_PRESIGN_SEC * 1000), status=200)
+
+        meta = {
+            "schema_version": const.SCHEMA_VERSION,
+            "asset_id": asset_id,
+            "owner_uuid": owner_uuid,
+            "note_id": note_id,
+            "registered_by": user_uuid,
+            "filename": filename,
+            "size": size,
+            "content_type": content_type,
+            "etag": etag.strip('"'),
+            "storage_key": key,
+            "state": "active",
+            "created_at": now,
+            "updated_at": now,
+        }
+        common.put_json(meta_key, meta, if_none_match=True)
+        try:
+            note_ids = common.add_note_asset_ref(
+                owner_uuid,
+                note_id,
+                asset_id,
+                max_note_assets=const.MAX_ASSET_PER_NOTE,
+                generation=generation,
+            )
+        except common.ApiError:
+            try:
+                common.delete(meta_key)
+            except Exception:  # noqa: BLE001 - 回滚失败不覆盖原始错误
+                pass
+            raise
+        except Exception as exc:  # noqa: BLE001 - 回滚 meta
+            try:
+                common.delete(meta_key)
+            except Exception:  # noqa: BLE001 - 回滚失败不覆盖原始错误
+                pass
+            raise common.ApiError(500, "INTERNAL_ERROR") from exc
+
+        preview = common.asset_url_for_meta(owner_uuid, meta)
+        common.attach_log(event, asset_id_tail=asset_id[-5:], size=size, content_type=content_type, ref_count=len(note_ids))
+        return common.ok(_public_body(asset_id, preview, now + const.ASSET_PRESIGN_SEC * 1000), status=201)
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

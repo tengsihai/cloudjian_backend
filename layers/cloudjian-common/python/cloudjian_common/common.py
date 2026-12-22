@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import io
 import json
@@ -99,6 +100,32 @@ class S3NotFound(Exception):
 
 class S3Conflict(Exception):
     """条件写失败（If-Match / If-None-Match 不满足）。"""
+
+
+class S3BatchDeleteError(Exception):
+    """S3 DeleteObjects 返回逐键失败（响应 Errors 非空）。
+
+    仅携带失败条数与错误码集合，不携带完整对象 key，避免进入异常消息/日志。
+    """
+
+    def __init__(self, errors: Any) -> None:
+        if isinstance(errors, (list, tuple)):
+            items = list(errors)
+        elif errors is None:
+            items = []
+        else:
+            items = [errors]
+        codes: set[str] = set()
+        for item in items:
+            if isinstance(item, Mapping):
+                code = str(item.get("Code") or "UnknownError").strip()[:64] or "UnknownError"
+            else:
+                code = "UnknownError"
+            codes.add(code)
+        self.failed_count = len(items)
+        self.error_codes = tuple(sorted(codes))
+        joined = ",".join(self.error_codes[:5]) or "UnknownError"
+        super().__init__(f"S3 DeleteObjects failed for {self.failed_count} key(s): {joined}")
 
 
 @dataclass
@@ -682,16 +709,50 @@ def lock_key_file(user_uuid: str, lock_key: str) -> str:
     return user_key(user_uuid, f"{const.LOCKS}{lock_key}.json")
 
 
-def search_prefix(user_uuid: str) -> str:
-    return user_key(user_uuid, const.SEARCH)
+def _generation_value(generation: Any | None) -> str:
+    if generation is None:
+        return const.DEFAULT_INDEX_GENERATION
+    text = str(generation)
+    return text or const.DEFAULT_INDEX_GENERATION
 
 
-def search_segments_prefix(user_uuid: str) -> str:
-    return user_key(user_uuid, const.SEARCH_SEGMENTS)
+def _search_generation_prefix(user_uuid: str, generation: str) -> str:
+    if generation == const.DEFAULT_INDEX_GENERATION:
+        return user_key(user_uuid, const.SEARCH)
+    return user_key(user_uuid, f"{const.SEARCH_GENERATIONS}{generation}/")
 
 
-def search_compaction_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.SEARCH_COMPACTION)
+def search_prefix(user_uuid: str, generation: str | None = None) -> str:
+    gen = _generation_value(generation if generation is not None else active_index_generation(user_uuid))
+    return _search_generation_prefix(user_uuid, gen)
+
+
+def search_segments_prefix(user_uuid: str, generation: str | None = None) -> str:
+    gen = _generation_value(generation if generation is not None else active_index_generation(user_uuid))
+    if gen == const.DEFAULT_INDEX_GENERATION:
+        return user_key(user_uuid, const.SEARCH_SEGMENTS)
+    return f"{_search_generation_prefix(user_uuid, gen)}segments/"
+
+
+def search_base_prefix(user_uuid: str, generation: str | None = None) -> str:
+    gen = _generation_value(generation if generation is not None else active_index_generation(user_uuid))
+    if gen == const.DEFAULT_INDEX_GENERATION:
+        return user_key(user_uuid, const.SEARCH_BASE)
+    return f"{_search_generation_prefix(user_uuid, gen)}base/"
+
+
+def search_compaction_key(user_uuid: str, generation: str | None = None) -> str:
+    gen = _generation_value(generation if generation is not None else active_index_generation(user_uuid))
+    if gen == const.DEFAULT_INDEX_GENERATION:
+        return user_key(user_uuid, const.SEARCH_COMPACTION)
+    return f"{_search_generation_prefix(user_uuid, gen)}compaction.json"
+
+
+def search_compaction_pending_key(user_uuid: str, generation: str | None = None) -> str:
+    gen = _generation_value(generation if generation is not None else active_index_generation(user_uuid))
+    if gen == const.DEFAULT_INDEX_GENERATION:
+        return user_key(user_uuid, const.SEARCH_COMPACTION_PENDING)
+    return f"{_search_generation_prefix(user_uuid, gen)}compaction.pending.json"
 
 
 def files_prefix(user_uuid: str) -> str:
@@ -724,39 +785,63 @@ def asset_trash_key(user_uuid: str, note_id: str, asset_id: str, filename: str) 
     return user_key(user_uuid, f"{const.ASSETS_TRASH}{note_id}/{asset_id}/{filename}")
 
 
-def refs_key(user_uuid: str) -> str:
-    return user_key(user_uuid, const.ASSETS_REFS)
+def refs_key(user_uuid: str, generation: str | None = None) -> str:
+    gen = _generation_value(generation if generation is not None else active_index_generation(user_uuid))
+    if gen == const.DEFAULT_INDEX_GENERATION:
+        return user_key(user_uuid, const.ASSETS_REFS)
+    return user_key(user_uuid, f"{const.ASSETS_REFS_GENERATIONS}{gen}.msgpack")
 
 
 def publish_key(public_token: str) -> str:
     return f"{const.PUBLINKS}{public_token}.json"
 
 
-def publish_owner_key(user_uuid: str) -> str:
-    return f"{const.PUBLINK_OWNERS}{user_uuid}.json"
+def publish_owner_key(user_uuid: str, generation: str | None = None) -> str:
+    gen = _generation_value(generation if generation is not None else active_index_generation(user_uuid))
+    if gen == const.DEFAULT_INDEX_GENERATION:
+        return f"{const.PUBLINK_OWNERS}{user_uuid}.json"
+    return f"{const.PUBLINK_OWNERS_GENERATIONS}{gen}/{user_uuid}.json"
 
 
 def revoke_publink(owner_uuid: str, token: str, now: int | None = None) -> None:
-    """同步撤销公开 token：旧 /p/{token} 立即 404，并更新 owner 索引。"""
+    """同步撤销公开 token：旧 /p/{token} 立即 404，并更新 owner 索引。
+
+    pending/active 都失败关闭置为 revoked；已 revoked 保持幂等。
+    """
 
     if not token:
         return
     now = now or now_ms()
-    record, _etag = get_json(publish_key(token), missing_ok=True)
-    if isinstance(record, dict) and record.get("status") == const.TARGET_ACTIVE:
-        record["status"] = "revoked"
+    for _attempt in range(2):
+        record, etag = get_json(publish_key(token), missing_ok=True)
+        if not isinstance(record, dict) or record.get("status") == const.PUBLINK_STATUS_REVOKED:
+            break
+        record["status"] = const.PUBLINK_STATUS_REVOKED
         record["revoked_at"] = now
-        put_json(publish_key(token), record, tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D})
-    owner_doc, _etag = get_json(publish_owner_key(owner_uuid), missing_ok=True)
+        record["updated_at"] = now
+        try:
+            put_json(
+                publish_key(token),
+                record,
+                if_match=etag,
+                tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D},
+            )
+            break
+        except S3Conflict:
+            if _attempt == 1:
+                raise
+            continue
+    owner_key = publish_owner_key(owner_uuid)
+    owner_doc, _etag = get_json(owner_key, missing_ok=True)
     if isinstance(owner_doc, dict):
         changed = False
         for entry in owner_doc.get("tokens") or []:
             if isinstance(entry, dict) and entry.get("token") == token:
-                entry["status"] = "revoked"
+                entry["status"] = const.PUBLINK_STATUS_REVOKED
                 changed = True
         if changed:
             owner_doc["updated_at"] = now
-            put_json(publish_owner_key(owner_uuid), owner_doc)
+            put_json(owner_key, owner_doc)
 
 
 def export_single_key(user_uuid: str, note_id: str, ts: str) -> str:
@@ -796,7 +881,118 @@ def lock_key(job_type: str, scope: str | None = None) -> str:
         return f"export_dir:{scope_hash(scope or '')}"
     if job_type == "rebuild_index":
         return "rebuild"
+    if job_type == "rebuild_target":
+        return const.REBUILD_TARGET_LOCK
     return f"{job_type}:{scope_hash(scope or '')}"
+
+
+# ---------------------------------------------------------------------------
+# 索引 generation 指针与全局锁
+# ---------------------------------------------------------------------------
+
+
+def active_index_generation(owner_uuid: str) -> str:
+    return ddb.get_active_generation(owner_uuid)
+
+
+def index_generation_state(owner_uuid: str) -> dict[str, Any] | None:
+    return ddb.get_index_generation_state(owner_uuid)
+
+
+def index_generations(owner_uuid: str) -> list[str]:
+    return ddb.get_index_generations(owner_uuid)
+
+
+def switch_index_generation(owner_uuid: str, new_generation: str, expected_generation: str) -> bool:
+    return ddb.switch_index_generation(owner_uuid, new_generation, expected_generation)
+
+
+def rollback_index_generation(owner_uuid: str, expected_current: str, target_generation: str) -> bool:
+    return ddb.rollback_index_generation(owner_uuid, expected_current, target_generation)
+
+
+def public_index_active_generation() -> str:
+    return ddb.get_public_index_active_generation()
+
+
+def public_index_write_generation() -> str:
+    return ddb.get_public_index_write_generation()
+
+
+def begin_public_index_build(job_id: str) -> str:
+    return ddb.begin_public_index_build(job_id)
+
+
+def cancel_public_index_build(job_id: str) -> bool:
+    return ddb.cancel_public_index_build(job_id)
+
+
+def switch_public_index_generation(new_generation: str, expected_generation: str) -> bool:
+    return ddb.switch_public_index_generation(new_generation, expected_generation)
+
+
+def public_index_staging_prefix(owner_uuid: str, job_id: str) -> str:
+    return f"{const.PUBLIC_INDEX_STAGING}{owner_uuid}/{job_id}/"
+
+
+def write_public_staging_segment(owner_uuid: str, job_id: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    if not rows:
+        return
+    key = f"{public_index_staging_prefix(owner_uuid, job_id)}{new_ulid()}.parquet"
+    write_parquet(key, _segment_rows(rows), tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D})
+
+
+def read_public_staging_rows(owner_uuid: str, job_id: str) -> list[dict[str, Any]]:
+    items = list_all(public_index_staging_prefix(owner_uuid, job_id))
+    items.sort(key=lambda item: item["key"])
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        rows.extend(read_parquet(item["key"], columns=PUBLIC_SEARCH_READ_COLUMNS, missing_ok=True))
+    return rows
+
+
+def acquire_global_lock(
+    scope: str,
+    holder: str,
+    ttl_sec: int | None = None,
+    job_fields: Mapping[str, Any] | None = None,
+) -> str | None:
+    """获取全局原始锁（PK=LOCK#global:{scope}）；成功返回 None，占用返回持有 job_id。"""
+    payload: dict[str, Any] = {"job_id": str(holder)}
+    for key, value in dict(job_fields or {}).items():
+        if value is not None:
+            payload[key] = value
+    existing = ddbx.acquire_lock(
+        f"{const.GLOBAL_LOCK_PREFIX}{scope}",
+        payload,
+        int(ttl_sec or const.LOCK_TTL_SEC),
+    )
+    if existing is None:
+        return None
+    job = existing.get("job") if isinstance(existing.get("job"), dict) else {}
+    return str(job.get("job_id") or "unknown")
+
+
+def renew_global_lock(scope: str, holder: str, ttl_sec: int | None = None) -> bool:
+    return ddbx.renew_lock(
+        f"{const.GLOBAL_LOCK_PREFIX}{scope}",
+        str(holder or ""),
+        int(ttl_sec or const.LOCK_TTL_SEC),
+    )
+
+
+def release_global_lock(scope: str, holder: str) -> None:
+    ddbx.release_lock(f"{const.GLOBAL_LOCK_PREFIX}{scope}", str(holder or ""))
+
+
+def find_global_lock(scope: str) -> dict[str, Any] | None:
+    lock = ddbx.get_lock(f"{const.GLOBAL_LOCK_PREFIX}{scope}")
+    if not lock:
+        return None
+    if int(lock.get("expires_at") or 0) <= now_ms():
+        return None
+    job = lock.get("job") if isinstance(lock.get("job"), dict) else {}
+    return {"lock": lock, "job": dict(job)}
 
 
 # ---------------------------------------------------------------------------
@@ -1012,7 +1208,13 @@ def delete_many(keys: Iterable[str]) -> None:
         chunk = unique[start : start + 1000]
         if not chunk:
             continue
-        s3().delete_objects(Bucket=bucket(), Delete={"Objects": [{"Key": key} for key in chunk], "Quiet": True})
+        response = s3().delete_objects(
+            Bucket=bucket(),
+            Delete={"Objects": [{"Key": key} for key in chunk], "Quiet": True},
+        ) or {}
+        errors = response.get("Errors") or []
+        if errors:
+            raise S3BatchDeleteError(errors)
 
 
 def copy_object(source_key: str, dest_key: str, tags: Mapping[str, str] | None = None) -> None:
@@ -1074,8 +1276,17 @@ def list_all(prefix: str) -> list[dict[str, Any]]:
 
 
 def list_common_prefixes(prefix: str) -> list[str]:
-    page_result = s3().list_objects_v2(Bucket=bucket(), Prefix=prefix, Delimiter="/")
-    return [p.get("Prefix") or "" for p in (page_result.get("CommonPrefixes") or [])]
+    prefixes: list[str] = []
+    token: str | None = None
+    while True:
+        kwargs: dict[str, Any] = {"Bucket": bucket(), "Prefix": prefix, "Delimiter": "/"}
+        if token:
+            kwargs["ContinuationToken"] = token
+        page_result = s3().list_objects_v2(**kwargs)
+        prefixes.extend(str(p.get("Prefix") or "") for p in (page_result.get("CommonPrefixes") or []))
+        if not page_result.get("IsTruncated"):
+            return [value for value in prefixes if value]
+        token = page_result.get("NextContinuationToken")
 
 
 def presign_get(
@@ -1195,8 +1406,8 @@ def _plain_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [_plain(dict(row)) for row in rows]
 
 
-def read_registry() -> list[dict[str, Any]] | None:
-    return ddbx.scan_registry_rows() or None
+def read_registry(consistent: bool = False) -> list[dict[str, Any]] | None:
+    return ddbx.scan_registry_rows(consistent=consistent) or None
 
 
 def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
@@ -1206,7 +1417,7 @@ def write_registry(rows: Sequence[Mapping[str, Any]]) -> None:
     update_registry_fields / delete_registry_row，避免 scan→全量 put 造成并发覆盖或误删其他用户。
     """
     keep = {str(row.get("user_uuid") or "") for row in rows}
-    existing = {str(row.get("user_uuid") or "") for row in ddbx.scan_registry_rows()}
+    existing = {str(row.get("user_uuid") or "") for row in ddbx.scan_registry_rows(consistent=True)}
     for row in rows:
         ddbx.put_registry_row(row)
     for user_uuid in existing - keep:
@@ -1233,6 +1444,11 @@ def update_registry_fields(
     *,
     expected_updated_at: int | None = None,
     forbid_deleting: bool = False,
+    expected_status: str | None = None,
+    expected_role: str | None = None,
+    forbid_auth_pending: bool = False,
+    expected_auth_pending: str | None = None,
+    expected_auth_pending_at: int | None = None,
 ) -> bool:
     return ddbx.update_registry_fields(
         user_uuid,
@@ -1240,6 +1456,11 @@ def update_registry_fields(
         removes,
         expected_updated_at=expected_updated_at,
         forbid_deleting=forbid_deleting,
+        expected_status=expected_status,
+        expected_role=expected_role,
+        forbid_auth_pending=forbid_auth_pending,
+        expected_auth_pending=expected_auth_pending,
+        expected_auth_pending_at=expected_auth_pending_at,
     )
 
 
@@ -1424,6 +1645,8 @@ def auth_guard(
     status = str(row.get("status") or "")
     if status in (const.USER_STATUS_DISABLED, const.USER_STATUS_DELETING):
         raise ApiError(403, "ACCOUNT_DISABLED")
+    if row.get("auth_pending"):
+        raise ApiError(401, "AUTH_TOKEN_STALE")
     iat_raw = value.get("iat")
     try:
         iat_ms = int(float(iat_raw)) * const.MS_PER_SEC if iat_raw is not None else 0
@@ -1646,8 +1869,8 @@ def document_from_bytes(data: bytes) -> tuple[dict[str, Any], str]:
 # ---------------------------------------------------------------------------
 
 
-def get_note_map(owner_uuid: str, note_id: str) -> dict[str, Any] | None:
-    item = ddb.get_note_item(note_id)
+def get_note_map(owner_uuid: str, note_id: str, generation: str | None = None) -> dict[str, Any] | None:
+    item = ddb.get_note_item(note_id, owner_uuid=owner_uuid, generation=generation)
     return ddb.note_pointer_from_item(item) if item else None
 
 
@@ -1665,10 +1888,15 @@ def delete_note_map(owner_uuid: str, note_id: str) -> None:
     ddb.delete_note_item(note_id)
 
 
-def get_note(owner_uuid: str, note_id: str, missing_ok: bool = True) -> tuple[dict[str, Any], dict[str, Any], str, str, str | None] | None:
+def get_note(
+    owner_uuid: str,
+    note_id: str,
+    missing_ok: bool = True,
+    generation: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], str, str, str | None] | None:
     """读指针与正文：返回 (pointer, frontmatter, body, raw_text, etag)。"""
 
-    pointer = get_note_map(owner_uuid, note_id)
+    pointer = get_note_map(owner_uuid, note_id, generation=generation)
     if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
         return None
     obj = get_object(str(pointer.get("key") or ""), missing_ok=True)
@@ -1783,9 +2011,8 @@ def find_incoming_shares(caller_uuid: str) -> list[dict[str, Any]]:
 
 
 def find_note_owner(caller_uuid: str, note_id: str) -> str | None:
-    item = ddb.get_note_item(note_id)
-    owner_uuid = str(item.get("owner_uuid") or "") if item else ""
-    return owner_uuid or None
+    owner_uuid = ddb.get_note_owner(note_id)
+    return str(owner_uuid) if owner_uuid else None
 
 
 def share_access_detail(
@@ -1955,6 +2182,7 @@ def write_dir_meta(
     state: str = const.TARGET_ACTIVE,
     trashed_at: int | None = None,
     purge_after: int | None = None,
+    generation: str | None = None,
 ) -> str | None:
     expected = int(if_match) if if_match and str(if_match).isdigit() else None
     ok = ddbx.put_dir_meta(
@@ -1965,6 +2193,7 @@ def write_dir_meta(
         purge_after=purge_after,
         if_none_match=if_none_match,
         expected_updated_at=expected,
+        generation=generation,
     )
     if not ok:
         raise S3Conflict("dir meta conflict")
@@ -1973,6 +2202,10 @@ def write_dir_meta(
 
 def delete_dir_meta(owner_uuid: str, category_path: str) -> None:
     ddbx.delete_dir_item(owner_uuid, category_path)
+
+
+def delete_trashed_dir_meta(owner_uuid: str, category_path: str, generation: str | None = None) -> None:
+    ddbx.delete_trashed_dir_item(owner_uuid, category_path, generation)
 
 
 def ensure_ancestor_dirs(owner_uuid: str, category_path: str, created_by: str | None = None) -> None:
@@ -2025,42 +2258,62 @@ def ensure_unique_name(owner_uuid: str, parent_path: str, base_name: str, is_dir
 # ---------------------------------------------------------------------------
 
 
-def read_index_rows(user_uuid: str, columns: Sequence[str] | None = None, missing_ok: bool = False) -> dict[str, dict[str, Any]]:
+def read_index_rows(
+    user_uuid: str,
+    columns: Sequence[str] | None = None,
+    missing_ok: bool = False,
+    generation: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    gen = generation if generation is not None else active_index_generation(user_uuid)
     rows: dict[str, dict[str, Any]] = {}
-    for item in ddb.query_all_notes(user_uuid):
+    for item in ddb.query_all_notes(user_uuid, gen):
         note_id = str(item.get("note_id") or "")
         if note_id:
             rows[note_id] = ddb.note_row_from_item(item)
     return rows
 
 
-def create_index_row(user_uuid: str, row: Mapping[str, Any]) -> bool:
+def create_index_row(user_uuid: str, row: Mapping[str, Any], generation: str | None = None) -> bool:
     """条件新建笔记索引行（PutItem 条件 attribute_not_exists(pk)）；已存在返回 False。"""
-    return ddb.create_note_item(row)
+    return ddb.create_note_item(row, generation)
 
 
-def update_index_row(user_uuid: str, row: Mapping[str, Any], expected_version: int | None = None) -> bool:
-    """单行条件更新笔记索引行（UpdateItem；expected_version 给出时条件 version = :expected，不覆盖 active_share_count）。"""
-    return ddb.update_note_item(row, expected_version)
+def update_index_row(
+    user_uuid: str,
+    row: Mapping[str, Any],
+    expected_version: int | None = None,
+    expected_state: str | None = None,
+    expected_key: str | None = None,
+    generation: str | None = None,
+) -> bool:
+    """单行条件更新笔记索引行；条件含 generation / version / state / key（给出时），不覆盖 active_share_count。"""
+    return ddb.update_note_item(
+        row,
+        expected_version,
+        expected_state,
+        expected_key,
+        generation=generation,
+        expected_generation=generation,
+    )
 
 
-def append_index_row(user_uuid: str, row: Mapping[str, Any]) -> None:
+def append_index_row(user_uuid: str, row: Mapping[str, Any], generation: str | None = None) -> None:
     """整行覆盖写 DynamoDB 笔记索引行（仅索引重建/修复使用；在线写路径用 create_index_row / update_index_row）。"""
-    ddb.put_note_row(row)
+    ddb.put_note_row(row, generation)
 
 
-def write_index_rows_to_ddb(rows: Iterable[Mapping[str, Any]]) -> None:
+def write_index_rows_to_ddb(rows: Iterable[Mapping[str, Any]], generation: str | None = None) -> None:
     for row in rows:
-        ddb.put_note_row(row)
+        ddb.put_note_row(row, generation)
 
 
-def clear_ddb_notes(owner_uuid: str) -> None:
-    ddb.delete_notes_for_owner(owner_uuid)
+def clear_ddb_notes(owner_uuid: str, generation: str | None = None) -> None:
+    ddb.delete_notes_for_owner(owner_uuid, generation)
 
 
-def get_note_row(owner_uuid: str, note_id: str) -> dict[str, Any]:
+def get_note_row(owner_uuid: str, note_id: str, generation: str | None = None) -> dict[str, Any]:
     """单篇索引行；DynamoDB 模式走 GetItem，避免为一行读整份索引。"""
-    item = ddb.get_note_item(note_id)
+    item = ddb.get_note_item(note_id, owner_uuid=owner_uuid, generation=generation)
     if not item or str(item.get("owner_uuid") or "") != owner_uuid:
         return {}
     return ddb.note_row_from_item(item)
@@ -2074,17 +2327,19 @@ def list_note_page(
     tag: str | None,
     page: int,
     page_size: int,
+    generation: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool, int] | None:
-    """DynamoDB 默认 updated 分页：Query Limit，第 1 页只读 page_size 条。
+    """DynamoDB 默认 updated 分页：Query Limit，第 1 页只读 page_size 条（全分页耗尽）。
 
     其它排序/标签过滤返回 None，由 handler 回退到原有读全量路径。
     """
     if sort != "updated" or tag is not None:
         return None
+    gen = generation if generation is not None else active_index_generation(owner_uuid)
     target = page * page_size + 1
     rows: list[dict[str, Any]] = []
     start: Mapping[str, Any] | None = None
-    for _ in range(50):
+    while True:
         remaining = target - len(rows)
         if remaining <= 0:
             break
@@ -2093,6 +2348,7 @@ def list_note_page(
             None if all_flag else category_path,
             remaining,
             start,
+            gen,
         )
         for item in items:
             if str(item.get("state") or "") != const.TARGET_ACTIVE:
@@ -2106,9 +2362,9 @@ def list_note_page(
     return page_rows, has_more, len(rows)
 
 
-def mark_index_deleted(user_uuid: str, note_id: str) -> None:
+def mark_index_deleted(user_uuid: str, note_id: str, generation: str | None = None) -> None:
     row = {"note_id": note_id, "owner_uuid": user_uuid, "state": const.TARGET_DELETED, "updated_at": now_ms()}
-    append_index_row(user_uuid, row)
+    append_index_row(user_uuid, row, generation)
 
 
 # ---------------------------------------------------------------------------
@@ -2256,13 +2512,23 @@ def invoke_pdf_renderer(payload: Mapping[str, Any]) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def acquire_lock(owner_uuid: str, lock_key_value: str, job_id: str) -> str | None:
+def acquire_lock(
+    owner_uuid: str,
+    lock_key_value: str,
+    job_id: str,
+    job_fields: Mapping[str, Any] | None = None,
+    ttl_sec: int | None = None,
+) -> str | None:
     """成功获取返回 None；已被占用返回现有 job_id。"""
 
+    payload: dict[str, Any] = {"job_id": job_id}
+    for key, value in dict(job_fields or {}).items():
+        if value is not None:
+            payload[key] = value
     existing = ddbx.acquire_lock(
         f"{owner_uuid}:{lock_key_value}",
-        {"job_id": job_id},
-        const.LOCK_TTL_SEC,
+        payload,
+        int(ttl_sec or const.LOCK_TTL_SEC),
     )
     if existing is None:
         return None
@@ -2270,8 +2536,140 @@ def acquire_lock(owner_uuid: str, lock_key_value: str, job_id: str) -> str | Non
     return str(job.get("job_id") or "unknown")
 
 
+def acquire_or_renew_lock(
+    owner_uuid: str,
+    lock_key_value: str,
+    job_id: str,
+    job_fields: Mapping[str, Any] | None = None,
+    ttl_sec: int | None = None,
+) -> str | None:
+    """获取锁；若锁已由同一 job_id 持有则续期并返回 None；被其它 job 占用返回其 job_id。"""
+    payload: dict[str, Any] = {"job_id": job_id}
+    for key, value in dict(job_fields or {}).items():
+        if value is not None:
+            payload[key] = value
+    existing = ddbx.acquire_lock(
+        f"{owner_uuid}:{lock_key_value}",
+        payload,
+        int(ttl_sec or const.LOCK_TTL_SEC),
+    )
+    if existing is None:
+        return None
+    job = existing.get("job") if isinstance(existing.get("job"), dict) else {}
+    existing_id = str(job.get("job_id") or "unknown")
+    if existing_id == str(job_id):
+        ddbx.renew_lock(f"{owner_uuid}:{lock_key_value}", str(job_id), int(ttl_sec or const.LOCK_TTL_SEC))
+        return None
+    return existing_id
+
+
+def renew_lock(owner_uuid: str, lock_key_value: str, job_id: str, ttl_sec: int | None = None) -> bool:
+    return ddbx.renew_lock(
+        f"{owner_uuid}:{lock_key_value}",
+        str(job_id or ""),
+        int(ttl_sec or const.LOCK_TTL_SEC),
+    )
+
+
 def release_lock(owner_uuid: str, lock_key_value: str, job_id: str | None = None) -> None:
     ddbx.release_lock(f"{owner_uuid}:{lock_key_value}", str(job_id or ""))
+
+
+def note_lock_key(note_id: str) -> str:
+    return f"note:{note_id}"
+
+
+def acquire_note_lock(owner_uuid: str, note_id: str) -> str | None:
+    """获取单篇笔记写互斥锁；成功返回 token，占用中返回 None。"""
+    token = new_ulid()
+    existing = ddbx.acquire_lock(
+        f"{owner_uuid}:{note_lock_key(note_id)}",
+        {"job_id": token, "type": "note_write"},
+        const.NOTE_LOCK_TTL_SEC,
+    )
+    return None if existing is not None else token
+
+
+def release_note_lock(owner_uuid: str, note_id: str, token: str) -> None:
+    ddbx.release_lock(f"{owner_uuid}:{note_lock_key(note_id)}", token)
+
+
+@contextlib.contextmanager
+def rebuild_write_guard(
+    owner_uuid: str,
+    wait_sec: float = 2.0,
+):
+    """在线写路径短暂持有目标用户重建互斥锁，与索引重建 worker 原子互斥。
+
+    - 若重建 worker 持有 `rebuild_index` 目标锁，立即 409 `JOB_RUNNING`；
+    - 若其他同用户在线写短暂持有 `online_write` 锁，短暂等待后重试；
+    - 释放失败由短 TTL 兜底，避免锁泄漏。
+    """
+    holder = f"online:{new_ulid()}"
+    lock_key = f"{owner_uuid}:{const.REBUILD_TARGET_LOCK}"
+    deadline = time.monotonic() + max(0.0, float(wait_sec))
+    while True:
+        existing = ddbx.acquire_lock(
+            lock_key,
+            {"job_id": holder, "type": const.ONLINE_WRITE_LOCK_TYPE},
+            const.ONLINE_WRITE_LOCK_TTL_SEC,
+        )
+        if existing is None:
+            break
+        lock_job = existing.get("job") if isinstance(existing.get("job"), Mapping) else {}
+        lock_type = str(lock_job.get("type") or "")
+        if lock_type != const.ONLINE_WRITE_LOCK_TYPE or time.monotonic() >= deadline:
+            raise job_running_error({"lock": existing, "job": lock_job})
+        time.sleep(0.05)
+    try:
+        yield holder
+    finally:
+        try:
+            release_lock(owner_uuid, const.REBUILD_TARGET_LOCK, holder)
+        except Exception:  # noqa: BLE001 - 释放失败由 TTL 过期兜底
+            pass
+
+
+@contextlib.contextmanager
+def note_write_lock(
+    owner_uuid: str,
+    note_id: str,
+    conflict_error: Callable[[], Exception] | None = None,
+):
+    """同一篇笔记的正文 / 元数据 / 状态写路径统一互斥（锁 TTL 兜底异常退出）。"""
+    with rebuild_write_guard(owner_uuid):
+        token = acquire_note_lock(owner_uuid, note_id)
+        if token is None:
+            raise conflict_error() if conflict_error is not None else ApiError(412, "NOTE_CONFLICT")
+        try:
+            yield token
+        finally:
+            try:
+                release_note_lock(owner_uuid, note_id, token)
+            except Exception:  # noqa: BLE001 - 释放失败由 TTL 过期兜底
+                pass
+
+
+def restore_object_document(key: str, document_text: str, expected_etag: str | None) -> bool:
+    """S3 正文已写入但索引条件更新失败时，按新 ETag 条件写回旧文档；失败返回 False。"""
+    if not key or expected_etag is None:
+        return False
+    data = document_text.encode("utf-8")
+    for _attempt in range(2):
+        try:
+            put_bytes(
+                key,
+                data,
+                const.MARKDOWN_CONTENT_TYPE,
+                if_match=expected_etag,
+                cache_control="private, no-store",
+            )
+            return True
+        except S3Conflict:
+            return False
+        except Exception:  # noqa: BLE001 - 重试一次
+            continue
+    return False
 
 
 def find_lock(owner_uuid: str, lock_key_value: str) -> dict[str, Any] | None:
@@ -2280,8 +2678,12 @@ def find_lock(owner_uuid: str, lock_key_value: str) -> dict[str, Any] | None:
         return None
     if int(lock.get("expires_at") or 0) <= now_ms():
         return None
-    job_id = str((lock.get("job") or {}).get("job_id") or "")
+    lock_job = lock.get("job") if isinstance(lock.get("job"), dict) else {}
+    job_id = str(lock_job.get("job_id") or "")
     job = get_job(owner_uuid, job_id) if job_id else None
+    # 目标用户锁归属管理员任务时，owner 下查不到 job，回退到锁内嵌的任务元数据。
+    if not isinstance(job, dict):
+        job = dict(lock_job) if lock_job else {"job_id": job_id}
     return {"lock": lock, "job": job}
 
 
@@ -2304,7 +2706,22 @@ def dir_job_conflict(owner_uuid: str, category_path: str, include_self: bool = T
     return None
 
 
+def rebuild_conflict(owner_uuid: str) -> dict[str, Any] | None:
+    """目标用户重建互斥状态：重建构建/切换期间阻止该用户在线写路径。"""
+    found = find_lock(owner_uuid, const.REBUILD_TARGET_LOCK)
+    if not found:
+        return None
+    job = found.get("job") if isinstance(found.get("job"), Mapping) else {}
+    if str(job.get("type") or "") == const.ONLINE_WRITE_LOCK_TYPE:
+        # 同用户在线写短暂持有的在线写锁不等同于重建锁；写路径由 rebuild_write_guard 串行。
+        return None
+    return found
+
+
 def note_job_conflict(owner_uuid: str, note_id: str) -> dict[str, Any] | None:
+    rebuild = rebuild_conflict(owner_uuid)
+    if rebuild:
+        return rebuild
     purge = find_lock(owner_uuid, "trash_ops")
     if purge:
         job = purge.get("job") or {}
@@ -2317,7 +2734,10 @@ def note_job_conflict(owner_uuid: str, note_id: str) -> dict[str, Any] | None:
 
 
 def job_running_error(found: Mapping[str, Any]) -> ApiError:
-    job = found.get("job") or {}
+    job = found.get("job") if isinstance(found.get("job"), Mapping) else {}
+    if not job:
+        lock = found.get("lock") if isinstance(found.get("lock"), Mapping) else {}
+        job = lock.get("job") if isinstance(lock.get("job"), Mapping) else {}
     message = const.ERRORS["JOB_RUNNING"][1]
     return ApiError(409, "JOB_RUNNING", message, headers={"X-Job-Id": str(job.get("job_id") or "")}, log_code=const.LOG_CODE_JOB_RUNNING)
 
@@ -2405,19 +2825,26 @@ def save_version_snapshot(owner_uuid: str, note_id: str, document_text: str, now
 # ---------------------------------------------------------------------------
 
 
-def read_refs(owner_uuid: str) -> dict[str, Any]:
-    value, _ = get_doc(refs_key(owner_uuid), missing_ok=True)
+def read_refs(owner_uuid: str, generation: str | None = None) -> dict[str, Any]:
+    gen = generation if generation is not None else active_index_generation(owner_uuid)
+    value, _ = get_doc(refs_key(owner_uuid, gen), missing_ok=True)
     if isinstance(value, dict) and isinstance(value.get("refs"), dict):
         return value
     return {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "refs": {}}
 
 
-def write_refs(owner_uuid: str, refs: Mapping[str, Any]) -> None:
-    put_doc(refs_key(owner_uuid), dict(refs))
+def write_refs(owner_uuid: str, refs: Mapping[str, Any], generation: str | None = None) -> None:
+    gen = generation if generation is not None else active_index_generation(owner_uuid)
+    put_doc(refs_key(owner_uuid, gen), dict(refs))
 
 
-def ref_note_ids(owner_uuid: str, asset_id: str, refs: Mapping[str, Any] | None = None) -> list[str]:
-    data = refs if refs is not None else read_refs(owner_uuid)
+def ref_note_ids(
+    owner_uuid: str,
+    asset_id: str,
+    refs: Mapping[str, Any] | None = None,
+    generation: str | None = None,
+) -> list[str]:
+    data = refs if refs is not None else read_refs(owner_uuid, generation)
     value = (data.get("refs") or {}).get(asset_id)
     return [str(v) for v in value] if isinstance(value, list) else []
 
@@ -2427,12 +2854,14 @@ def merge_note_asset_refs(
     note_id: str,
     asset_ids: Iterable[str],
     max_attempts: int = 3,
+    generation: str | None = None,
 ) -> None:
     """把 note_id 合并进 assets/_refs.msgpack 的 asset 引用列表（条件写 + 冲突重试）。"""
     wanted = list(dict.fromkeys(str(value).upper() for value in asset_ids if value))
     if not wanted:
         return
-    key = refs_key(owner_uuid)
+    gen = generation if generation is not None else active_index_generation(owner_uuid)
+    key = refs_key(owner_uuid, gen)
     attempts = max(1, int(max_attempts))
     for attempt in range(attempts):
         value, etag = get_doc(key, missing_ok=True)
@@ -2474,9 +2903,10 @@ def count_note_assets(
     owner_uuid: str,
     note_id: str,
     refs: Mapping[str, Any] | None = None,
+    generation: str | None = None,
 ) -> int:
     """统计 assets/_refs.msgpack 中关联该笔记的图片数（与 GET /assets?note_id 同口径）。"""
-    data = refs if refs is not None else read_refs(owner_uuid)
+    data = refs if refs is not None else read_refs(owner_uuid, generation)
     values = data.get("refs") if isinstance(data, Mapping) else None
     if not isinstance(values, Mapping):
         return 0
@@ -2489,9 +2919,11 @@ def add_note_asset_ref(
     asset_id: str,
     max_note_assets: int | None = None,
     max_attempts: int = 3,
+    generation: str | None = None,
 ) -> list[str]:
     """把 note_id 关联到 asset_id（条件写 + 冲突重试）；达到单篇上限时抛 400 ASSET_NOTE_LIMIT。"""
-    key = refs_key(owner_uuid)
+    gen = generation if generation is not None else active_index_generation(owner_uuid)
+    key = refs_key(owner_uuid, gen)
     attempts = max(1, int(max_attempts))
     for attempt in range(attempts):
         value, etag = get_doc(key, missing_ok=True)
@@ -2722,6 +3154,17 @@ def log_event(
     log_json(line)
 
 
+def attach_metric(
+    event: Mapping[str, Any],
+    metrics: Mapping[str, Any],
+    dimensions: Mapping[str, Any] | None = None,
+) -> None:
+    """把 EMF 指标挂到本次请求访问日志行（不额外写日志行）。"""
+    fields = metric_fields(metrics, dimensions)
+    if fields:
+        attach_log(event, **fields)
+
+
 def log_access(
     route_key: str,
     status: int,
@@ -2790,12 +3233,18 @@ def search_shard(term: str) -> int:
     return int(hashlib.sha1(term.encode("utf-8")).hexdigest()[:2], 16) % SEARCH_BASE_SHARDS
 
 
-def search_base_key(user_uuid: str, shard: int) -> str:
-    return user_key(user_uuid, f"{const.SEARCH_BASE}{shard:02d}.parquet")
+def search_base_key(user_uuid: str, shard: int, generation: str | None = None) -> str:
+    gen = generation if generation is not None else active_index_generation(user_uuid)
+    if _generation_value(gen) == const.DEFAULT_INDEX_GENERATION:
+        return user_key(user_uuid, f"{const.SEARCH_BASE}{shard:02d}.parquet")
+    return f"{search_base_prefix(user_uuid, gen)}{shard:02d}.parquet"
 
 
-def search_segment_key(user_uuid: str) -> str:
-    return user_key(user_uuid, f"{const.SEARCH_SEGMENTS}{new_ulid()}.parquet")
+def search_segment_key(user_uuid: str, generation: str | None = None) -> str:
+    gen = generation if generation is not None else active_index_generation(user_uuid)
+    if _generation_value(gen) == const.DEFAULT_INDEX_GENERATION:
+        return user_key(user_uuid, f"{const.SEARCH_SEGMENTS}{new_ulid()}.parquet")
+    return f"{search_segments_prefix(user_uuid, gen)}{new_ulid()}.parquet"
 
 
 def tokenize(text: str, unique: bool = False) -> list[str]:
@@ -2877,16 +3326,24 @@ def _segment_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def write_search_segment(user_uuid: str, rows: Sequence[Mapping[str, Any]]) -> None:
+def write_search_segment(
+    user_uuid: str,
+    rows: Sequence[Mapping[str, Any]],
+    generation: str | None = None,
+    strict: bool = False,
+) -> None:
     if not rows:
         return
+    gen = generation if generation is not None else active_index_generation(user_uuid)
     try:
         write_parquet(
-            search_segment_key(user_uuid),
+            search_segment_key(user_uuid, gen),
             _segment_rows(rows),
             tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D},
         )
-    except Exception as exc:  # noqa: BLE001 - 搜索索引可重建，失败不阻断写接口
+    except Exception as exc:  # noqa: BLE001 - 重建 shadow 写失败必须中断；在线写可 soft-log 由维护重建
+        if strict:
+            raise
         record_soft_log(search_segment_write_failed=type(exc).__name__)
 
 
@@ -2899,12 +3356,30 @@ def search_postings_rows(
     return _postings_rows(note_id, op, title, tags, body)
 
 
-def write_search_upsert(user_uuid: str, note_id: str, title: str, tags: Sequence[str], body: str) -> None:
-    write_search_segment(user_uuid, _postings_rows(note_id, "upsert", title, tags, body))
+def write_search_upsert(
+    user_uuid: str,
+    note_id: str,
+    title: str,
+    tags: Sequence[str],
+    body: str,
+    generation: str | None = None,
+    strict: bool = False,
+) -> None:
+    gen = generation if generation is not None else active_index_generation(user_uuid)
+    write_search_segment(user_uuid, _postings_rows(note_id, "upsert", title, tags, body), gen, strict=strict)
 
 
-def write_search_delete(user_uuid: str, note_id: str, title: str, tags: Sequence[str], body: str) -> None:
-    write_search_segment(user_uuid, _postings_rows(note_id, "delete", title, tags, body))
+def write_search_delete(
+    user_uuid: str,
+    note_id: str,
+    title: str,
+    tags: Sequence[str],
+    body: str,
+    generation: str | None = None,
+    strict: bool = False,
+) -> None:
+    gen = generation if generation is not None else active_index_generation(user_uuid)
+    write_search_segment(user_uuid, _postings_rows(note_id, "delete", title, tags, body), gen, strict=strict)
 
 
 def write_search_update(
@@ -2916,7 +3391,10 @@ def write_search_update(
     new_title: str,
     new_tags: Sequence[str],
     new_body: str,
+    generation: str | None = None,
+    strict: bool = False,
 ) -> None:
+    gen = generation if generation is not None else active_index_generation(user_uuid)
     old_keys = {(row["term"], row["field"]) for row in _postings_rows(note_id, "upsert", old_title, old_tags, old_body)}
     new_rows = _postings_rows(note_id, "upsert", new_title, new_tags, new_body)
     new_keys = {(row["term"], row["field"]) for row in new_rows}
@@ -2925,11 +3403,13 @@ def write_search_update(
         {"term": term, "note_id": note_id, "field": field, "tf": 0, "op": "delete"}
         for term, field in sorted(removed)
     ]
-    write_search_segment(user_uuid, delete_rows + new_rows)
+    write_search_segment(user_uuid, delete_rows + new_rows, gen, strict=strict)
 
 
 def read_search_postings(
-    user_uuid: str, terms: Sequence[str]
+    user_uuid: str,
+    terms: Sequence[str],
+    generation: str | None = None,
 ) -> tuple[dict[str, dict[tuple[str, str], int]], dict[str, str], int]:
     """合并 base 分片与增量段，返回 {note_id: {(term, field): tf}}、空摘要字典（兼容旧调用方）、扫描段数。"""
 
@@ -2937,10 +3417,10 @@ def read_search_postings(
     postings: dict[str, dict[tuple[str, str], int]] = {}
     if not wanted:
         return postings, {}, 0
-
+    gen = generation if generation is not None else active_index_generation(user_uuid)
     scanned = 0
     for shard in sorted({search_shard(term) for term in wanted}):
-        rows = read_parquet(search_base_key(user_uuid, shard), columns=SEARCH_READ_COLUMNS, missing_ok=True)
+        rows = read_parquet(search_base_key(user_uuid, shard, gen), columns=SEARCH_READ_COLUMNS, missing_ok=True)
         for row in rows:
             term = str(row.get("term") or "")
             if term not in wanted:
@@ -2954,7 +3434,7 @@ def read_search_postings(
             else:
                 postings.setdefault(note_id, {})[(term, field)] = int(row.get("tf") or 1)
 
-    segments = list_all(search_segments_prefix(user_uuid))
+    segments = list_all(search_segments_prefix(user_uuid, gen))
     segments.sort(key=lambda item: item["key"])
     segments = segments[-SEARCH_SEGMENT_LIMIT:]
     for item in segments:
@@ -2984,37 +3464,81 @@ def search_score(fields: Mapping[tuple[str, str], int]) -> int:
 # ---------------------------------------------------------------------------
 
 
-def public_index_base_key(shard: int) -> str:
-    return f"{const.PUBLIC_INDEX}base/{shard:02d}.parquet"
+def _public_index_prefix(generation: str) -> str:
+    gen = _generation_value(generation)
+    if gen == const.DEFAULT_INDEX_GENERATION:
+        return const.PUBLIC_INDEX
+    return f"{const.PUBLIC_INDEX_GENERATIONS}{gen}/"
 
 
-def public_index_segments_prefix() -> str:
-    return f"{const.PUBLIC_INDEX}segments/"
+def public_index_base_prefix(generation: str | None = None) -> str:
+    gen = generation if generation is not None else public_index_active_generation()
+    return f"{_public_index_prefix(gen)}base/"
 
 
-def public_index_segment_key() -> str:
-    return f"{const.PUBLIC_INDEX}segments/{new_ulid()}.parquet"
+def public_index_base_key(shard: int, generation: str | None = None) -> str:
+    gen = generation if generation is not None else public_index_active_generation()
+    return f"{_public_index_prefix(gen)}base/{shard:02d}.parquet"
 
 
-def public_index_compaction_key() -> str:
-    return f"{const.PUBLIC_INDEX}compaction.json"
+def public_index_segments_prefix(generation: str | None = None) -> str:
+    gen = generation if generation is not None else public_index_active_generation()
+    return f"{_public_index_prefix(gen)}segments/"
 
 
-def write_public_search_segment(rows: Sequence[Mapping[str, Any]]) -> None:
+def public_index_segment_key(generation: str | None = None) -> str:
+    gen = generation if generation is not None else public_index_write_generation()
+    return f"{_public_index_prefix(gen)}segments/{new_ulid()}.parquet"
+
+
+def public_index_compaction_key(generation: str | None = None) -> str:
+    gen = generation if generation is not None else public_index_active_generation()
+    return f"{_public_index_prefix(gen)}compaction.json"
+
+
+def public_index_compaction_pending_key(generation: str | None = None) -> str:
+    gen = generation if generation is not None else public_index_active_generation()
+    return f"{_public_index_prefix(gen)}compaction.pending.json"
+
+
+def write_public_search_segment(
+    rows: Sequence[Mapping[str, Any]],
+    generation: str | None = None,
+    strict: bool = False,
+) -> None:
     if not rows:
         return
+    gen = generation if generation is not None else public_index_write_generation()
     try:
-        write_parquet(public_index_segment_key(), _segment_rows(rows), tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D})
-    except Exception as exc:  # noqa: BLE001 - 公开索引可重建，失败不阻断写接口
+        write_parquet(public_index_segment_key(gen), _segment_rows(rows), tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D})
+    except Exception as exc:  # noqa: BLE001 - 重建 shadow 写失败必须中断；在线写可 soft-log
+        if strict:
+            raise
         record_soft_log(public_index_write_failed=type(exc).__name__)
 
 
-def write_public_search_upsert(note_id: str, title: str, tags: Sequence[str], body: str) -> None:
-    write_public_search_segment(_postings_rows(note_id, "upsert", title, tags, body))
+def write_public_search_upsert(
+    note_id: str,
+    title: str,
+    tags: Sequence[str],
+    body: str,
+    generation: str | None = None,
+    strict: bool = False,
+) -> None:
+    gen = generation if generation is not None else public_index_write_generation()
+    write_public_search_segment(_postings_rows(note_id, "upsert", title, tags, body), gen, strict=strict)
 
 
-def write_public_search_delete(note_id: str, title: str, tags: Sequence[str], body: str) -> None:
-    write_public_search_segment(_postings_rows(note_id, "delete", title, tags, body))
+def write_public_search_delete(
+    note_id: str,
+    title: str,
+    tags: Sequence[str],
+    body: str,
+    generation: str | None = None,
+    strict: bool = False,
+) -> None:
+    gen = generation if generation is not None else public_index_write_generation()
+    write_public_search_segment(_postings_rows(note_id, "delete", title, tags, body), gen, strict=strict)
 
 
 def write_public_search_update(
@@ -3025,7 +3549,10 @@ def write_public_search_update(
     new_title: str,
     new_tags: Sequence[str],
     new_body: str,
+    generation: str | None = None,
+    strict: bool = False,
 ) -> None:
+    gen = generation if generation is not None else public_index_write_generation()
     old_keys = {(row["term"], row["field"]) for row in _postings_rows(note_id, "upsert", old_title, old_tags, old_body)}
     new_rows = _postings_rows(note_id, "upsert", new_title, new_tags, new_body)
     new_keys = {(row["term"], row["field"]) for row in new_rows}
@@ -3033,7 +3560,7 @@ def write_public_search_update(
         {"term": term, "note_id": note_id, "field": field, "tf": 0, "op": "delete"}
         for term, field in sorted(old_keys - new_keys)
     ]
-    write_public_search_segment(delete_rows + new_rows)
+    write_public_search_segment(delete_rows + new_rows, gen, strict=strict)
 
 
 def _apply_posting(postings: dict[str, dict[tuple[str, str], int]], row: Mapping[str, Any], wanted: set[str]) -> None:
@@ -3050,17 +3577,21 @@ def _apply_posting(postings: dict[str, dict[tuple[str, str], int]], row: Mapping
         postings.setdefault(note_id, {})[(term, field)] = int(row.get("tf") or 1)
 
 
-def read_public_search_postings(terms: Sequence[str]) -> tuple[dict[str, dict[tuple[str, str], int]], int]:
+def read_public_search_postings(
+    terms: Sequence[str],
+    generation: str | None = None,
+) -> tuple[dict[str, dict[tuple[str, str], int]], int]:
     """读 public_index base 分片 + 增量段；返回 ({note_id: {(term, field): tf}}, 扫描段数)。"""
 
     wanted = set(terms)
     postings: dict[str, dict[tuple[str, str], int]] = {}
     if not wanted:
         return postings, 0
+    gen = generation if generation is not None else public_index_active_generation()
     for shard in sorted({search_shard(term) for term in wanted}):
-        for row in read_parquet(public_index_base_key(shard), columns=PUBLIC_SEARCH_READ_COLUMNS, missing_ok=True):
+        for row in read_parquet(public_index_base_key(shard, gen), columns=PUBLIC_SEARCH_READ_COLUMNS, missing_ok=True):
             _apply_posting(postings, row, wanted)
-    segments = list_all(public_index_segments_prefix())
+    segments = list_all(public_index_segments_prefix(gen))
     segments.sort(key=lambda item: item["key"])
     segments = segments[-SEARCH_SEGMENT_LIMIT:]
     for item in segments:

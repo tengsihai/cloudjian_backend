@@ -7,28 +7,6 @@ from typing import Any, Mapping
 from cloudjian_common import common, const
 
 
-def _revoke_all_shares(target_uuid: str) -> int:
-    now = common.now_ms()
-    revoked = 0
-    for record in common.list_outgoing_shares(target_uuid):
-        if record.get("status") != const.TARGET_ACTIVE:
-            continue
-        try:
-            if common.revoke_share_record(record, target_uuid, now):
-                revoked += 1
-        except Exception:  # noqa: BLE001
-            continue
-    for record in common.list_incoming_shares(target_uuid):
-        if record.get("status") != const.TARGET_ACTIVE:
-            continue
-        try:
-            if common.revoke_share_record(record, target_uuid, now):
-                revoked += 1
-        except Exception:  # noqa: BLE001
-            continue
-    return revoked
-
-
 def logic(event: Mapping[str, Any]) -> common.Response:
     caller = common.auth_guard(event, require_admin=True)
     params = common.path_params(event)
@@ -102,10 +80,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(500, "COGNITO_ERROR") from exc
     marked_updated_at = fields["updated_at"]
 
-    shares_revoked = _revoke_all_shares(target_uuid)
     try:
         common.invoke_job_worker(job_id, "start", target_uuid)
-    except Exception as exc:  # noqa: BLE001 - 回滚状态与 job
+    except Exception as exc:  # noqa: BLE001 - 回滚状态与 job；共享由 worker 首阶段撤销，当前尚未变更
         try:
             common.update_registry_fields(
                 target_uuid,
@@ -119,8 +96,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         common.release_lock(target_uuid, lock_value, job_id)
         raise common.ApiError(500, "COGNITO_ERROR") from exc
 
-    common.log_audit("admin.user.delete", caller["user_uuid"], {"user_uuid": target_uuid, "username": target.get("username"), "shares_revoked": shares_revoked}, "accepted")
-    common.attach_log(event, target_uuid=target_uuid, shares_revoked=shares_revoked, job_id=job_id)
+    common.log_audit("admin.user.delete", caller["user_uuid"], {"user_uuid": target_uuid, "username": target.get("username")}, "accepted")
+    common.attach_log(event, target_uuid=target_uuid, job_id=job_id)
     return common.ok({"job_id": job_id, "user_uuid": target_uuid}, status=202)
 
 

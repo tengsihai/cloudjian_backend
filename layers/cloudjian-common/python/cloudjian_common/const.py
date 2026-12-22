@@ -13,6 +13,8 @@ from __future__ import annotations
 # 通用
 # ---------------------------------------------------------------------------
 SCHEMA_VERSION = 1
+DEFAULT_INDEX_GENERATION = "0"
+PUBLIC_INDEX_OWNER = "__public__"
 JSON_CONTENT_TYPE = "application/json; charset=utf-8"
 MARKDOWN_CONTENT_TYPE = "text/markdown; charset=utf-8"
 PDF_CONTENT_TYPE = "application/pdf"
@@ -21,6 +23,7 @@ PUBLIC_SHORT_CACHE = {"Cache-Control": "public, max-age=60"}
 
 # CloudWatch 自定义指标
 METRIC_NAMESPACE = "cloudjian"
+METRIC_AUTH_STATE_FAILED = "AuthStateFailed"
 # 对外错误码 -> 自动 EMF 指标名（common.dispatch 写入，口径见 03 §7.6）
 ERROR_METRICS = {
     "JOB_RUNNING": "JobRunning",
@@ -81,7 +84,10 @@ DEFAULT_SLUG = "未命名笔记"
 USERS = "users/"
 PUBLINKS = "publinks/"
 PUBLINK_OWNERS = "publinks/_owners/"
+PUBLINK_OWNERS_GENERATIONS = "publinks/_owners/generations/"
 PUBLIC_INDEX = "public_index/"
+PUBLIC_INDEX_GENERATIONS = "public_index/generations/"
+PUBLIC_INDEX_STAGING = "public_index/staging/"
 EXPORTS = "exports/"
 
 NOTES = "notes/"
@@ -91,13 +97,16 @@ FILES = "files/"
 ASSETS_PUBLIC = "assets/public/"
 ASSETS_BY_ASSET = "assets/by_asset/"
 ASSETS_REFS = "assets/_refs.msgpack"
+ASSETS_REFS_GENERATIONS = "assets/_refs.generations/"
 ASSETS_TRASH = "assets/_trash/"
 JOBS = "jobs/"
 LOCKS = "jobs/_locks/"
 SEARCH = "search/"
+SEARCH_GENERATIONS = "search/generations/"
 SEARCH_BASE = "search/base/"
 SEARCH_SEGMENTS = "search/segments/"
 SEARCH_COMPACTION = "search/compaction.json"
+SEARCH_COMPACTION_PENDING = "search/compaction.pending.json"
 
 # 对象标签
 TAG_RETENTION_KEY = "cj:retention"
@@ -110,6 +119,17 @@ TAG_RETENTION_1D = "1d"
 PURGE_JOB_TYPES = ("purge_note", "purge_notes", "purge_dir")
 JOB_BATCH_SIZE = 100
 LOCK_TTL_SEC = 900
+REBUILD_TARGET_LOCK = "rebuild_target"
+REBUILD_TARGET_LOCK_TTL_SEC = 900
+# 在线写路径短暂持有同一目标用户重建锁的类型与 TTL（秒），与重建 worker 互斥
+ONLINE_WRITE_LOCK_TYPE = "online_write"
+ONLINE_WRITE_LOCK_TTL_SEC = 60
+ADMIN_CHANGE_LOCK_TTL_SEC = 60
+GLOBAL_LOCK_PREFIX = "global:"
+ADMIN_CHANGE_LOCK = "admin_change"
+REBUILD_GLOBAL_LOCK = "rebuild_index"
+# 单篇笔记写互斥锁 TTL（秒）：覆盖同步写请求超时，异常退出后自动过期
+NOTE_LOCK_TTL_SEC = 60
 JOB_STATUS_RUNNING = "running"
 JOB_STATUS_DONE = "done"
 JOB_STATUS_FAILED = "failed"
@@ -155,6 +175,10 @@ USER_ROLES = ("admin", "user")
 USER_STATUS_ACTIVE = "active"
 USER_STATUS_DISABLED = "disabled"
 USER_STATUS_DELETING = "deleting"
+# 注册表授权状态转换 pending 标记（01-存储Schema §3.7）
+AUTH_PENDING_PASSWORD_CHANGE = "password_change"
+AUTH_PENDING_PASSWORD_RESET = "password_reset"
+AUTH_PENDING_USER_UPDATE = "user_update"
 # 个人偏好默认值（01-存储Schema §3.11）
 PROFILE_DEFAULTS = {
     "ui_lang": "zh-CN",
@@ -169,6 +193,10 @@ PROFILE_DEFAULTS = {
 TARGET_ACTIVE = "active"
 TARGET_TRASHED = "trashed"
 TARGET_DELETED = "deleted"
+# 公开链接记录状态（01-存储Schema §3.10）
+PUBLINK_STATUS_PENDING = "pending"
+PUBLINK_STATUS_ACTIVE = "active"
+PUBLINK_STATUS_REVOKED = "revoked"
 
 # ---------------------------------------------------------------------------
 # 错误码与默认文案
@@ -217,6 +245,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "DELETE_CONFLICT": (409, "笔记已被删除，无法继续操作"),
     "PUBLIC_NOTE_NOT_FOUND": (404, "链接无效或已失效"),
     "PUBLIC_RATE_LIMITED": (429, "请求过于频繁，请稍后再试"),
+    "PUBLIC_LINK_RECONCILE_PENDING": (500, "分享链接状态待对账，请稍后重试"),
     # 回收站
     "TRASH_PARAM_INVALID": (400, "参数不合法"),
     "TRASH_PATH_NOT_FOUND": (404, "回收站路径不存在"),

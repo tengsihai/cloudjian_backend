@@ -12,7 +12,7 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 from . import const
-from .ddb import _batch_delete_keys, _int, _is_conditional_failure, _plain, _table_for
+from .ddb import _batch_delete_keys, _int, _is_conditional_failure, _norm_generation, _plain, _table_for, get_active_generation, get_index_generations
 
 _META_SK = "META"
 
@@ -26,21 +26,37 @@ def _drop_none(item: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _dir_generation(value: Any | None) -> str:
+    return _norm_generation(value)
+
+
+def _trashed_dir_sk(generation: str) -> str:
+    return _META_SK if generation == const.DEFAULT_INDEX_GENERATION else f"GEN#{generation}"
+
+
+def _trashed_dir_pk(owner_uuid: str, generation: str) -> str:
+    if generation == const.DEFAULT_INDEX_GENERATION:
+        return f"OWNER#{owner_uuid}#TRASH"
+    return f"OWNER#{owner_uuid}#TRASH#GEN#{generation}"
+
+
 def dir_item_from_meta(
     owner_uuid: str,
     meta: Mapping[str, Any],
     state: str = const.TARGET_ACTIVE,
     trashed_at: int | None = None,
     purge_after: int | None = None,
+    generation: str | None = None,
 ) -> dict[str, Any]:
     path = str(meta.get("path") or "")
     if not path:
         return {}
     name = str(meta.get("name") or path.rsplit("/", 1)[-1])
     parent_path = path.rsplit("/", 1)[0] if "/" in path else ""
+    gen = _dir_generation(generation)
     item: dict[str, Any] = {
         "pk": f"DIR#{owner_uuid}#{path}",
-        "sk": _META_SK,
+        "sk": _META_SK if state == const.TARGET_ACTIVE else _trashed_dir_sk(gen),
         "schema_version": const.SCHEMA_VERSION,
         "owner_uuid": owner_uuid,
         "path": path,
@@ -58,14 +74,15 @@ def dir_item_from_meta(
         item["gsi_parent_pk"] = f"OWNER#{owner_uuid}#PARENT#{parent_path}"
         item["gsi_parent_sk"] = f"NAME#{name}"
     elif state == const.TARGET_TRASHED:
-        item["gsi_trash_pk"] = f"OWNER#{owner_uuid}#TRASH"
+        item["gsi_trash_pk"] = _trashed_dir_pk(owner_uuid, gen)
         item["gsi_trash_sk"] = f"PURGE_AFTER#{_int(purge_after):013d}#{path}"
+        if gen != const.DEFAULT_INDEX_GENERATION:
+            item["generation"] = gen
     if trashed_at is not None:
         item["trashed_at"] = _int(trashed_at)
     if purge_after is not None:
         item["purge_after"] = _int(purge_after)
     return _drop_none(item)
-
 
 def dir_meta_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
     return _plain(
@@ -105,13 +122,14 @@ def put_dir_meta(
     purge_after: int | None = None,
     if_none_match: bool = False,
     expected_updated_at: int | None = None,
+    generation: str | None = None,
 ) -> bool:
-    item = dir_item_from_meta(owner_uuid, meta, state, trashed_at, purge_after)
+    item = dir_item_from_meta(owner_uuid, meta, state, trashed_at, purge_after, generation)
     if not item:
         return False
     kwargs: dict[str, Any] = {"Item": item}
     if if_none_match:
-        kwargs["ConditionExpression"] = "attribute_not_exists(pk)"
+        kwargs["ConditionExpression"] = "attribute_not_exists(pk) AND attribute_not_exists(sk)"
     elif expected_updated_at is not None:
         kwargs["ConditionExpression"] = "#u = :u"
         kwargs["ExpressionAttributeNames"] = {"#u": "updated_at"}
@@ -134,31 +152,53 @@ def delete_dir_item(owner_uuid: str, path: str) -> None:
     )
 
 
+def delete_trashed_dir_item(owner_uuid: str, path: str, generation: str | None = None) -> None:
+    """删除指定代际的回收站目录派生项；active 目录项（SK=META）不受影响。"""
+    if not path:
+        return
+    gen = _dir_generation(generation if generation is not None else get_active_generation(owner_uuid))
+    _table_for(const.ENV_DIRS_TABLE).delete_item(
+        Key={"pk": f"DIR#{owner_uuid}#{path}", "sk": _trashed_dir_sk(gen)}
+    )
+
+
 def query_child_dirs(owner_uuid: str, parent_path: str = "") -> list[dict[str, Any]]:
-    response = _table_for(const.ENV_DIRS_TABLE).query(
+    table = _table_for(const.ENV_DIRS_TABLE)
+    rows = _query_pages(
+        table,
         IndexName="ByParent",
         KeyConditionExpression=Key("gsi_parent_pk").eq(
             f"OWNER#{owner_uuid}#PARENT#{parent_path}"
         ),
         ScanIndexForward=True,
     )
-    return [dir_meta_from_item(item) for item in (response.get("Items") or []) if isinstance(item, dict)]
+    return [dir_meta_from_item(item) for item in rows]
 
 
-def query_trashed_dirs(owner_uuid: str) -> list[dict[str, Any]]:
-    response = _table_for(const.ENV_DIRS_TABLE).query(
+def _trashed_dir_rows(owner_uuid: str, generation: str | None = None) -> list[dict[str, Any]]:
+    gen = _dir_generation(generation if generation is not None else get_active_generation(owner_uuid))
+    table = _table_for(const.ENV_DIRS_TABLE)
+    return _query_pages(
+        table,
         IndexName="ByTrash",
-        KeyConditionExpression=Key("gsi_trash_pk").eq(f"OWNER#{owner_uuid}#TRASH"),
+        KeyConditionExpression=Key("gsi_trash_pk").eq(_trashed_dir_pk(owner_uuid, gen)),
         ScanIndexForward=True,
     )
-    return [dir_meta_from_item(item) for item in (response.get("Items") or []) if isinstance(item, dict)]
 
 
-def delete_trashed_dirs(owner_uuid: str) -> int:
-    metas = query_trashed_dirs(owner_uuid)
-    for meta in metas:
-        delete_dir_item(owner_uuid, str(meta.get("path") or ""))
-    return len(metas)
+def query_trashed_dirs(owner_uuid: str, generation: str | None = None) -> list[dict[str, Any]]:
+    return [dir_meta_from_item(item) for item in _trashed_dir_rows(owner_uuid, generation)]
+
+
+def delete_trashed_dirs(owner_uuid: str, generation: str | None = None) -> int:
+    gen = _dir_generation(generation if generation is not None else get_active_generation(owner_uuid))
+    rows = _trashed_dir_rows(owner_uuid, gen)
+    keys = [
+        {"pk": item.get("pk"), "sk": item.get("sk")}
+        for item in rows
+        if item.get("pk") is not None and item.get("sk") is not None
+    ]
+    return _batch_delete_keys(_table_for(const.ENV_DIRS_TABLE), keys)
 
 
 def _query_pages(table: Any, **kwargs: Any) -> list[dict[str, Any]]:
@@ -166,7 +206,7 @@ def _query_pages(table: Any, **kwargs: Any) -> list[dict[str, Any]]:
 
     items: list[dict[str, Any]] = []
     start: dict[str, Any] | None = None
-    for _ in range(100):
+    while True:
         params = dict(kwargs)
         if start:
             params["ExclusiveStartKey"] = start
@@ -174,8 +214,7 @@ def _query_pages(table: Any, **kwargs: Any) -> list[dict[str, Any]]:
         items.extend(item for item in (response.get("Items") or []) if isinstance(item, dict))
         start = response.get("LastEvaluatedKey")
         if not start:
-            break
-    return items
+            return items
 
 
 def delete_dirs_for_owner_batch(owner_uuid: str, limit: int = 100) -> int:
@@ -219,18 +258,19 @@ def delete_dirs_for_owner_batch(owner_uuid: str, limit: int = 100) -> int:
     ]
     trashed_keys: list[dict[str, Any]] = []
     seen = {(key["pk"], key["sk"]) for key in active_keys}
-    for item in _query_pages(
-        table,
-        IndexName="ByTrash",
-        KeyConditionExpression=Key("gsi_trash_pk").eq(f"OWNER#{owner_uuid}#TRASH"),
-        ScanIndexForward=False,
-    ):
-        pk = item.get("pk")
-        sk = item.get("sk")
-        if pk is None or sk is None or (str(pk), str(sk)) in seen:
-            continue
-        seen.add((str(pk), str(sk)))
-        trashed_keys.append({"pk": pk, "sk": sk})
+    for gen in get_index_generations(owner_uuid):
+        for item in _query_pages(
+            table,
+            IndexName="ByTrash",
+            KeyConditionExpression=Key("gsi_trash_pk").eq(_trashed_dir_pk(owner_uuid, gen)),
+            ScanIndexForward=False,
+        ):
+            pk = item.get("pk")
+            sk = item.get("sk")
+            if pk is None or sk is None or (str(pk), str(sk)) in seen:
+                continue
+            seen.add((str(pk), str(sk)))
+            trashed_keys.append({"pk": pk, "sk": sk})
 
     batch_size = max(1, int(limit))
     return _batch_delete_keys(table, (active_keys + trashed_keys)[:batch_size])
@@ -348,15 +388,12 @@ def get_share_record(share_id: str, consistent: bool = True) -> dict[str, Any] |
 
 
 def _query_shares(index: str, pk_name: str, pk_value: str) -> list[dict[str, Any]]:
-    response = _table_for(const.ENV_SHARES_TABLE).query(
+    rows = _query_pages(
+        _table_for(const.ENV_SHARES_TABLE),
         IndexName=index,
         KeyConditionExpression=Key(pk_name).eq(pk_value),
     )
-    return [
-        share_record_from_item(item)
-        for item in (response.get("Items") or [])
-        if isinstance(item, dict)
-    ]
+    return [share_record_from_item(item) for item in rows]
 
 
 def query_shares_by_owner(owner_uuid: str) -> list[dict[str, Any]]:
@@ -396,7 +433,7 @@ def scan_all_shares() -> list[dict[str, Any]]:
     table = _table_for(const.ENV_SHARES_TABLE)
     rows: list[dict[str, Any]] = []
     start: dict[str, Any] | None = None
-    for _ in range(20):
+    while True:
         kwargs: dict[str, Any] = {
             "FilterExpression": "#sk = :sk",
             "ExpressionAttributeNames": {"#sk": "sk"},
@@ -684,6 +721,28 @@ def release_lock(lock_key: str, job_id: str) -> None:
             raise
 
 
+def renew_lock(lock_key: str, job_id: str, ttl_sec: int) -> bool:
+    """仅当锁仍归属 job_id 时续期；返回是否续期成功。"""
+    now = int(time.time() * 1000)
+    try:
+        _table_for(const.ENV_JOBS_TABLE).update_item(
+            Key={"pk": f"LOCK#{lock_key}", "sk": _META_SK},
+            UpdateExpression="SET expires_at = :expires, #ttl = :ttl",
+            ConditionExpression="job.job_id = :job",
+            ExpressionAttributeNames={"#ttl": "ttl"},
+            ExpressionAttributeValues={
+                ":expires": now + max(1, int(ttl_sec)) * 1000,
+                ":ttl": now // 1000 + max(1, int(ttl_sec)),
+                ":job": job_id,
+            },
+        )
+        return True
+    except ClientError as exc:
+        if _is_conditional_failure(exc):
+            return False
+        raise
+
+
 # ---------------------------------------------------------------------------
 # 用户 / 偏好 / 团队配置 cloudjian-users
 # ---------------------------------------------------------------------------
@@ -707,6 +766,8 @@ def registry_item_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "last_login_at": row.get("last_login_at"),
         "last_login_ip": row.get("last_login_ip"),
         "access_logs": row.get("access_logs"),
+        "auth_pending": row.get("auth_pending"),
+        "auth_pending_at": row.get("auth_pending_at"),
         "disabled_at": row.get("disabled_at"),
         "disabled_by": row.get("disabled_by"),
         "delete_job_id": row.get("delete_job_id"),
@@ -832,11 +893,19 @@ def update_registry_fields(
     *,
     expected_updated_at: int | None = None,
     forbid_deleting: bool = False,
+    expected_status: str | None = None,
+    expected_role: str | None = None,
+    forbid_auth_pending: bool = False,
+    expected_auth_pending: str | None = None,
+    expected_auth_pending_at: int | None = None,
 ) -> bool:
     """单行条件更新注册表：只写指定字段，不整行覆盖。
 
     条件：行必须存在；给了 expected_updated_at 时要求 updated_at 相等（乐观锁）；
-    forbid_deleting 时要求 status != deleting。返回 False 表示条件不满足（行不存在或被并发修改）。
+    forbid_deleting 时要求 status != deleting；expected_status / expected_role 要求字段相等；
+    forbid_auth_pending 要求 auth_pending 与 auth_pending_at 均不存在；
+    expected_auth_pending / expected_auth_pending_at 要求 pending 标记与暂存时间一致（完成/补偿栅栏）。
+    返回 False 表示条件不满足（行不存在或被并发修改）。
     """
     names: dict[str, str] = {}
     values: dict[str, Any] = {}
@@ -849,6 +918,27 @@ def update_registry_fields(
         names["#c_status"] = "status"
         values[":c_deleting"] = const.USER_STATUS_DELETING
         clauses.append("#c_status <> :c_deleting")
+    if expected_status is not None:
+        names["#c_status"] = "status"
+        values[":c_status"] = expected_status
+        clauses.append("#c_status = :c_status")
+    if expected_role is not None:
+        names["#c_role"] = "role"
+        values[":c_role"] = expected_role
+        clauses.append("#c_role = :c_role")
+    if forbid_auth_pending:
+        names["#c_pending"] = "auth_pending"
+        names["#c_pending_at"] = "auth_pending_at"
+        clauses.append("attribute_not_exists(#c_pending)")
+        clauses.append("attribute_not_exists(#c_pending_at)")
+    if expected_auth_pending is not None:
+        names["#c_pending"] = "auth_pending"
+        values[":c_pending"] = expected_auth_pending
+        clauses.append("#c_pending = :c_pending")
+    if expected_auth_pending_at is not None:
+        names["#c_pending_at"] = "auth_pending_at"
+        values[":c_pending_at"] = int(expected_auth_pending_at)
+        clauses.append("#c_pending_at = :c_pending_at")
     return _update_registry_item(
         user_uuid,
         sets,
@@ -908,15 +998,16 @@ def delete_username_item(username_lower: str) -> None:
     )
 
 
-def scan_registry_rows() -> list[dict[str, Any]]:
+def scan_registry_rows(consistent: bool = False) -> list[dict[str, Any]]:
     table = _table_for(const.ENV_USERS_TABLE)
     rows: list[dict[str, Any]] = []
     start: dict[str, Any] | None = None
-    for _ in range(20):
+    while True:
         kwargs: dict[str, Any] = {
             "FilterExpression": "#sk = :sk",
             "ExpressionAttributeNames": {"#sk": "sk"},
             "ExpressionAttributeValues": {":sk": "REGISTRY"},
+            "ConsistentRead": bool(consistent),
         }
         if start:
             kwargs["ExclusiveStartKey"] = start
@@ -928,8 +1019,7 @@ def scan_registry_rows() -> list[dict[str, Any]]:
         )
         start = response.get("LastEvaluatedKey")
         if not start:
-            break
-    return rows
+            return rows
 
 
 def profile_item_from_doc(user_uuid: str, profile: Mapping[str, Any]) -> dict[str, Any]:

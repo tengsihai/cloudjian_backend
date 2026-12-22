@@ -119,33 +119,60 @@ def _write_note(user_uuid: str, key: str, frontmatter: Mapping[str, Any], body: 
     )
 
 
-def _update_index(user_uuid: str, note_id: str, frontmatter: Mapping[str, Any], pointer: Mapping[str, Any], state: str, trashed_at: int | None = None, size_bytes: int | None = None) -> None:
-    """条件更新笔记行；行缺失时条件新建。版本冲突重试一次，仍失败抛错进失败清单。"""
-    for _attempt in range(2):
-        existing = common.get_note_row(user_uuid, note_id) or {}
-        row = common.note_index_row(
+def _update_index(
+    user_uuid: str,
+    note_id: str,
+    frontmatter: Mapping[str, Any],
+    pointer: Mapping[str, Any],
+    state: str,
+    trashed_at: int | None = None,
+    size_bytes: int | None = None,
+    expected_version: int | None = None,
+    expected_state: str | None = None,
+    expected_key: str | None = None,
+    generation: str | None = None,
+) -> None:
+    """条件更新笔记行；行缺失时条件新建。条件含 generation/version/state/key，未命中抛错进失败清单。"""
+    gen = generation if generation is not None else common.active_index_generation(user_uuid)
+    existing = common.get_note_row(user_uuid, note_id, generation=gen) or {}
+    row = common.note_index_row(
+        user_uuid,
+        pointer,
+        frontmatter,
+        int(size_bytes if size_bytes is not None else existing.get("size_bytes") or 0),
+        state=state,
+        trashed_at=trashed_at,
+        has_public_token=bool(frontmatter.get("public_token")),
+        links=existing.get("links"),
+        files=existing.get("files"),
+    )
+    if existing:
+        version = int(expected_version if expected_version is not None else existing.get("version") or 1)
+        state_value = expected_state if expected_state is not None else (str(existing.get("state") or "") or None)
+        key_value = expected_key if expected_key is not None else (str(existing.get("key") or "") or None)
+        ok = common.update_index_row(
             user_uuid,
-            pointer,
-            frontmatter,
-            int(size_bytes if size_bytes is not None else existing.get("size_bytes") or 0),
-            state=state,
-            trashed_at=trashed_at,
-            has_public_token=bool(frontmatter.get("public_token")),
-            links=existing.get("links"),
-            files=existing.get("files"),
+            row,
+            expected_version=version,
+            expected_state=state_value,
+            expected_key=key_value,
+            generation=gen,
         )
-        if existing:
-            ok = common.update_index_row(user_uuid, row, expected_version=int(existing.get("version") or 1))
-        else:
-            ok = common.create_index_row(user_uuid, row)
-        if ok:
-            return
-    raise RuntimeError("index_conflict")
+    else:
+        ok = common.create_index_row(user_uuid, row, generation=gen)
+    if not ok:
+        raise RuntimeError("index_conflict")
 
 
-def _restore_assets_for_note(user_uuid: str, note_id: str, body: str) -> int:
+def _restore_assets_for_note(
+    user_uuid: str,
+    note_id: str,
+    body: str,
+    generation: str | None = None,
+) -> int:
     # 图片一律存公开区。
-    refs_doc = common.read_refs(user_uuid)
+    gen = generation if generation is not None else common.active_index_generation(user_uuid)
+    refs_doc = common.read_refs(user_uuid, generation=gen)
     refs = refs_doc.get("refs") or {}
     restored = 0
     changed = False
@@ -173,7 +200,7 @@ def _restore_assets_for_note(user_uuid: str, note_id: str, body: str) -> int:
     if changed:
         refs_doc["refs"] = refs
         refs_doc["updated_at"] = common.now_ms()
-        common.write_refs(user_uuid, refs_doc)
+        common.write_refs(user_uuid, refs_doc, generation=gen)
     return restored
 
 
@@ -184,6 +211,72 @@ def _ensure_dir(user_uuid: str, category_path: str, created_by: str) -> None:
 # ---------------------------------------------------------------------------
 # 各任务类型
 # ---------------------------------------------------------------------------
+
+
+def _move_dir_note(owner: str, source: str, target: str, key: str) -> None:
+    """搬移单篇笔记：在每笔记写锁内推进 version，并按旧 version/state/key 条件更新索引。"""
+    loaded = _read_note_by_key(owner, key)
+    if loaded is None:
+        return
+    frontmatter = loaded[0]
+    note_id = str(frontmatter.get("note_id") or "")
+    if not note_id:
+        raise RuntimeError("note_id_missing")
+    with common.note_write_lock(owner, note_id, conflict_error=lambda: RuntimeError("note_lock_busy")):
+        generation = common.active_index_generation(owner)
+        pointer = common.get_note_map(owner, note_id, generation=generation)
+        if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
+            raise RuntimeError("note_changed")
+        if str(pointer.get("key") or "") != key:
+            stale = _read_note_by_key(owner, key)
+            if stale is not None and str(stale[0].get("note_id") or "") == note_id:
+                common.delete(key)
+                return
+            raise RuntimeError("note_changed")
+        loaded = _read_note_by_key(owner, key)
+        if loaded is None:
+            raise RuntimeError("note_missing")
+        frontmatter, body, _text, _etag = loaded
+        old_version = int(frontmatter.get("version") or 1)
+        old_category = str(frontmatter.get("category") or "")
+        relative = old_category[len(source) :].strip("/") if old_category.startswith(source) else ""
+        new_category = f"{target}/{relative}" if relative else target
+        slug = str(frontmatter.get("slug") or "")
+        new_key = common.note_key(owner, new_category, slug)
+        now = common.now_ms()
+        new_frontmatter = dict(frontmatter)
+        new_frontmatter["category"] = new_category
+        new_frontmatter["schema_version"] = const.SCHEMA_VERSION
+        new_frontmatter["version"] = old_version + 1
+        new_frontmatter["updated_at"] = now
+        written = False
+        try:
+            _write_note(owner, new_key, new_frontmatter, body, if_none_match=True)
+            written = True
+            new_pointer = dict(pointer)
+            new_pointer.update({"key": new_key, "category_path": new_category, "state": const.TARGET_ACTIVE, "updated_at": now})
+            common.put_note_map(owner, note_id, new_pointer)
+            _update_index(
+                owner,
+                note_id,
+                new_frontmatter,
+                new_pointer,
+                const.TARGET_ACTIVE,
+                size_bytes=len(body.encode("utf-8")),
+                expected_version=old_version,
+                expected_state=const.TARGET_ACTIVE,
+                expected_key=key,
+                generation=generation,
+            )
+        except Exception:
+            if written:
+                try:
+                    common.delete(new_key)
+                except Exception:  # noqa: BLE001 - 新对象清理失败由对账处理
+                    pass
+            raise
+        if new_key != key:
+            common.delete(key)
 
 
 def _job_move_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
@@ -203,25 +296,7 @@ def _job_move_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budg
             if budget.expired():
                 break
             try:
-                loaded = _read_note_by_key(owner, key)
-                if loaded is not None:
-                    frontmatter, body, _text, _etag = loaded
-                    note_id = str(frontmatter.get("note_id") or "")
-                    old_category = str(frontmatter.get("category") or "")
-                    relative = old_category[len(source) :].strip("/") if old_category.startswith(source) else ""
-                    new_category = f"{target}/{relative}" if relative else target
-                    slug = str(frontmatter.get("slug") or "")
-                    new_key = common.note_key(owner, new_category, slug)
-                    new_frontmatter = dict(frontmatter)
-                    new_frontmatter["category"] = new_category
-                    new_frontmatter["schema_version"] = const.SCHEMA_VERSION
-                    _write_note(owner, new_key, new_frontmatter, body, if_none_match=True)
-                    pointer = common.get_note_map(owner, note_id) or {}
-                    new_pointer = dict(pointer)
-                    new_pointer.update({"key": new_key, "category_path": new_category, "state": const.TARGET_ACTIVE, "updated_at": common.now_ms()})
-                    common.put_note_map(owner, note_id, new_pointer)
-                    _update_index(owner, note_id, new_frontmatter, new_pointer, const.TARGET_ACTIVE, size_bytes=len(body.encode("utf-8")))
-                    common.delete(key)
+                _move_dir_note(owner, source, target, key)
             except Exception:  # noqa: BLE001
                 failed.append(key)
             processed += 1
@@ -276,8 +351,8 @@ def _job_move_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budg
     return processed, failed, True, {"cursor": {"attempts": attempts}}
 
 
-def _delete_dir_note_ids(owner: str, path: str) -> list[str]:
-    rows = common.read_index_rows(owner, missing_ok=True)
+def _delete_dir_note_ids(owner: str, path: str, generation: str | None = None) -> list[str]:
+    rows = common.read_index_rows(owner, missing_ok=True, generation=generation)
     return [
         note_id
         for note_id, row in rows.items()
@@ -290,26 +365,27 @@ def _job_delete_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Bu
     scope = job.get("scope") or {}
     path = str((scope.get("paths") or [""])[0] or "")
     attempts = _attempts(cursor)
-    note_ids = _delete_dir_note_ids(owner, path)
+    generation = common.active_index_generation(owner)
+    note_ids = _delete_dir_note_ids(owner, path, generation)
     pending = _pending(note_ids, attempts)
     processed = 0
     failed: list[str] = []
     freed = 0
     if pending:
         batch = pending[:BATCH]
-        refs_doc = common.read_refs(owner)
+        refs_doc = common.read_refs(owner, generation)
         done_ids: list[str] = []
         for note_id in batch:
             if budget.expired():
                 break
             try:
-                freed += _purge_one(owner, note_id, refs_doc)
+                freed += _purge_one(owner, note_id, refs_doc, generation)
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
             processed += 1
             done_ids.append(note_id)
         if done_ids:
-            common.write_refs(owner, refs_doc)
+            common.write_refs(owner, refs_doc, generation=generation)
         _mark(attempts, done_ids)
         if _pending(note_ids, attempts):
             return processed, failed, False, {"cursor": {"attempts": attempts}}
@@ -353,62 +429,96 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
     target_override = scope.get("target_path")
     target_override = str(target_override) if target_override else None
     attempts = _attempts(cursor)
+    generation = common.active_index_generation(owner)
     processed = 0
     failed: list[str] = []
 
     def _restore_one(note_id: str, base_path: str | None, dest_base: str | None = None) -> None:
-        obj = common.get_object(common.trash_key(owner, note_id), missing_ok=True)
+        trash_key = common.trash_key(owner, note_id)
+        obj = common.get_object(trash_key, missing_ok=True)
         if obj is None:
             return
-        frontmatter, body = common.document_from_bytes(obj["body"])
-        original_category = str(frontmatter.get("original_category") or frontmatter.get("category") or "")
-        if dest_base is None:
-            category = original_category
-        else:
-            root = base_path or ""
-            relative = original_category[len(root) :].strip("/") if root and _under(original_category, root) else ""
-            category = f"{dest_base}/{relative}" if relative else dest_base
-        _ensure_dir(owner, category, owner)
-        title = str(frontmatter.get("title") or const.DEFAULT_SLUG)
-        slug = common.ensure_unique_name(owner, category, common.slugify(title), False)
-        restored_fm = dict(frontmatter)
-        for field in ("trashed_at", "purge_after", "original_category", "original_slug"):
-            restored_fm.pop(field, None)
-        restored_fm["category"] = category
-        restored_fm["slug"] = slug
-        restored_fm["schema_version"] = const.SCHEMA_VERSION
-        key = common.note_key(owner, category, slug)
-        _write_note(owner, key, restored_fm, body, if_none_match=True)
-        common.put_note_map(
-            owner,
-            note_id,
-            {
-                "schema_version": const.SCHEMA_VERSION,
-                "note_id": note_id,
-                "key": key,
-                "category_path": category,
-                "slug": slug,
-                "state": const.TARGET_ACTIVE,
-                "updated_at": common.now_ms(),
-            },
-        )
-        _restore_assets_for_note(owner, note_id, body)
-        _update_index(owner, note_id, restored_fm, {"note_id": note_id, "slug": slug, "category_path": category}, const.TARGET_ACTIVE, size_bytes=len(body.encode("utf-8")))
-        common.write_search_upsert(
-            owner,
-            note_id,
-            str(restored_fm.get("title") or ""),
-            list(restored_fm.get("tags") or []),
-            body,
-        )
-        if restored_fm.get("public_token"):
-            common.write_public_search_upsert(
+        with common.note_write_lock(owner, note_id, conflict_error=lambda: RuntimeError("note_lock_busy")):
+            note_generation = common.active_index_generation(owner)
+            obj = common.get_object(trash_key, missing_ok=True)
+            if obj is None:
+                return
+            frontmatter, body = common.document_from_bytes(obj["body"])
+            old_version = int(frontmatter.get("version") or 1)
+            original_category = str(frontmatter.get("original_category") or frontmatter.get("category") or "")
+            if dest_base is None:
+                category = original_category
+            else:
+                root = base_path or ""
+                relative = original_category[len(root) :].strip("/") if root and _under(original_category, root) else ""
+                category = f"{dest_base}/{relative}" if relative else dest_base
+            _ensure_dir(owner, category, owner)
+            title = str(frontmatter.get("title") or const.DEFAULT_SLUG)
+            slug = common.ensure_unique_name(owner, category, common.slugify(title), False)
+            existing = common.get_note_row(owner, note_id, generation=note_generation) or {}
+            restored_fm = dict(frontmatter)
+            for field in ("trashed_at", "purge_after", "original_category", "original_slug"):
+                restored_fm.pop(field, None)
+            restored_fm["category"] = category
+            restored_fm["slug"] = slug
+            restored_fm["schema_version"] = const.SCHEMA_VERSION
+            restored_fm["version"] = old_version + 1
+            restored_fm["updated_at"] = common.now_ms()
+            key = common.note_key(owner, category, slug)
+            written = False
+            try:
+                _write_note(owner, key, restored_fm, body, if_none_match=True)
+                written = True
+                restored_pointer = {"note_id": note_id, "slug": slug, "category_path": category, "key": key}
+                _update_index(
+                    owner,
+                    note_id,
+                    restored_fm,
+                    restored_pointer,
+                    const.TARGET_ACTIVE,
+                    size_bytes=len(body.encode("utf-8")),
+                    expected_version=old_version,
+                    expected_state=const.TARGET_TRASHED,
+                    expected_key=str(existing.get("key") or "") or None if existing else None,
+                    generation=note_generation,
+                )
+            except Exception:
+                if written:
+                    try:
+                        common.delete(key)
+                    except Exception:  # noqa: BLE001 - 新对象清理失败由对账处理
+                        pass
+                raise
+            common.put_note_map(
+                owner,
+                note_id,
+                {
+                    "schema_version": const.SCHEMA_VERSION,
+                    "note_id": note_id,
+                    "key": key,
+                    "category_path": category,
+                    "slug": slug,
+                    "state": const.TARGET_ACTIVE,
+                    "updated_at": restored_fm["updated_at"],
+                },
+            )
+            _restore_assets_for_note(owner, note_id, body, generation=note_generation)
+            common.write_search_upsert(
+                owner,
                 note_id,
                 str(restored_fm.get("title") or ""),
                 list(restored_fm.get("tags") or []),
                 body,
+                generation=note_generation,
             )
-        common.delete(common.trash_key(owner, note_id))
+            if restored_fm.get("public_token"):
+                common.write_public_search_upsert(
+                    note_id,
+                    str(restored_fm.get("title") or ""),
+                    list(restored_fm.get("tags") or []),
+                    body,
+                )
+            common.delete(trash_key)
 
     if kind == "note":
         note_ids = [str(v) for v in (scope.get("note_ids") or [])]
@@ -431,7 +541,7 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
     path = str((scope.get("paths") or [""])[0] or "")
     trashed_dirs = [
         value
-        for value in sorted(ddbx.query_trashed_dirs(owner), key=lambda item: str(item.get("path") or ""))
+        for value in sorted(ddbx.query_trashed_dirs(owner, generation), key=lambda item: str(item.get("path") or ""))
         if str(value.get("path") or "") and _under(str(value.get("path") or ""), path)
     ]
     restore_base = str(cursor.get("restore_base") or "") if isinstance(cursor, dict) else ""
@@ -495,8 +605,8 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
                 restored["updated_at"] = common.now_ms()
                 restored["schema_version"] = const.SCHEMA_VERSION
                 common.write_dir_meta(owner, new_path, restored, state=const.TARGET_ACTIVE)
-                if original != new_path:
-                    common.delete_dir_meta(owner, original)
+                if generation != const.DEFAULT_INDEX_GENERATION or original != new_path:
+                    common.delete_trashed_dir_meta(owner, original, generation)
             except Exception:  # noqa: BLE001
                 failed.append(original)
                 continue
@@ -504,7 +614,7 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
         _mark(attempts, done_dirs)
         remaining_dirs = [
             str(value.get("path") or "")
-            for value in ddbx.query_trashed_dirs(owner)
+            for value in ddbx.query_trashed_dirs(owner, generation)
             if str(value.get("path") or "") and _under(str(value.get("path") or ""), path)
         ]
         if _pending(remaining_dirs, attempts):
@@ -535,11 +645,34 @@ def _purge_note_ids(owner: str, job: Mapping[str, Any]) -> list[str]:
     return result
 
 
-def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
+def _purge_one(
+    owner: str,
+    note_id: str,
+    refs_doc: dict[str, Any],
+    generation: str | None = None,
+) -> int:
+    """彻底删除与同步写路径共用单篇笔记写锁，避免与保存/移动/删除/公开链接交错。"""
+    with common.note_write_lock(owner, note_id, conflict_error=lambda: RuntimeError("note_lock_busy")):
+        return _purge_one_locked(owner, note_id, refs_doc, generation)
+
+
+def _purge_one_locked(
+    owner: str,
+    note_id: str,
+    refs_doc: dict[str, Any],
+    generation: str | None = None,
+) -> int:
+    gen = generation if generation is not None else const.DEFAULT_INDEX_GENERATION
     freed = 0
+    # 先删版本批：delete_many 响应 Errors 非空会抛 S3BatchDeleteError；
+    # 此时尚未动正文、搜索、回收站副本、笔记表项、图片与共享，保留可重试现场。
+    versions = common.list_all(common.versions_prefix(owner, note_id))
+    if versions:
+        freed += sum(item["size"] for item in versions)
+        common.delete_many([item["key"] for item in versions])
     active_body = ""
     active_fm: dict[str, Any] = {}
-    pointer = common.get_note_map(owner, note_id)
+    pointer = common.get_note_map(owner, note_id, generation=gen)
     if pointer and pointer.get("state") == const.TARGET_ACTIVE:
         obj = common.get_object(str(pointer.get("key") or ""), missing_ok=True)
         if obj:
@@ -552,6 +685,7 @@ def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
                     str(active_fm.get("title") or ""),
                     list(active_fm.get("tags") or []),
                     active_body,
+                    generation=gen,
                 )
                 if active_fm.get("public_token"):
                     common.write_public_search_delete(
@@ -563,10 +697,6 @@ def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
             except Exception:  # noqa: BLE001 - 正文损坏也继续删除
                 active_body = ""
         common.delete(str(pointer.get("key") or ""))
-    versions = common.list_all(common.versions_prefix(owner, note_id))
-    if versions:
-        freed += sum(item["size"] for item in versions)
-        common.delete_many([item["key"] for item in versions])
     trash_obj = common.get_object(common.trash_key(owner, note_id), missing_ok=True)
     if trash_obj:
         freed += len(trash_obj["body"])
@@ -582,6 +712,7 @@ def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
                 str(purge_fm.get("title") or ""),
                 list(purge_fm.get("tags") or []),
                 body_text,
+                generation=gen,
             )
             if purge_fm.get("public_token"):
                 common.write_public_search_delete(
@@ -615,7 +746,7 @@ def _purge_one(owner: str, note_id: str, refs_doc: dict[str, Any]) -> int:
     for item in common.list_all(common.user_key(owner, f"{const.ASSETS_TRASH}{note_id}/")):
         common.delete(item["key"])
     common.delete_note_map(owner, note_id)
-    common.mark_index_deleted(owner, note_id)
+    common.mark_index_deleted(owner, note_id, generation=gen)
     return freed
 
 
@@ -656,21 +787,22 @@ def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget)
     processed = 0
     failed: list[str] = []
     freed = 0
+    generation = common.active_index_generation(owner)
     if pending:
         batch = pending[:BATCH]
-        refs_doc = common.read_refs(owner)
+        refs_doc = common.read_refs(owner, generation)
         done_ids: list[str] = []
         for note_id in batch:
             if budget.expired():
                 break
             try:
-                freed += _purge_one(owner, note_id, refs_doc)
+                freed += _purge_one(owner, note_id, refs_doc, generation)
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
             processed += 1
             done_ids.append(note_id)
         if done_ids:
-            common.write_refs(owner, refs_doc)
+            common.write_refs(owner, refs_doc, generation=generation)
         _mark(attempts, done_ids)
     remaining = [
         note_id for note_id in _purge_note_ids(owner, job)
@@ -687,15 +819,15 @@ def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget)
         scope = job.get("scope") or {}
         paths = [str(value) for value in (scope.get("paths") or []) if value]
         if paths:
-            for value in ddbx.query_trashed_dirs(owner):
+            for value in ddbx.query_trashed_dirs(owner, generation):
                 dir_path = str(value.get("path") or "")
                 if dir_path and any(_under(dir_path, path) for path in paths):
-                    common.delete_dir_meta(owner, dir_path)
+                    common.delete_trashed_dir_meta(owner, dir_path, generation)
         result["shares_revoked"] = _revoke_shares_for_purge(owner, job)
     return processed, failed, done, result
 
 
-_DELETE_USER_COUNT_KEYS = ("objects", "notes", "dirs", "shares", "jobs")
+_DELETE_USER_COUNT_KEYS = ("objects", "notes", "dirs", "shares", "jobs", "shares_revoked")
 
 
 def _delete_user_counts(cursor: Any) -> dict[str, int]:
@@ -704,12 +836,25 @@ def _delete_user_counts(cursor: Any) -> dict[str, int]:
     return {key: 0 for key in _DELETE_USER_COUNT_KEYS}
 
 
+def _delete_user_result(counts: Mapping[str, int], deleted: bool, cursor: Any) -> dict[str, Any]:
+    return {
+        "deleted": deleted,
+        "objects_deleted": counts["objects"],
+        "notes_deleted": counts["notes"],
+        "dirs_deleted": counts["dirs"],
+        "shares_revoked": counts["shares_revoked"],
+        "shares_deleted": counts["shares"],
+        "jobs_deleted": counts["jobs"],
+        "cursor": cursor,
+    }
+
+
 def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
     job_id = str(job.get("job_id") or "")
-    phase = str(cursor.get("phase") or "objects") if isinstance(cursor, dict) else "objects"
-    phase_order = ("objects", "notes", "dirs", "shares", "jobs", "finish")
+    phase = str(cursor.get("phase") or "revoke_shares") if isinstance(cursor, dict) else "revoke_shares"
+    phase_order = ("revoke_shares", "objects", "notes", "dirs", "shares", "jobs", "finish")
     if phase not in phase_order:
-        phase = "objects"
+        phase = "revoke_shares"
     counts = _delete_user_counts(cursor)
     exclude = {common.job_key(owner, job_id), common.lock_key_file(owner, common.lock_key("delete_user", owner))}
     legacy_locks = common.user_key(owner, const.LOCKS)
@@ -725,6 +870,62 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
     while phase != "finish":
         if budget.expired():
             return 0, [], False, {"cursor": {"phase": phase, "counts": counts}}
+        if phase == "revoke_shares":
+            attempts = _attempts(cursor)
+            active: dict[str, dict[str, Any]] = {}
+            for record in common.list_outgoing_shares(owner) + common.list_incoming_shares(owner):
+                if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
+                    continue
+                share_id = str(record.get("share_id") or "")
+                if share_id:
+                    active.setdefault(share_id, record)
+            if not active:
+                phase = "objects"
+                continue
+            pending_ids = [share_id for share_id in sorted(active) if attempts.get(share_id, 0) < MAX_ATTEMPTS]
+            if not pending_ids:
+                cursor_out = {"phase": "revoke_shares", "counts": counts, "attempts": attempts}
+                return 0, sorted(active), True, _delete_user_result(counts, False, cursor_out)
+            batch = pending_ids[:BATCH]
+            attempted: list[str] = []
+            failed_ids: list[str] = []
+            revoked_now = 0
+            for share_id in batch:
+                if budget.expired():
+                    break
+                attempted.append(share_id)
+                try:
+                    if common.revoke_share_record(active[share_id], owner, common.now_ms()):
+                        revoked_now += 1
+                    attempts.pop(share_id, None)
+                except Exception:  # noqa: BLE001 - 单项失败按 cursor.attempts 重试
+                    failed_ids.append(share_id)
+            for share_id in failed_ids:
+                attempts[share_id] = attempts.get(share_id, 0) + 1
+            counts["shares_revoked"] += revoked_now
+            cursor_out = {"phase": "revoke_shares", "counts": counts, "attempts": attempts}
+            if not attempted:
+                return 0, [], False, {"cursor": cursor_out}
+            attempted_set = set(attempted)
+            failed_set = set(failed_ids)
+            remaining_active = [
+                share_id for share_id in active
+                if share_id not in attempted_set or share_id in failed_set
+            ]
+            remaining_pending = [
+                share_id for share_id in remaining_active
+                if attempts.get(share_id, 0) < MAX_ATTEMPTS
+            ]
+            if remaining_pending:
+                return len(attempted), [], False, {"cursor": cursor_out}
+            exhausted = sorted(
+                share_id for share_id in remaining_active
+                if attempts.get(share_id, 0) >= MAX_ATTEMPTS
+            )
+            if exhausted:
+                # 撤销重试耗尽：终态 partial，绝不进入后续用户数据删除阶段。
+                return len(attempted), exhausted, True, _delete_user_result(counts, False, cursor_out)
+            return len(attempted), [], False, {"cursor": cursor_out}
         if phase == "objects":
             keys = _object_keys()
             if budget.expired():
@@ -757,22 +958,27 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
     if budget.expired():
         return 0, [], False, {"cursor": {"phase": "finish", "counts": counts}}
 
-    # 收尾：公开链接与收件箱 → users 辅助项 → AdminDeleteUser → 最后删除 REGISTRY 行
-    owner_doc, _etag = common.get_json(common.publish_owner_key(owner), missing_ok=True)
-    if isinstance(owner_doc, dict):
-        for token in owner_doc.get("tokens") or []:
-            if budget.expired():
-                return 0, [], False, {"cursor": {"phase": "finish", "counts": counts}}
-            value = token.get("token") if isinstance(token, dict) else token
-            if value:
-                common.delete(common.publish_key(str(value)))
-    common.delete(common.publish_owner_key(owner))
+    # 收尾：公开链接（全部保留代际的 owner 清单）→ users 辅助项 → AdminDeleteUser → 最后删除 REGISTRY 行
+    seen_tokens: set[str] = set()
+    for gen in common.index_generations(owner):
+        owner_key = common.publish_owner_key(owner, gen)
+        owner_doc, _etag = common.get_json(owner_key, missing_ok=True)
+        if isinstance(owner_doc, dict):
+            for token in owner_doc.get("tokens") or []:
+                if budget.expired():
+                    return 0, [], False, {"cursor": {"phase": "finish", "counts": counts}}
+                value = token.get("token") if isinstance(token, dict) else token
+                if value and str(value) not in seen_tokens:
+                    seen_tokens.add(str(value))
+                    common.delete(common.publish_key(str(value)))
+        common.delete(owner_key)
 
     row = common.registry_row(owner) or {}
     username = str(row.get("username") or "")
     username_lower = str(row.get("username_lower") or username.lower())
     ddbx.delete_all_file_items(owner)
     ddbx.delete_profile_item(owner)
+    ddb.delete_index_generation_state(owner)
     if username_lower:
         ddbx.delete_username_item(username_lower)
     if username:
@@ -783,15 +989,7 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
             if code != "UserNotFoundException":
                 raise
     common.delete_registry_row(owner)
-    result = {
-        "deleted": True,
-        "objects_deleted": counts["objects"],
-        "notes_deleted": counts["notes"],
-        "dirs_deleted": counts["dirs"],
-        "shares_deleted": counts["shares"],
-        "jobs_deleted": counts["jobs"],
-        "cursor": {"phase": "finish", "counts": counts},
-    }
+    result = _delete_user_result(counts, True, {"phase": "finish", "counts": counts})
     return 0, [], True, result
 
 
@@ -981,8 +1179,8 @@ def _export_finalize(
         leftover = [item["key"] for item in common.list_all(zip_prefix)]
         if leftover:
             common.delete_many(leftover)
-    except Exception:  # noqa: BLE001 - 临时对象由生命周期兜底清理
-        pass
+    except Exception as exc:  # noqa: BLE001 - 临时对象由生命周期兜底清理
+        common.record_soft_log(export_cleanup_failed=type(exc).__name__)
     return 0, [], True, {"exported": int(state.get("exported") or 0), "bytes": int(state.get("bytes") or 0)}
 
 
@@ -1153,8 +1351,8 @@ def _job_export(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget
             leftover = [item["key"] for item in common.list_all(zip_prefix)]
             if leftover:
                 common.delete_many(leftover)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as cleanup_exc:  # noqa: BLE001
+            common.record_soft_log(export_cleanup_failed=type(cleanup_exc).__name__)
         raise
 
 
@@ -1170,28 +1368,44 @@ def _rebuild_note_keys(owner: str) -> list[str]:
     return keys
 
 
-def _rebuild_reset_user(owner: str) -> None:
-    """scan 起点：清掉 DDB 笔记索引、refs、回收站目录与用户搜索索引，等待从 S3 正文重扫。"""
+def _rebuild_reset_user(owner: str, generation: str, kind: str = "user") -> None:
+    """scan 起点：只清该用户 shadow 代际的搜索索引、staging、DDB 行、refs 与回收站目录行。
 
-    common.clear_ddb_notes(owner)
-    common.write_refs(owner, {"schema_version": const.SCHEMA_VERSION, "updated_at": common.now_ms(), "refs": {}})
-    ddbx.delete_trashed_dirs(owner)
-    # 旧 base/段可能携带历史 snippet 列或过期 posting，重建先清空该用户整个 search/ 前缀
-    search_keys = [item["key"] for item in common.list_all(common.search_prefix(owner))]
+    S3 批量删除逐键失败会抛 S3BatchDeleteError，此时不先清 DDB 元数据；live 代际始终不触碰。
+    """
+
+    gen = str(generation)
+    search_keys = [item["key"] for item in common.list_all(common.search_prefix(owner, gen))]
     if search_keys:
         common.delete_many(search_keys)
+    if kind == "user":
+        staging_keys = [
+            item["key"]
+            for item in common.list_all(common.public_index_staging_prefix(owner, gen))
+        ]
+        if staging_keys:
+            common.delete_many(staging_keys)
+    common.clear_ddb_notes(owner, gen)
+    common.write_refs(
+        owner,
+        {"schema_version": const.SCHEMA_VERSION, "updated_at": common.now_ms(), "refs": {}},
+        generation=gen,
+    )
+    ddbx.delete_trashed_dirs(owner, gen)
 
 
-def _reset_public_index() -> None:
-    """全量重建时清空全局公开索引（base 分片、段、水位）。"""
+def _reset_public_index(generation: str) -> None:
+    """清空指定公开索引代际（全量重建只清 shadow 代际：段合并标记、水位、base 分片、段）。"""
 
-    segments = [item["key"] for item in common.list_all(common.public_index_segments_prefix())]
+    gen = str(generation)
+    common.delete(common.public_index_compaction_pending_key(gen))
+    common.delete(common.public_index_compaction_key(gen))
+    segments = [item["key"] for item in common.list_all(common.public_index_segments_prefix(gen))]
     if segments:
         common.delete_many(segments)
-    base = [item["key"] for item in common.list_all(f"{const.PUBLIC_INDEX}base/")]
+    base = [item["key"] for item in common.list_all(common.public_index_base_prefix(gen))]
     if base:
         common.delete_many(base)
-    common.delete(common.public_index_compaction_key())
 
 
 def _note_share_counts(owner: str) -> dict[str, int]:
@@ -1206,8 +1420,12 @@ def _note_share_counts(owner: str) -> dict[str, int]:
 
 
 def _rebuild_scan_batch(
-    owner: str, keys: list[str], budget: _Budget | None = None
+    owner: str,
+    keys: list[str],
+    budget: _Budget | None = None,
+    generation: str | None = None,
 ) -> tuple[int, dict[str, list[str]], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int, list[str], int]:
+    gen = str(generation) if generation is not None else common.active_index_generation(owner)
     refs_acc: dict[str, list[str]] = {}
     dirs_acc: dict[str, Any] = {}
     search_rows: list[dict[str, Any]] = []
@@ -1242,19 +1460,6 @@ def _rebuild_scan_batch(
         category = str(frontmatter.get("category") or "")
         if is_trash:
             category = str(frontmatter.get("original_category") or category)
-        common.put_note_map(
-            owner,
-            note_id,
-            {
-                "schema_version": const.SCHEMA_VERSION,
-                "note_id": note_id,
-                "key": key,
-                "category_path": category,
-                "slug": slug,
-                "state": state,
-                "updated_at": int(frontmatter.get("updated_at") or common.now_ms()),
-            },
-        )
         row = common.note_index_row(
             owner,
             {"note_id": note_id, "slug": slug, "category_path": category},
@@ -1266,7 +1471,7 @@ def _rebuild_scan_batch(
             links=common.parse_wiki_links(body),
             files=common.parse_file_refs(body),
         )
-        common.append_index_row(owner, row)
+        common.append_index_row(owner, row, generation=gen)
         for asset_id in dict.fromkeys(common.asset_placeholders(body)):
             note_ids = refs_acc.setdefault(asset_id, [])
             if note_id not in note_ids:
@@ -1298,19 +1503,30 @@ def _rebuild_flush_batch(
     refs_acc: Mapping[str, Sequence[str]],
     dirs_acc: Mapping[str, Any],
     search_rows: Sequence[Mapping[str, Any]],
+    generation: str,
+    public_rows: Sequence[Mapping[str, Any]] = (),
+    kind: str = "all",
 ) -> None:
+    gen = str(generation)
     if refs_acc:
-        refs_doc = common.read_refs(owner)
+        refs_doc = common.read_refs(owner, gen)
         merged = refs_doc.setdefault("refs", {})
         for asset_id, note_ids in refs_acc.items():
             merged[asset_id] = list(dict.fromkeys(list(merged.get(asset_id) or []) + list(note_ids)))
         refs_doc["updated_at"] = common.now_ms()
-        common.write_refs(owner, refs_doc)
+        common.write_refs(owner, refs_doc, generation=gen)
     for value in dirs_acc.values():
         if not isinstance(value, Mapping):
             continue
         path = str(value.get("path") or "")
         if not path:
+            continue
+        try:
+            active_item = ddbx.get_dir_item(owner, path)
+        except Exception:
+            active_item = None
+        if isinstance(active_item, Mapping) and active_item.get("state") == const.TARGET_ACTIVE:
+            # active 目录项是真相，重建 shadow 不为它写回收站派生项。
             continue
         deleted_at = int(value.get("deleted_at") or 0)
         purge_after = int(value.get("purge_after") or 0)
@@ -1324,8 +1540,6 @@ def _rebuild_flush_batch(
             "created_by": owner,
         }
         try:
-            # 仅在不存在同名目录项时补建回收站项：active 笔记本（只是其中部分笔记进了回收站）
-            # 的原值必须保留，不能被覆盖成 state=trashed。
             common.write_dir_meta(
                 owner,
                 path,
@@ -1334,19 +1548,50 @@ def _rebuild_flush_batch(
                 trashed_at=deleted_at,
                 purge_after=purge_after,
                 if_none_match=True,
+                generation=gen,
             )
         except common.S3Conflict:
             continue
     if search_rows:
-        common.write_search_segment(owner, list(search_rows))
+        common.write_search_segment(owner, list(search_rows), generation=gen, strict=True)
+    if public_rows:
+        if kind == "user":
+            common.write_public_staging_segment(owner, gen, list(public_rows))
+        else:
+            common.write_public_search_segment(list(public_rows), generation=gen, strict=True)
 
 
-def _rebuild_finalize_user(owner: str) -> None:
-    """扫描阶段已逐条写入 DDB；这里幂等回写索引并收敛公开链接视图。"""
+def _validate_rebuild_user(owner: str, generation: str, expected_rows: int) -> int:
+    """校验 shadow 代际：全分页读取 DDB 行，核对归属/代际/状态/行数。"""
+    gen = str(generation)
+    items = ddb.query_all_notes(owner, gen)
+    if len(items) != int(expected_rows):
+        raise RuntimeError("rebuild_validation_count")
+    owner_key = f"USER#{owner}#GEN#{gen}"
+    expected_sk = f"GEN#{gen}"
+    for item in items:
+        row = ddb.note_row_from_item(item)
+        if str(item.get("owner_uuid") or "") != owner:
+            raise RuntimeError("rebuild_validation_owner")
+        if str(item.get("generation") or "") != gen:
+            raise RuntimeError("rebuild_validation_generation")
+        if str(item.get("sk") or "") != expected_sk:
+            raise RuntimeError("rebuild_validation_sk")
+        if str(item.get("gsi_owner_pk") or "") != owner_key:
+            raise RuntimeError("rebuild_validation_gsi")
+        if not str(row.get("note_id") or ""):
+            raise RuntimeError("rebuild_validation_note_id")
+        if str(row.get("owner_uuid") or "") != owner:
+            raise RuntimeError("rebuild_validation_row_owner")
+        if str(row.get("state") or "") not in (const.TARGET_ACTIVE, const.TARGET_TRASHED):
+            raise RuntimeError("rebuild_validation_state")
+        if not str(row.get("key") or ""):
+            raise RuntimeError("rebuild_validation_key")
+    return len(items)
 
-    rows = common.read_index_rows(owner)
-    common.write_index_rows_to_ddb(rows.values())
 
+def _rebuild_write_publish_owner(owner: str, generation: str) -> None:
+    gen = str(generation)
     tokens: list[dict[str, Any]] = []
     for item in common.list_all(const.PUBLINKS):
         key = item["key"]
@@ -1356,84 +1601,257 @@ def _rebuild_finalize_user(owner: str) -> None:
         if isinstance(value, dict) and value.get("owner_uuid") == owner:
             tokens.append({"token": value.get("token"), "note_id": value.get("note_id"), "status": value.get("status")})
     common.put_json(
-        common.publish_owner_key(owner),
+        common.publish_owner_key(owner, gen),
         {"schema_version": const.SCHEMA_VERSION, "owner_uuid": owner, "updated_at": common.now_ms(), "tokens": tokens},
     )
 
 
+def _apply_user_public_staging(owner: str, generation: str) -> None:
+    gen = str(generation)
+    prefix = common.public_index_staging_prefix(owner, gen)
+    items = common.list_all(prefix)
+    if not items:
+        return
+    items.sort(key=lambda item: item["key"])
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        rows.extend(
+            common.read_parquet(
+                item["key"],
+                columns=common.PUBLIC_SEARCH_READ_COLUMNS,
+                missing_ok=True,
+            )
+        )
+    if rows:
+        active_public_generation = common.public_index_active_generation()
+        common.write_public_search_segment(rows, generation=active_public_generation, strict=True)
+    common.delete_many([item["key"] for item in items])
+
+
 def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
-    cursor = cursor if isinstance(cursor, dict) else {}
+    lock_state: dict[str, Any] = {"user": None}
+    try:
+        return _job_rebuild_index_inner(owner, job, cursor, budget, lock_state)
+    except Exception:
+        locked = lock_state.get("user")
+        if locked:
+            try:
+                common.release_lock(str(locked), const.REBUILD_TARGET_LOCK, str(job.get("job_id") or ""))
+            except Exception as exc:  # noqa: BLE001 - 释放失败由 TTL 兜底
+                common.record_soft_log(rebuild_target_unlock_failed=type(exc).__name__)
+        raise
+
+
+def _job_rebuild_index_inner(
+    owner: str,
+    job: Mapping[str, Any],
+    cursor: Any,
+    budget: _Budget,
+    lock_state: dict[str, Any],
+) -> tuple[int, list[str], bool, dict[str, Any]]:
+    job_id = str(job.get("job_id") or "")
     scope = job.get("scope") or {}
+    kind = str(scope.get("kind") or "all")
+    cursor = dict(cursor) if isinstance(cursor, dict) else {}
+
     users = cursor.get("users")
-    if not isinstance(users, list) or not users:
-        if str(scope.get("kind") or "all") == "user" and scope.get("user_uuid"):
+    if not isinstance(users, list):
+        users = []
+        if kind == "user" and scope.get("user_uuid"):
             users = [str(scope["user_uuid"])]
         else:
-            users = []
             for prefix in common.list_common_prefixes(const.USERS):
                 candidate = prefix[len(const.USERS) :].rstrip("/")
                 if candidate and not candidate.startswith("_"):
                     users.append(candidate)
-        cursor = {**cursor, "users": users, "index": 0, "key_cursor": None}
+        cursor = {
+            **cursor,
+            "users": users,
+            "index": 0,
+            "key_cursor": None,
+            "locked_user": None,
+            "user_base_generation": None,
+            "user_scanned": 0,
+        }
+    # 每次调用都基于最新 cursor 状态重建局部变量。
     index = int(cursor.get("index") or 0)
     key_cursor = cursor.get("key_cursor")
+    locked_user = cursor.get("locked_user")
+    user_base_generation = cursor.get("user_base_generation")
+    user_scanned = int(cursor.get("user_scanned") or 0)
+    public_base_generation = cursor.get("public_base_generation")
+    public_switched = bool(cursor.get("public_switched"))
+
+    def _cursor_out(counted: bool = True) -> dict[str, Any]:
+        return {
+            "users": users,
+            "index": index,
+            "key_cursor": key_cursor,
+            "counted": counted,
+            "locked_user": locked_user,
+            "user_base_generation": user_base_generation,
+            "user_scanned": user_scanned,
+            "public_base_generation": public_base_generation,
+            "public_switched": public_switched,
+        }
 
     result_extra: dict[str, Any] = {}
     if not cursor.get("counted"):
         if budget.expired():
-            return 0, [], False, {"cursor": cursor}
+            return 0, [], False, {"cursor": _cursor_out(False)}
         total = 0
         for uuid in users:
             if budget.expired():
-                return 0, [], False, {"cursor": cursor}
+                return 0, [], False, {"cursor": _cursor_out(False)}
             total += len(_rebuild_note_keys(uuid))
+        if kind == "all":
+            public_state = common.index_generation_state(const.PUBLIC_INDEX_OWNER) or {}
+            active_public = str(public_state.get("generation") or const.DEFAULT_INDEX_GENERATION)
+            if active_public == job_id:
+                # 上次已切换公开指针（进度未写回）：绝不清理已切换的 live 代际。
+                public_switched = True
+                public_base_generation = str(
+                    public_state.get("previous_generation") or const.DEFAULT_INDEX_GENERATION
+                )
+            elif str(public_state.get("building_generation") or "") == job_id:
+                public_base_generation = active_public
+            else:
+                if budget.expired():
+                    return 0, [], False, {"cursor": _cursor_out(False)}
+                _reset_public_index(job_id)
+                public_base_generation = common.begin_public_index_build(job_id)
         updated = common.update_job_fields(job, {"total": total})
         if updated is None:
             raise _JobConflict()
         if isinstance(job, dict):
             job.clear()
             job.update(updated)
-        if str(scope.get("kind") or "all") == "all":
-            _reset_public_index()
-        cursor = {**cursor, "counted": True}
         result_extra["total"] = total
 
     processed = 0
     failed: list[str] = []
     scanned_this_call = 0
     corrupt_this_call = 0
+
     while processed < BATCH and index < len(users):
         if budget.expired():
             break
         uuid = users[index]
-        if key_cursor is None:
-            _rebuild_reset_user(uuid)
-        keys = [key for key in _rebuild_note_keys(uuid) if key_cursor is None or key > key_cursor]
-        if not keys:
-            _rebuild_finalize_user(uuid)
+        active = common.active_index_generation(uuid)
+        if active == job_id:
+            # 上次已成功切换指针但任务进度未写回：跳过构建，仅补齐单用户 staging 应用与释放锁。
+            if kind == "user":
+                _apply_user_public_staging(uuid, job_id)
+            common.release_lock(uuid, const.REBUILD_TARGET_LOCK, job_id)
             index += 1
             key_cursor = None
+            locked_user = None
+            lock_state["user"] = None
+            user_base_generation = None
+            user_scanned = 0
             continue
-        batch = keys[: BATCH - processed]
-        scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt, corrupt_keys, consumed = _rebuild_scan_batch(
-            uuid, batch, budget
+
+        busy = common.acquire_or_renew_lock(
+            uuid,
+            const.REBUILD_TARGET_LOCK,
+            job_id,
+            job_fields={"type": "rebuild_index", "scope": scope},
+            ttl_sec=const.REBUILD_TARGET_LOCK_TTL_SEC,
         )
-        if consumed:
-            _rebuild_flush_batch(uuid, refs_acc, dirs_acc, search_rows)
-            if public_rows:
-                common.write_public_search_segment(public_rows)
-            processed += consumed
-            scanned_this_call += scanned
-            corrupt_this_call += corrupt
-            failed.extend(corrupt_keys)
-            key_cursor = batch[consumed - 1]
-        if consumed < len(batch):
-            break
+        while busy:
+            # 在线写短暂持有同一目标锁（online_write）时等待其提交后再进入 shadow 构建，
+            # 避免重建扫描/切换与在线写交错；其他重建任务占用则直接视为冲突。
+            found = common.find_lock(uuid, const.REBUILD_TARGET_LOCK)
+            if found:
+                found_job = found.get("job") if isinstance(found.get("job"), Mapping) else {}
+                if str(found_job.get("type") or "") != const.ONLINE_WRITE_LOCK_TYPE:
+                    raise RuntimeError("rebuild_target_busy")
+            if budget.expired():
+                return processed, failed, False, {"cursor": _cursor_out(False)}
+            time.sleep(0.05)
+            busy = common.acquire_or_renew_lock(
+                uuid,
+                const.REBUILD_TARGET_LOCK,
+                job_id,
+                job_fields={"type": "rebuild_index", "scope": scope},
+                ttl_sec=const.REBUILD_TARGET_LOCK_TTL_SEC,
+            )
+        locked_user = uuid
+        lock_state["user"] = uuid
+
+        if user_base_generation is None:
+            user_base_generation = active
+            key_cursor = None
+            user_scanned = 0
+            _rebuild_reset_user(uuid, job_id, kind)
+        elif str(user_base_generation) != active:
+            raise RuntimeError("generation_changed")
+
+        keys = _rebuild_note_keys(uuid)
+        remaining = [key for key in keys if key_cursor is None or key > str(key_cursor)]
+        if remaining:
+            batch = remaining[: BATCH - processed]
+            scanned, refs_acc, dirs_acc, search_rows, public_rows, corrupt, corrupt_keys, consumed = _rebuild_scan_batch(
+                uuid, batch, budget, job_id
+            )
+            if consumed:
+                _rebuild_flush_batch(
+                    uuid,
+                    refs_acc,
+                    dirs_acc,
+                    search_rows,
+                    job_id,
+                    public_rows=public_rows,
+                    kind=kind,
+                )
+                processed += consumed
+                scanned_this_call += scanned
+                corrupt_this_call += corrupt
+                failed.extend(corrupt_keys)
+                key_cursor = batch[consumed - 1]
+                user_scanned += scanned
+            if consumed < len(batch):
+                break
+            remaining_after = [key for key in keys if key > str(key_cursor or "")]
+            if remaining_after:
+                continue
+
+        _validate_rebuild_user(uuid, job_id, user_scanned)
+        _rebuild_write_publish_owner(uuid, job_id)
+        switched = common.switch_index_generation(uuid, job_id, str(user_base_generation))
+        if not switched:
+            latest_active = common.active_index_generation(uuid)
+            if latest_active != job_id:
+                raise RuntimeError("generation_switch_conflict")
+        if kind == "user":
+            _apply_user_public_staging(uuid, job_id)
+        common.release_lock(uuid, const.REBUILD_TARGET_LOCK, job_id)
+        index += 1
+        key_cursor = None
+        locked_user = None
+        lock_state["user"] = None
+        user_base_generation = None
+        user_scanned = 0
 
     done = index >= len(users)
+    if done and kind == "all" and not public_switched:
+        if budget.expired():
+            done = False
+        else:
+            for uuid in users:
+                if common.active_index_generation(uuid) != job_id:
+                    raise RuntimeError("rebuild_public_validation_failed")
+            switched_public = common.switch_public_index_generation(
+                job_id,
+                str(public_base_generation if public_base_generation is not None else const.DEFAULT_INDEX_GENERATION),
+            )
+            if not switched_public and common.public_index_active_generation() != job_id:
+                raise RuntimeError("public_generation_switch_conflict")
+            public_switched = True
+
     previous = job.get("result") if isinstance(job.get("result"), dict) else {}
     result: dict[str, Any] = {
-        "cursor": {"users": users, "index": index, "key_cursor": key_cursor, "counted": True},
+        "cursor": _cursor_out(),
         "users_done": index,
         "scanned": int(previous.get("scanned") or 0) + scanned_this_call,
     }
@@ -1441,7 +1859,6 @@ def _job_rebuild_index(owner: str, job: Mapping[str, Any], cursor: Any, budget: 
         result["corrupt"] = int(previous.get("corrupt") or 0) + corrupt_this_call
     result.update(result_extra)
     return processed, failed, done, result
-
 
 def _find_job_owner(job_id: str) -> str | None:
     for prefix in common.list_common_prefixes(const.USERS):
@@ -1476,6 +1893,47 @@ def _job_lock_value(job: Mapping[str, Any], owner: str) -> str | None:
     return None
 
 
+def _rebuild_current_target(job: Mapping[str, Any]) -> str | None:
+    scope = job.get("scope") or {}
+    if str(scope.get("kind") or "all") == "user" and scope.get("user_uuid"):
+        return str(scope["user_uuid"])
+    cursor = job.get("cursor")
+    if isinstance(cursor, dict):
+        locked = cursor.get("locked_user")
+        if locked:
+            return str(locked)
+        users = cursor.get("users")
+        index = cursor.get("index")
+        if isinstance(users, list) and isinstance(index, int) and 0 <= index < len(users):
+            return str(users[index])
+    return None
+
+
+def _rebuild_release_all(owner: str, job: Mapping[str, Any], failed: bool) -> None:
+    job_id = str(job.get("job_id") or "")
+    if not job_id:
+        return
+    target = _rebuild_current_target(job)
+    if target:
+        try:
+            common.release_lock(target, const.REBUILD_TARGET_LOCK, job_id)
+        except Exception as exc:  # noqa: BLE001 - TTL 兜底
+            common.record_soft_log(rebuild_target_unlock_failed=type(exc).__name__)
+    try:
+        common.release_lock(owner, common.lock_key("rebuild_index"), job_id)
+    except Exception as exc:  # noqa: BLE001 - TTL 兜底
+        common.record_soft_log(rebuild_admin_unlock_failed=type(exc).__name__)
+    try:
+        common.release_global_lock(const.REBUILD_GLOBAL_LOCK, job_id)
+    except Exception as exc:  # noqa: BLE001 - TTL 兜底
+        common.record_soft_log(rebuild_global_unlock_failed=type(exc).__name__)
+    if failed:
+        try:
+            common.cancel_public_index_build(job_id)
+        except Exception as exc:  # noqa: BLE001 - building 标记可由下一次重建覆盖
+            common.record_soft_log(rebuild_cancel_build_failed=type(exc).__name__)
+
+
 def _finalize(owner: str, job: dict[str, Any], failed_keys: list[str], result: dict[str, Any]) -> bool:
     now = common.now_ms()
     status = const.JOB_STATUS_PARTIAL if failed_keys else const.JOB_STATUS_DONE
@@ -1494,6 +1952,8 @@ def _finalize(owner: str, job: dict[str, Any], failed_keys: list[str], result: d
     lock_value = _job_lock_value(job, owner)
     if lock_value:
         common.release_lock(owner, lock_value, str(job["job_id"]))
+    if str(job.get("type") or "") == "rebuild_index":
+        _rebuild_release_all(owner, job, failed=False)
     return True
 
 
@@ -1564,6 +2024,8 @@ def _retry_or_fail(
         lock_value = _job_lock_value(job, owner)
         if lock_value:
             common.release_lock(owner, lock_value, job_id)
+        if job_type == "rebuild_index":
+            _rebuild_release_all(owner, updated, failed=True)
     extra: dict[str, Any] = {
         "job_type": job_type,
         "reason": type(exc).__name__,
@@ -1685,6 +2147,11 @@ def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     budget = _Budget(context)
     try:
+        if job_type == "rebuild_index":
+            if not common.renew_global_lock(const.REBUILD_GLOBAL_LOCK, job_id):
+                raise RuntimeError("rebuild_global_lock_lost")
+            if not common.renew_lock(owner, common.lock_key("rebuild_index"), job_id):
+                raise RuntimeError("rebuild_admin_lock_lost")
         processed, failed, done, result = handlers[job_type](owner, job, job.get("cursor"), budget)
     except _JobConflict:
         common.log_event(
@@ -1764,7 +2231,7 @@ def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
             )
             return {"ok": True, "conflict": True}
         if job_type == "delete_user":
-            for key in ("objects_deleted", "notes_deleted", "dirs_deleted", "shares_deleted", "jobs_deleted"):
+            for key in ("objects_deleted", "notes_deleted", "dirs_deleted", "shares_revoked", "shares_deleted", "jobs_deleted"):
                 final_counts[key] = int(final_result.get(key) or 0)
             if not all_failed:
                 try:

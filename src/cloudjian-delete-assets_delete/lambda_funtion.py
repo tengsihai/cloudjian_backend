@@ -34,31 +34,36 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "ASSET_NOT_FOUND")
     if meta.get("owner_uuid") != user_uuid:
         raise common.ApiError(403, "ASSET_FORBIDDEN", "没有该图片的删除权限")
+    conflict = common.rebuild_conflict(owner_uuid)
+    if conflict:
+        raise common.job_running_error(conflict)
+    with common.rebuild_write_guard(owner_uuid):
+        generation = common.active_index_generation(owner_uuid)
 
-    refs_doc = common.read_refs(owner_uuid)
-    refs = refs_doc.get("refs") or {}
-    ref_count = len([value for value in (refs.get(asset_id) or []) if value])
-    if ref_count > 0:
-        raise common.ApiError(409, "ASSET_IN_USE")
+        refs_doc = common.read_refs(owner_uuid, generation)
+        refs = refs_doc.get("refs") or {}
+        ref_count = len([value for value in (refs.get(asset_id) or []) if value])
+        if ref_count > 0:
+            raise common.ApiError(409, "ASSET_IN_USE")
 
-    storage_key = str(meta.get("storage_key") or "")
-    refs_cleaned = True
-    try:
-        if storage_key:
-            common.delete(storage_key)
-        common.delete(common.asset_meta_key(owner_uuid, asset_id))
-    except Exception as exc:  # noqa: BLE001
-        raise common.ApiError(500, "INTERNAL_ERROR") from exc
-    try:
-        refs.pop(asset_id, None)
-        refs_doc["refs"] = refs
-        refs_doc["updated_at"] = common.now_ms()
-        common.write_refs(owner_uuid, refs_doc)
-    except Exception:  # noqa: BLE001 - 可重建索引，失败只记待对账
-        refs_cleaned = False
+        storage_key = str(meta.get("storage_key") or "")
+        refs_cleaned = True
+        try:
+            if storage_key:
+                common.delete(storage_key)
+            common.delete(common.asset_meta_key(owner_uuid, asset_id))
+        except Exception as exc:  # noqa: BLE001
+            raise common.ApiError(500, "INTERNAL_ERROR") from exc
+        try:
+            refs.pop(asset_id, None)
+            refs_doc["refs"] = refs
+            refs_doc["updated_at"] = common.now_ms()
+            common.write_refs(owner_uuid, refs_doc, generation)
+        except Exception:  # noqa: BLE001 - 可重建索引，失败只记待对账
+            refs_cleaned = False
 
-    common.attach_log(event, asset_id_tail=asset_id[-5:], size=int(meta.get("size") or 0), refs_cleaned=refs_cleaned)
-    return common.Response(status=204)
+        common.attach_log(event, asset_id_tail=asset_id[-5:], size=int(meta.get("size") or 0), refs_cleaned=refs_cleaned)
+        return common.Response(status=204)
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

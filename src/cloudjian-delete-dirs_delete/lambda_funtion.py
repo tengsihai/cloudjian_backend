@@ -55,27 +55,28 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     notes = _notes_under(user_uuid, path)
     if _has_external_share(user_uuid, path, notes):
         raise common.ApiError(403, "DIR_FORBIDDEN")
-    conflict = common.dir_job_conflict(user_uuid, path)
+    conflict = common.rebuild_conflict(user_uuid) or common.dir_job_conflict(user_uuid, path)
     if conflict:
         raise common.job_running_error(conflict)
+    with common.rebuild_write_guard(user_uuid):
 
-    total = len(notes)
-    job = common.create_job(user_uuid, "delete_dir", {"kind": "dir", "paths": [path]}, total, result={"deleted": 0})
-    job_id = str(job["job_id"])
-    lock_value = common.lock_key("delete_dir", path)
-    busy = common.acquire_lock(user_uuid, lock_value, job_id)
-    if busy:
-        common.delete_job(user_uuid, job_id)
-        raise common.ApiError(409, "JOB_RUNNING")
-    try:
-        common.invoke_job_worker(job_id, "start", user_uuid)
-    except Exception as exc:  # noqa: BLE001
-        common.delete_job(user_uuid, job_id)
-        common.release_lock(user_uuid, lock_value, job_id)
-        raise common.ApiError(500, "INTERNAL_ERROR") from exc
+        total = len(notes)
+        job = common.create_job(user_uuid, "delete_dir", {"kind": "dir", "paths": [path]}, total, result={"deleted": 0})
+        job_id = str(job["job_id"])
+        lock_value = common.lock_key("delete_dir", path)
+        busy = common.acquire_lock(user_uuid, lock_value, job_id)
+        if busy:
+            common.delete_job(user_uuid, job_id)
+            raise common.ApiError(409, "JOB_RUNNING")
+        try:
+            common.invoke_job_worker(job_id, "start", user_uuid)
+        except Exception as exc:  # noqa: BLE001
+            common.delete_job(user_uuid, job_id)
+            common.release_lock(user_uuid, lock_value, job_id)
+            raise common.ApiError(500, "INTERNAL_ERROR") from exc
 
-    common.attach_log(event, path_depth=len(path.split("/")), total=total, job_id=job_id)
-    return common.ok({"job_id": job_id}, status=202)
+        common.attach_log(event, path_depth=len(path.split("/")), total=total, job_id=job_id)
+        return common.ok({"job_id": job_id}, status=202)
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

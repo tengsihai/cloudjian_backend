@@ -60,100 +60,103 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(400, "NOTE_PATH_INVALID")
     share_id = raw_share_id.strip() if isinstance(raw_share_id, str) else None
     owner_uuid = _resolve_owner(caller_uuid, category_path, share_id)
-    # 确保目标笔记本项存在；单层路径下缺失时直接创建。
-    common.ensure_ancestor_dirs(owner_uuid, category_path, caller_uuid)
-    if not common.dir_exists(owner_uuid, category_path):
-        raise common.ApiError(404, "DIR_NOT_FOUND")
-    conflict = common.dir_job_conflict(owner_uuid, category_path)
+    conflict = common.rebuild_conflict(owner_uuid) or common.dir_job_conflict(owner_uuid, category_path)
     if conflict:
         raise common.job_running_error(conflict)
+    with common.rebuild_write_guard(owner_uuid):
+        # 确保目标笔记本项存在；单层路径下缺失时直接创建。
+        common.ensure_ancestor_dirs(owner_uuid, category_path, caller_uuid)
+        if not common.dir_exists(owner_uuid, category_path):
+            raise common.ApiError(404, "DIR_NOT_FOUND")
+        generation = common.active_index_generation(owner_uuid)
 
-    now = common.now_ms()
-    note_id = common.new_ulid()
-    slug = common.ensure_unique_slug(owner_uuid, category_path, title)
-    frontmatter = common.build_frontmatter(
-        note_id=note_id,
-        title=title,
-        slug=slug,
-        category_path=category_path,
-        tags=tags,
-        lang=lang,
-        public_token=None,
-        version=1,
-        created_at=now,
-        updated_at=now,
-        updated_by=caller_uuid,
-        body=content,
-        contributors=[owner_uuid] if owner_uuid == caller_uuid else [owner_uuid, caller_uuid],
-    )
-    document = common.render_document(frontmatter, content)
+        now = common.now_ms()
+        note_id = common.new_ulid()
+        slug = common.ensure_unique_slug(owner_uuid, category_path, title)
+        frontmatter = common.build_frontmatter(
+            note_id=note_id,
+            title=title,
+            slug=slug,
+            category_path=category_path,
+            tags=tags,
+            lang=lang,
+            public_token=None,
+            version=1,
+            created_at=now,
+            updated_at=now,
+            updated_by=caller_uuid,
+            body=content,
+            contributors=[owner_uuid] if owner_uuid == caller_uuid else [owner_uuid, caller_uuid],
+        )
+        document = common.render_document(frontmatter, content)
 
-    etag: str | None = None
-    used_slug = slug
-    for _attempt in range(3):
-        key = common.note_key(owner_uuid, category_path, used_slug)
-        try:
-            etag = common.put_bytes(
-                key,
-                document.encode("utf-8"),
-                const.MARKDOWN_CONTENT_TYPE,
-                if_none_match=True,
-                cache_control="private, no-store",
-            )
-            break
-        except common.S3Conflict:
-            used_slug = common.ensure_unique_slug(owner_uuid, category_path, title)
-            frontmatter["slug"] = used_slug
-            document = common.render_document(frontmatter, content)
-    if etag is None:
-        raise common.ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code=const.LOG_CODE_SLUG_EXHAUSTED)
+        etag: str | None = None
+        used_slug = slug
+        for _attempt in range(3):
+            key = common.note_key(owner_uuid, category_path, used_slug)
+            try:
+                etag = common.put_bytes(
+                    key,
+                    document.encode("utf-8"),
+                    const.MARKDOWN_CONTENT_TYPE,
+                    if_none_match=True,
+                    cache_control="private, no-store",
+                )
+                break
+            except common.S3Conflict:
+                used_slug = common.ensure_unique_slug(owner_uuid, category_path, title)
+                frontmatter["slug"] = used_slug
+                document = common.render_document(frontmatter, content)
+        if etag is None:
+            raise common.ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code=const.LOG_CODE_SLUG_EXHAUSTED)
 
-    common.put_note_map(
-        owner_uuid,
-        note_id,
-        {
-            "schema_version": const.SCHEMA_VERSION,
-            "note_id": note_id,
-            "key": key,
-            "category_path": category_path,
-            "slug": used_slug,
-            "state": const.TARGET_ACTIVE,
-            "updated_at": now,
-        },
-        if_none_match=True,
-    )
-    if not common.create_index_row(
-        owner_uuid,
-        common.note_index_row(
+        common.put_note_map(
             owner_uuid,
-            {"note_id": note_id, "slug": used_slug, "category_path": category_path},
-            frontmatter,
-            len(document.encode("utf-8")),
-            links=common.parse_wiki_links(content),
-            files=common.parse_file_refs(content),
-        ),
-    ):
-        raise common.ApiError(500, "INTERNAL_ERROR")
-    common.write_search_upsert(owner_uuid, note_id, title, tags, content)
+            note_id,
+            {
+                "schema_version": const.SCHEMA_VERSION,
+                "note_id": note_id,
+                "key": key,
+                "category_path": category_path,
+                "slug": used_slug,
+                "state": const.TARGET_ACTIVE,
+                "updated_at": now,
+            },
+            if_none_match=True,
+        )
+        if not common.create_index_row(
+            owner_uuid,
+            common.note_index_row(
+                owner_uuid,
+                {"note_id": note_id, "slug": used_slug, "category_path": category_path},
+                frontmatter,
+                len(document.encode("utf-8")),
+                links=common.parse_wiki_links(content),
+                files=common.parse_file_refs(content),
+            ),
+            generation=generation,
+        ):
+            raise common.ApiError(500, "INTERNAL_ERROR")
+        common.write_search_upsert(owner_uuid, note_id, title, tags, content, generation=generation)
 
-    common.attach_log(
-        event,
-        category_path_len=len(category_path),
-        tags=len(tags),
-        content_len=len(content),
-        slug_retries=0 if used_slug == slug else 1,
-    )
-    return common.ok(
-        {
-            "note_id": note_id,
-            "slug": used_slug,
-            "category_path": category_path,
-            "share_id": share_id,
-            "version": 1,
-        },
-        status=201,
-        headers={"ETag": etag},
-    )
+        common.attach_log(
+            event,
+            category_path_len=len(category_path),
+            tags=len(tags),
+            content_len=len(content),
+            slug_retries=0 if used_slug == slug else 1,
+        )
+        return common.ok(
+            {
+                "note_id": note_id,
+                "slug": used_slug,
+                "category_path": category_path,
+                "share_id": share_id,
+                "version": 1,
+            },
+            status=201,
+            headers={"ETag": etag},
+        )
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

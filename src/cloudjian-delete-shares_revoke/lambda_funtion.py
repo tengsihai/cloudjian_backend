@@ -20,24 +20,28 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "SHARE_NOT_FOUND")
     if record.get("owner_uuid") != user_uuid:
         raise common.ApiError(403, "SHARE_FORBIDDEN")
+    conflict = common.rebuild_conflict(user_uuid)
+    if conflict:
+        raise common.job_running_error(conflict)
+    with common.rebuild_write_guard(user_uuid):
 
-    if record.get("status") == "revoked":
+        if record.get("status") == "revoked":
+            return common.Response(status=204)
+
+        now = common.now_ms()
+        common.revoke_share_record(record, user_uuid, now)
+
+        target = {
+            "share_id": share_id,
+            "target_type": record.get("target_type"),
+            "target_note_id": record.get("target_note_id"),
+            "target_dir": record.get("target_dir"),
+        }
+        common.log_audit("share.revoke.owner", user_uuid, {**target, "counterparty": record.get("grantee_uuid")}, "ok")
+        common.log_audit("share.revoke.grantee", str(record.get("grantee_uuid") or ""), {**target, "counterparty": user_uuid}, "ok")
+
+        common.attach_log(event, share_id=share_id, already_revoked=False)
         return common.Response(status=204)
-
-    now = common.now_ms()
-    common.revoke_share_record(record, user_uuid, now)
-
-    target = {
-        "share_id": share_id,
-        "target_type": record.get("target_type"),
-        "target_note_id": record.get("target_note_id"),
-        "target_dir": record.get("target_dir"),
-    }
-    common.log_audit("share.revoke.owner", user_uuid, {**target, "counterparty": record.get("grantee_uuid")}, "ok")
-    common.log_audit("share.revoke.grantee", str(record.get("grantee_uuid") or ""), {**target, "counterparty": user_uuid}, "ok")
-
-    common.attach_log(event, share_id=share_id, already_revoked=False)
-    return common.Response(status=204)
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

@@ -9,6 +9,7 @@ from cloudjian_common import common, const
 
 def _trash_document(frontmatter: Mapping[str, Any], body: str, now: int, deleted_by: str) -> str:
     trashed = dict(frontmatter)
+    trashed["version"] = int(frontmatter.get("version") or 1) + 1
     trashed["trashed_at"] = now
     trashed["purge_after"] = now + const.TRASH_RETENTION_MS
     trashed["deleted_by"] = deleted_by
@@ -17,8 +18,9 @@ def _trash_document(frontmatter: Mapping[str, Any], body: str, now: int, deleted
     return common.render_document(trashed, body)
 
 
-def _move_assets(owner_uuid: str, note_id: str, body: str) -> tuple[int, int, str | None]:
-    refs_doc = common.read_refs(owner_uuid)
+def _move_assets(owner_uuid: str, note_id: str, body: str, generation: str | None = None) -> tuple[int, int, str | None]:
+    gen = generation if generation is not None else common.active_index_generation(owner_uuid)
+    refs_doc = common.read_refs(owner_uuid, generation=gen)
     refs = refs_doc.get("refs") or {}
     moved = 0
     failed = 0
@@ -54,7 +56,7 @@ def _move_assets(owner_uuid: str, note_id: str, body: str) -> tuple[int, int, st
     if changed_refs:
         refs_doc["refs"] = refs
         refs_doc["updated_at"] = common.now_ms()
-        common.write_refs(owner_uuid, refs_doc)
+        common.write_refs(owner_uuid, refs_doc, generation=gen)
     return moved, failed, failed_reason
 
 
@@ -72,79 +74,105 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
     if owner_uuid != caller_uuid:
         raise common.ApiError(403, "NOTE_FORBIDDEN")
-    pointer = common.get_note_map(owner_uuid, note_id)
-    if not pointer:
-        raise common.ApiError(404, "NOTE_NOT_FOUND")
-    if pointer.get("state") == const.TARGET_TRASHED:
-        raise common.ApiError(409, "DELETE_CONFLICT")
     conflict = common.note_job_conflict(owner_uuid, note_id)
     if conflict:
         raise common.job_running_error(conflict)
 
-    note = common.get_note(owner_uuid, note_id)
-    if note is None:
-        raise common.ApiError(404, "NOTE_NOT_FOUND")
-    _pointer, frontmatter, body, text, etag = note
-    if if_match and if_match.strip() and if_match != etag and if_match.strip('"') != str(etag or "").strip('"'):
-        raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": etag})
+    with common.note_write_lock(owner_uuid, note_id):
+        conflict = common.note_job_conflict(owner_uuid, note_id)
+        if conflict:
+            raise common.job_running_error(conflict)
+        generation = common.active_index_generation(owner_uuid)
+        public_generation = common.public_index_write_generation()
+        pointer = common.get_note_map(owner_uuid, note_id, generation=generation)
+        if not pointer:
+            raise common.ApiError(404, "NOTE_NOT_FOUND")
+        if pointer.get("state") == const.TARGET_TRASHED:
+            raise common.ApiError(409, "DELETE_CONFLICT")
+        note = common.get_note(owner_uuid, note_id, generation=generation)
+        if note is None:
+            raise common.ApiError(404, "NOTE_NOT_FOUND")
+        _pointer, frontmatter, body, text, etag = note
+        if if_match and if_match.strip() and if_match != etag and if_match.strip('"') != str(etag or "").strip('"'):
+            raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": etag})
 
-    now = common.now_ms()
-    common.put_bytes(
-        common.trash_key(owner_uuid, note_id),
-        _trash_document(frontmatter, body, now, caller_uuid).encode("utf-8"),
-        const.MARKDOWN_CONTENT_TYPE,
-        if_none_match=True,
-        tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D},
-        cache_control="private, no-store",
-    )
-    new_pointer = dict(pointer)
-    new_pointer["state"] = const.TARGET_TRASHED
-    new_pointer["updated_at"] = now
-    common.put_note_map(owner_uuid, note_id, new_pointer)
+        old_version = int(frontmatter.get("version") or 1)
+        old_key = str(pointer.get("key") or "")
+        now = common.now_ms()
+        trash_document = _trash_document(frontmatter, body, now, caller_uuid)
+        trash_fm, _trash_body = common.document_from_bytes(trash_document.encode("utf-8"))
+        trash_key = common.trash_key(owner_uuid, note_id)
+        common.put_bytes(
+            trash_key,
+            trash_document.encode("utf-8"),
+            const.MARKDOWN_CONTENT_TYPE,
+            if_none_match=True,
+            tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D},
+            cache_control="private, no-store",
+        )
 
-    row = common.note_index_row(
-        owner_uuid,
-        pointer,
-        frontmatter,
-        len(text.encode("utf-8")),
-        state=const.TARGET_TRASHED,
-        trashed_at=now,
-        links=common.parse_wiki_links(body),
-        files=common.parse_file_refs(body),
-    )
-    if not common.update_index_row(
-        owner_uuid,
-        row,
-        expected_version=int(frontmatter.get("version") or 1),
-    ):
-        raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": etag})
+        row = common.note_index_row(
+            owner_uuid,
+            pointer,
+            trash_fm,
+            len(text.encode("utf-8")),
+            state=const.TARGET_TRASHED,
+            trashed_at=now,
+            links=common.parse_wiki_links(body),
+            files=common.parse_file_refs(body),
+        )
+        try:
+            updated = common.update_index_row(
+                owner_uuid,
+                row,
+                expected_version=old_version,
+                expected_state=const.TARGET_ACTIVE,
+                expected_key=old_key,
+                generation=generation,
+            )
+        except Exception:
+            try:
+                common.delete(trash_key)
+            except Exception:  # noqa: BLE001 - 垃圾对象清理失败由生命周期兜底
+                pass
+            raise
+        if not updated:
+            try:
+                common.delete(trash_key)
+            except Exception:  # noqa: BLE001 - 垃圾对象清理失败由生命周期兜底
+                pass
+            latest = common.head(old_key) if old_key else None
+            raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": (latest or {}).get("etag")})
 
-    moved, failed, failed_reason = _move_assets(owner_uuid, note_id, body)
-    common.write_search_delete(
-        owner_uuid,
-        note_id,
-        str(frontmatter.get("title") or ""),
-        list(frontmatter.get("tags") or []),
-        body,
-    )
-    if frontmatter.get("public_token"):
-        common.write_public_search_delete(
+        moved, failed, failed_reason = _move_assets(owner_uuid, note_id, body, generation=generation)
+        common.write_search_delete(
+            owner_uuid,
             note_id,
             str(frontmatter.get("title") or ""),
             list(frontmatter.get("tags") or []),
             body,
+            generation=generation,
         )
+        if frontmatter.get("public_token"):
+            common.write_public_search_delete(
+                note_id,
+                str(frontmatter.get("title") or ""),
+                list(frontmatter.get("tags") or []),
+                body,
+                generation=public_generation,
+            )
 
-    try:
-        common.delete(str(pointer.get("key") or ""))
-    except Exception:  # noqa: BLE001 - 删除失败由对账清理
-        pass
+        if old_key:
+            try:
+                common.delete(old_key)
+            except Exception:  # noqa: BLE001 - 删除失败由对账清理
+                pass
 
-    log_fields: dict[str, Any] = {"assets_moved": moved, "assets_failed": failed}
-    if failed_reason:
-        log_fields["reason"] = failed_reason
-    common.attach_log(event, **log_fields)
-    return common.ok({"note_id": note_id, "trashed": True, "deleted_at": now})
+        log_fields: dict[str, Any] = {"assets_moved": moved, "assets_failed": failed}
+        if failed_reason:
+            log_fields["reason"] = failed_reason
+        common.attach_log(event, **log_fields)
+        return common.ok({"note_id": note_id, "trashed": True, "deleted_at": now})
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

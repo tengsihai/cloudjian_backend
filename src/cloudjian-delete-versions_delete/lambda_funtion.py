@@ -22,16 +22,20 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
     if owner_uuid != user_uuid:
         raise common.ApiError(403, "VERSION_DELETE_FORBIDDEN")
-    pointer = common.get_note_map(owner_uuid, note_id)
-    if not pointer:
-        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    conflict = common.rebuild_conflict(owner_uuid)
+    if conflict:
+        raise common.job_running_error(conflict)
+    with common.rebuild_write_guard(owner_uuid):
+        pointer = common.get_note_map(owner_uuid, note_id, generation=common.active_index_generation(owner_uuid))
+        if not pointer:
+            raise common.ApiError(404, "NOTE_NOT_FOUND")
 
-    key = common.version_key(owner_uuid, note_id, ts)
-    if common.head(key) is None:
-        raise common.ApiError(404, "VERSION_NOT_FOUND")
-    common.delete(key)
-    common.attach_log(event, ts=int(ts))
-    return common.Response(status=204)
+        key = common.version_key(owner_uuid, note_id, ts)
+        if common.head(key) is None:
+            raise common.ApiError(404, "VERSION_NOT_FOUND")
+        common.delete(key)
+        common.attach_log(event, ts=int(ts))
+        return common.Response(status=204)
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

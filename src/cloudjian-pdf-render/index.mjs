@@ -73,7 +73,7 @@ function footerTemplate(title) {
   </div>`;
 }
 
-export const handler = async (event) => {
+export const handler = async (event, context) => {
   const started = Date.now();
   const cold = coldStart;
   coldStart = false;
@@ -166,7 +166,8 @@ export const handler = async (event) => {
       route_key: 'EVENT pdf_render',
       status,
       error_code: errorCode,
-      bytes,
+      request_id: context?.awsRequestId || '',
+      size_bytes: bytes,
       ms: Math.max(0, Date.now() - started),
       cold,
     };

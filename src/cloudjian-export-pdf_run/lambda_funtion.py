@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from typing import Any, Mapping
@@ -24,28 +23,31 @@ def _log(
     level: str,
     *,
     status: str,
+    context: Any = None,
+    user_uuid: str = "",
     job_id: str = "",
     note_id: str = "",
-    bytes_: int = 0,
+    size_bytes: int = 0,
     ms: int = 0,
     error_code: str | None = None,
     reason: str | None = None,
 ) -> None:
-    payload: dict[str, Any] = {
-        "level": level,
-        "route_key": "job:export_pdf",
-        "status": status,
-        "error_code": error_code,
-    }
-    if job_id:
-        payload["job_id"] = job_id
+    extra: dict[str, Any] = {"size_bytes": int(size_bytes)}
     if note_id:
-        payload["note_id"] = note_id
-    payload["bytes"] = int(bytes_)
-    payload["ms"] = int(ms)
+        extra["note_id"] = note_id
     if reason:
-        payload["reason"] = reason
-    print(json.dumps(payload, ensure_ascii=False))
+        extra["reason"] = reason
+    common.log_event(
+        "job:export_pdf",
+        status=status,
+        context=context,
+        level=level,
+        error_code=error_code,
+        elapsed_ms=ms,
+        user_uuid=user_uuid or None,
+        job_id=job_id or None,
+        extra=extra,
+    )
 
 
 def _fail(
@@ -55,8 +57,9 @@ def _fail(
     reason: str,
     started: float,
     *,
+    context: Any = None,
     note_id: str = "",
-    bytes_: int = 0,
+    size_bytes: int = 0,
 ) -> bool:
     _, message = const.ERRORS.get(code, (500, "导出失败"))
     job_id = str(job.get("job_id") or "")
@@ -71,20 +74,24 @@ def _fail(
         _log(
             "WARN",
             status="conflict",
+            context=context,
+            user_uuid=owner_uuid,
             job_id=job_id,
             note_id=note_id,
-            bytes_=bytes_,
+            size_bytes=size_bytes,
             ms=_elapsed_ms(started),
-            error_code=code,
+            error_code=const.LOG_CODE_JOB_CONFLICT,
             reason="job_conflict",
         )
         return False
     _log(
         "ERROR",
         status="failed",
+        context=context,
+        user_uuid=owner_uuid,
         job_id=job_id,
         note_id=note_id,
-        bytes_=bytes_,
+        size_bytes=size_bytes,
         ms=_elapsed_ms(started),
         error_code=code,
         reason=reason,
@@ -102,34 +109,63 @@ def _resolve_assets(owner_uuid: str, body: str) -> str:
     return common.replace_asset_placeholders(body, resolver)
 
 
-def logic(event: Mapping[str, Any], _context: Any = None) -> dict[str, Any]:
+def logic(event: Mapping[str, Any], context: Any = None) -> dict[str, Any]:
     started = time.perf_counter()
     job_id = str(event.get("job_id") or "")
     owner_uuid = str(event.get("user_uuid") or "")
     if not common.is_ulid(job_id) or not owner_uuid:
-        _log("ERROR", status="failed", job_id=job_id, ms=_elapsed_ms(started), error_code="EXPORT_JOB_FAILED", reason="bad_event")
+        _log(
+            "ERROR",
+            status="failed",
+            context=context,
+            user_uuid=owner_uuid,
+            job_id=job_id,
+            ms=_elapsed_ms(started),
+            error_code=const.LOG_CODE_EXPORT_JOB_FAILED,
+            reason="bad_event",
+        )
         return {"ok": False}
 
     job = common.get_job(owner_uuid, job_id)
     if not job or job.get("type") != "export_pdf" or str(job.get("owner_uuid") or "") != owner_uuid:
-        _log("ERROR", status="failed", job_id=job_id, ms=_elapsed_ms(started), error_code="EXPORT_JOB_FAILED", reason="job_missing")
+        _log(
+            "ERROR",
+            status="failed",
+            context=context,
+            user_uuid=owner_uuid,
+            job_id=job_id,
+            ms=_elapsed_ms(started),
+            error_code=const.LOG_CODE_EXPORT_JOB_FAILED,
+            reason="job_missing",
+        )
         return {"ok": False}
-    if job.get("status") in (const.JOB_STATUS_DONE, const.JOB_STATUS_FAILED):
-        return {"ok": True}
-
     scope = job.get("scope") or {}
     note_id = str(scope.get("note_id") or "")
+    if job.get("status") in (const.JOB_STATUS_DONE, const.JOB_STATUS_FAILED):
+        _log(
+            "INFO",
+            status="skipped",
+            context=context,
+            user_uuid=owner_uuid,
+            job_id=job_id,
+            note_id=note_id,
+            ms=_elapsed_ms(started),
+            error_code=None,
+            reason="already_terminal",
+        )
+        return {"ok": True}
+
     pdf_key = str(scope.get("key") or "")
     filename = str(scope.get("filename") or "CloudJian-export.pdf")
     title = str(scope.get("title") or "")
     if not common.is_ulid(note_id) or not pdf_key:
-        _fail(owner_uuid, job, "EXPORT_JOB_FAILED", "bad_scope", started, note_id=note_id)
+        _fail(owner_uuid, job, "EXPORT_JOB_FAILED", "bad_scope", started, context=context, note_id=note_id)
         return {"ok": False}
 
     try:
         note = common.get_note(owner_uuid, note_id)
         if note is None:
-            _fail(owner_uuid, job, "NOTE_NOT_FOUND", "note_missing", started, note_id=note_id)
+            _fail(owner_uuid, job, "NOTE_NOT_FOUND", "note_missing", started, context=context, note_id=note_id)
             return {"ok": False}
         _pointer, frontmatter, body, _text, _etag = note
         if not title:
@@ -164,18 +200,30 @@ def logic(event: Mapping[str, Any], _context: Any = None) -> dict[str, Any]:
             _log(
                 "WARN",
                 status="conflict",
+                context=context,
+                user_uuid=owner_uuid,
                 job_id=job_id,
                 note_id=note_id,
-                bytes_=size,
+                size_bytes=size,
                 ms=_elapsed_ms(started),
-                error_code="EXPORT_JOB_FAILED",
+                error_code=const.LOG_CODE_JOB_CONFLICT,
                 reason="job_conflict",
             )
             return {"ok": False}
-        _log("INFO", status="done", job_id=job_id, note_id=note_id, bytes_=size, ms=_elapsed_ms(started), error_code=None)
+        _log(
+            "INFO",
+            status="done",
+            context=context,
+            user_uuid=owner_uuid,
+            job_id=job_id,
+            note_id=note_id,
+            size_bytes=size,
+            ms=_elapsed_ms(started),
+            error_code=None,
+        )
         return {"ok": True, "bytes": size}
     except Exception as exc:  # noqa: BLE001 - 任务函数统一落 failed
-        _fail(owner_uuid, job, "EXPORT_JOB_FAILED", type(exc).__name__, started, note_id=note_id)
+        _fail(owner_uuid, job, "EXPORT_JOB_FAILED", type(exc).__name__, started, context=context, note_id=note_id)
         return {"ok": False}
 
 

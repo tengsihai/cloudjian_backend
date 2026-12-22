@@ -1,4 +1,5 @@
-# cloudjian-lib 只放第三方包，版本逐个写死（不用范围约束）。
+# cloudjian-lib 直接依赖清单：版本逐个写死（不用范围约束）。
+# 传递依赖与全部 sha256 见同目录 requirements.lock；构建只安装 lock（--require-hashes --no-deps）。
 # 构建：bash scripts/build_layers.sh（CI 在 Linux x86_64 / Python 3.14 下执行）。
 # 注意：PyPI 的 PyICU 只有 sdist、没有任何 wheel（见 docs/backend/共同设计/04-Layer设计），
 # 按方案 A 不再引入；标题排序降级为大小写不敏感的码点序。

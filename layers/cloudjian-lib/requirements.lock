@@ -1,0 +1,11 @@
+# cloudjian-lib 完整锁文件：直接依赖 + 传递依赖，固定版本并锁定 PyPI 发布文件 sha256。
+# 目标运行环境：Linux x86_64 + CPython 3.14（Lambda 托管运行时）；构建脚本使用
+#   pip install --only-binary=:all: --no-deps --require-hashes
+# 仅保留目标环境可用的 wheel 哈希；升级直接依赖时必须同步更新本文件。
+bleach==6.4.0 --hash=sha256:4b6b6a54fff2e69a3dde9d21cc6301220bee3c3cb792187d11403fd795031081
+defusedxml==0.7.1 --hash=sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61
+markdown==3.11.4 --hash=sha256:2e30b19cead1968f391206e184ca67dfe6805c2eb8f383fb07b4dc90f8288075
+msgpack==1.2.4 --hash=sha256:5d65b791ce4283e02b6267742ad540899155e1b32887b9cbdda47f38f5a076b5
+pyarrow==22.0.0 --hash=sha256:6dda1ddac033d27421c20d7a7943eec60be44e0db4e079f33cc5af3b8280ccde
+pygments==2.21.0 --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
+webencodings==0.6.1 --hash=sha256:7fab6269c8bf237c657876b52058ccb182e861518d1c695c1a9aaa8c1c105d5b

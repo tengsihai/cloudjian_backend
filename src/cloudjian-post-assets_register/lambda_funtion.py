@@ -8,13 +8,13 @@ from typing import Any, Mapping
 from cloudjian_common import common, const
 
 
-def _public_body(asset_id: str, preview_url: str, expires_at: int) -> dict[str, Any]:
-    # 公开图片的 url 直接给 CDN 地址，正文、公开页与导出都引用同一地址。
+def _public_body(asset_id: str, preview_url: str) -> dict[str, Any]:
+    # 公开图片的 url 直接给永久 CDN 地址（无签名/过期参数），正文、公开页与导出都引用同一地址。
     return {
         "asset_id": asset_id,
         "url": preview_url,
         "preview_url": preview_url,
-        "expires_at": expires_at,
+        "expires_at": None,
     }
 
 
@@ -91,7 +91,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             if not same:
                 raise common.ApiError(409, "ASSET_ALREADY_REGISTERED")
             preview = common.asset_url_for_meta(owner_uuid, existing)
-            return common.ok(_public_body(asset_id, preview, now + const.ASSET_PRESIGN_SEC * 1000), status=200)
+            return common.ok(_public_body(asset_id, preview), status=200)
 
         meta = {
             "schema_version": const.SCHEMA_VERSION,
@@ -132,7 +132,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
         preview = common.asset_url_for_meta(owner_uuid, meta)
         common.attach_log(event, asset_id_tail=asset_id[-5:], size=size, content_type=content_type, ref_count=len(note_ids))
-        return common.ok(_public_body(asset_id, preview, now + const.ASSET_PRESIGN_SEC * 1000), status=201)
+        return common.ok(_public_body(asset_id, preview), status=201)
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

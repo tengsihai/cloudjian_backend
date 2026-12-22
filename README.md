@@ -96,9 +96,11 @@ cloudjian_backend/
 
 ```bash
 python scripts/bootstrap_admin.py --username admin
+# 可选：--credentials-file /secure/admin-credentials.txt（文件必须不存在）
+# 可选：--show-credentials（仅交互终端且输入 yes 确认后显示一次）
 ```
 
-脚本会创建 Cognito 用户（`FORCE_CHANGE_PASSWORD`）、加入 `admin` 组，并通过 `TransactWriteItems` 写入 DynamoDB 注册表、用户名唯一项与默认个人设置（`PROFILE`，`version=1`），打印一次性临时密码；首次登录强制改密。已有 admin 行时脚本拒绝重复执行。这是除 infra 状态桶 bootstrap 外，唯一需要直接写生产数据的入口，其余仍走 PR + CI。
+脚本会创建 Cognito 用户、加入 `admin` 组，并通过 `TransactWriteItems` 写入 DynamoDB 注册表、用户名唯一项与默认个人设置（`PROFILE`，`version=1`）；首次登录强制改密。默认把 `username` / 初始 `password` / `user_uuid` 写入权限 `0600` 的临时文件（终端只打印文件路径），请立即登录改密并删除该文件；仅 `--show-credentials` 在交互终端明确确认后才输出一次，避免凭据留在 CI/终端日志。已有 admin 行时脚本拒绝重复执行。这是除 infra 状态桶 bootstrap 外，唯一需要直接写生产数据的入口，其余仍走 PR + CI。
 
 ## 本地校验
 
@@ -107,7 +109,7 @@ python -m compileall -q src layers
 python -m pyflakes layers src
 python -m unittest discover -s tests -v   # 授权/公开链接/账号删除/S3 批删失败关闭回归测试（无需 AWS / boto3）
 
-bash scripts/build_layers.sh       # 需要 Linux x86_64 + Python 3.14 + Node 24（CI 中执行）
+bash scripts/build_layers.sh       # 需要 Linux x86_64 + Python 3.14 + Node 24（CI 中执行；cloudjian-lib 按 requirements.lock --require-hashes 安装）
 python scripts/generate_template.py   # 生成 template.yaml / routes.json / src/cloudjian-maintenance/contract_manifest.py
 sam validate --lint --region ap-northeast-1
 sam build

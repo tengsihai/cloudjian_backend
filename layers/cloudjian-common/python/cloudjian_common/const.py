@@ -69,6 +69,7 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_ASSET_BYTES = 10 * 1024 * 1024
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_ASSET_BATCH = 50
+MAX_ASSET_PER_NOTE = 50
 MAX_VERSIONS = 50
 MAX_SLUG_RETRIES = 10
 MAX_LIST_PREFIX = 1000
@@ -241,6 +242,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     # 图床
     "ASSET_TYPE_UNSUPPORTED": (400, "不支持的图片类型"),
     "ASSET_TOO_LARGE": (400, "图片超过大小限制（10MB）"),
+    "ASSET_NOTE_LIMIT": (400, "单篇图片数量超限（≤50）"),
     "ASSET_NOT_UPLOADED": (400, "图片尚未上传完成"),
     "ASSET_KEY_MISMATCH": (400, "图片登记信息不匹配"),
     "ASSET_ALREADY_REGISTERED": (409, "图片已登记"),

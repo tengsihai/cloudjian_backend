@@ -370,7 +370,11 @@ hr { border: 0; border-top: 1px solid #e5e7eb; margin: 4mm 0; }
 
 _SCRIPT = """
 (async () => {
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const started = Date.now();
+  const budgetMs = 14000;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+  const remaining = () => Math.max(0, budgetMs - (Date.now() - started));
+  const withinBudget = (promise) => Promise.race([promise, sleep(remaining())]);
   try {
     if (window.mermaid) {
       mermaid.initialize({
@@ -379,7 +383,7 @@ _SCRIPT = """
         securityLevel: "strict",
         fontFamily: '"Noto Sans CJK SC", "Noto Color Emoji", "Noto Sans", sans-serif',
       });
-      await mermaid.run({ querySelector: ".mermaid" });
+      await withinBudget(mermaid.run({ querySelector: ".mermaid" }));
     }
   } catch (err) { console.error("mermaid", err); }
   try {
@@ -400,8 +404,8 @@ _SCRIPT = """
       img.addEventListener("error", resolve, { once: true });
     })
   );
-  await Promise.race([Promise.all(images), sleep(8000)]);
-  try { await document.fonts.ready; } catch (err) {}
+  await withinBudget(Promise.all(images));
+  try { await withinBudget(document.fonts.ready); } catch (err) {}
   window.__pdfReady = true;
 })();
 """

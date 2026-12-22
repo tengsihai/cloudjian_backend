@@ -21,7 +21,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(403, "JOB_FORBIDDEN")
     if int(job.get("expires_at") or 0) and int(job.get("expires_at") or 0) < common.now_ms():
         raise common.ApiError(410, "JOB_EXPIRED")
-    common.attach_log(event, job_type=job.get("type"), job_status=job.get("status"), progress=int(job.get("progress") or 0))
+    common.attach_log(event, job_id=job_id, job_type=job.get("type"), job_status=job.get("status"), progress=int(job.get("progress") or 0))
     return common.ok(
         {
             "job_id": job_id,

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any, Mapping
 
 from cloudjian_common import common
@@ -58,12 +57,14 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     signout_ok = True
     try:
         cognito.admin_user_global_sign_out(UserPoolId=common.user_pool_id(), Username=str(row.get("username") or ""))
-    except Exception as exc:  # noqa: BLE001 - 改密已生效，登出失败待对账
+    except Exception:  # noqa: BLE001 - 改密已生效，登出失败待对账
         signout_ok = False
-        print(json.dumps({"level": "ERROR", "event": "signout_failed", "reason": type(exc).__name__}, ensure_ascii=False))
 
     common.log_audit("profile.password.change", user_uuid, {"password_changed_at": now}, "ok")
-    common.attach_log(event, password_changed_at=now, signout=signout_ok)
+    log_fields: dict[str, Any] = {"password_changed_at": now, "signout": signout_ok}
+    if not signout_ok:
+        log_fields["reason"] = "signout_failed"
+    common.attach_log(event, **log_fields)
     return common.ok({"password_changed_at": now})
 
 

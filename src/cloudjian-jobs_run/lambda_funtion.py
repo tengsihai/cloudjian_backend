@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 import struct
 import time
 import zlib
@@ -1507,7 +1506,7 @@ def _retry_or_fail(owner: str, job: dict[str, Any], job_type: str, job_id: str, 
     if attempts <= MAX_RUN_RETRIES:
         updated = common.update_job_fields(job, {"attempts": attempts})
         if updated is None:
-            print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}, ensure_ascii=False))
+            common.log_json({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"})
             return {"ok": True, "conflict": True}
         try:
             common.invoke_job_worker(job_id, "continue", owner)
@@ -1515,18 +1514,15 @@ def _retry_or_fail(owner: str, job: dict[str, Any], job_type: str, job_id: str, 
             job = updated
             invoke_error = type(invoke_exc).__name__
         else:
-            print(
-                json.dumps(
-                    {
-                        "level": "WARN",
-                        "route_key": f"job:{job_type}",
-                        "job_id": job_id,
-                        "reason": type(exc).__name__,
-                        "attempts": attempts,
-                        "retrying": True,
-                    },
-                    ensure_ascii=False,
-                )
+            common.log_json(
+                {
+                    "level": "WARN",
+                    "route_key": f"job:{job_type}",
+                    "job_id": job_id,
+                    "reason": type(exc).__name__,
+                    "attempts": attempts,
+                    "retrying": True,
+                }
             )
             return {"ok": True}
     updated = common.update_job_fields(
@@ -1552,17 +1548,17 @@ def _retry_or_fail(owner: str, job: dict[str, Any], job_type: str, job_id: str, 
     }
     if invoke_error:
         error_line["invoke_error"] = invoke_error
-    print(json.dumps(error_line, ensure_ascii=False))
+    common.log_json(error_line)
     return {"ok": False}
 
 
-def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.perf_counter()
     job_id = str(event.get("job_id") or "")
     reason = str(event.get("reason") or "")
     owner = str(event.get("user_uuid") or "")
     if not common.is_ulid(job_id) or reason not in ("start", "continue"):
-        print(json.dumps({"level": "ERROR", "route_key": "job:invalid", "reason": "bad_event"}, ensure_ascii=False))
+        common.log_json({"level": "ERROR", "route_key": "job:invalid", "reason": "bad_event"})
         return {"ok": False}
     if not owner:
         owner = _find_job_owner(job_id) or ""
@@ -1597,7 +1593,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     try:
         processed, failed, done, result = handlers[job_type](owner, job, job.get("cursor"), budget)
     except _JobConflict:
-        print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}, ensure_ascii=False))
+        common.log_json({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"})
         return {"ok": True, "conflict": True}
     except Exception as exc:  # noqa: BLE001
         return _retry_or_fail(owner, job, job_type, job_id, exc)
@@ -1629,7 +1625,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         if budget.yielded:
             conflict_line.update(common.metric_fields({"JobsRunTimeoutStop": 1}))
             conflict_line["timeout_stop"] = True
-        print(json.dumps(conflict_line, ensure_ascii=False))
+        common.log_json(conflict_line)
         return {"ok": True, "conflict": True}
 
     final_counts: dict[str, int] = {}
@@ -1643,7 +1639,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         if isinstance(result, dict):
             final_result.update({k: v for k, v in result.items() if k not in ("purged", "freed_bytes")})
         if not _finalize(owner, updated, all_failed, final_result):
-            print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict", "phase": "finalize"}, ensure_ascii=False))
+            common.log_json({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict", "phase": "finalize"})
             return {"ok": True, "conflict": True}
         if job_type == "delete_user":
             for key in ("objects_deleted", "notes_deleted", "dirs_deleted", "shares_deleted", "jobs_deleted"):
@@ -1652,7 +1648,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 try:
                     common.delete_job(owner, job_id)
                 except Exception as exc:  # noqa: BLE001 - 任务记录由 TTL 兜底
-                    print(json.dumps({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_delete_failed", "error": type(exc).__name__}, ensure_ascii=False))
+                    common.log_json({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_delete_failed", "error": type(exc).__name__})
 
     elapsed = int((time.perf_counter() - started) * 1000)
     log_line: dict[str, Any] = {
@@ -1673,5 +1669,13 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if budget.yielded:
         log_line["timeout_stop"] = True
         log_line.update(common.metric_fields({"JobsRunTimeoutStop": 1}))
-    print(json.dumps(log_line, ensure_ascii=False))
+    common.log_json(log_line)
     return {"ok": True}
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    token = common.begin_log_capture()
+    try:
+        return _handle(event, context)
+    finally:
+        common.end_log_capture(token)

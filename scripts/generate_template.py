@@ -80,7 +80,7 @@ WORKERS = [
     ("cloudjian-jobs_run", "cloudjian-jobs-run-api", 1024, 900, None, False, None, None, None, None),
     ("cloudjian-maintenance", "cloudjian-maintenance-api", 1024, 900, None, True, None, None, None, None),
     ("cloudjian-export-pdf_run", "cloudjian-export-pdf-run-api", 2048, 60, None, False, None, None, None, None),
-    ("cloudjian-pdf-render", "cloudjian-pdf-render-api", 2048, 60, None, False, "nodejs22.x", ["PdfLayer"], "index.handler", 1024),
+    ("cloudjian-pdf-render", "cloudjian-pdf-render-api", 2048, 60, None, False, "nodejs24.x", ["PdfLayer"], "index.handler", 1024),
 ]
 
 
@@ -208,7 +208,7 @@ def main() -> None:
     add("      Description: Puppeteer + 无头 Chromium + 字体与图表资产（只挂 pdf-render）")
     add("      ContentUri: layers/cloudjian-pdf/build/")
     add("      CompatibleRuntimes:")
-    add("        - nodejs22.x")
+    add("        - nodejs24.x")
     add("      RetentionPolicy: Retain")
     add("")
 

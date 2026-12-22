@@ -1,6 +1,6 @@
 # cloudjian_backend
 
-云笺 CloudJian 后端：**55 个 Lambda 函数**——51 条 HTTP 路由各一个函数，另有 4 个无路由函数（`cloudjian-jobs-run-api` 异步任务 worker、`cloudjian-export-pdf-run-api` PDF 导出任务、`cloudjian-pdf-render-api` Node.js 22 PDF 渲染、`cloudjian-maintenance-api` 定时维护）；**3 个共享 Layer**（`cloudjian-common`、`cloudjian-lib`、`cloudjian-pdf`），以及在既有 HTTP API 上注册的路由与调用权限。
+云笺 CloudJian 后端：**55 个 Lambda 函数**——51 条 HTTP 路由各一个函数，另有 4 个无路由函数（`cloudjian-jobs-run-api` 异步任务 worker、`cloudjian-export-pdf-run-api` PDF 导出任务、`cloudjian-pdf-render-api` Node.js 24 PDF 渲染、`cloudjian-maintenance-api` 定时维护）；**3 个共享 Layer**（`cloudjian-common`、`cloudjian-lib`、`cloudjian-pdf`），以及在既有 HTTP API 上注册的路由与调用权限。
 
 > 项目状态：**准备上线**。`release` 分支合并即上线。
 
@@ -18,7 +18,7 @@
 | 日志 | 每次调用一行 JSON（成功也写），字段见 `cloudjian_docs/backend/共同设计/03-命名与日志规范.md` |
 | 条件写 | 单资源响应带 `ETag`；写请求读 `If-Match`，缺失 400、不匹配 412 |
 | 共享代码 | 3 个 Layer；函数包内只放本路由的 `lambda_funtion.py`（PDF 渲染为 `index.mjs`） |
-| 运行时 | Python 3.14（x86_64）；`cloudjian-pdf-render-api` 为 Node.js 22；`cloudjian-pdf` 层只挂渲染函数 |
+| 运行时 | Python 3.14（x86_64）；`cloudjian-pdf-render-api` 为 Node.js 24；`cloudjian-pdf` 层只挂渲染函数 |
 
 ## 目录
 
@@ -27,11 +27,11 @@ cloudjian_backend/
 ├── layers/
 │   ├── cloudjian-common/python/cloudjian_common/   # const.py、common.py、ddb.py、ddb_domains.py
 │   ├── cloudjian-lib/                              # pyarrow、msgpack、markdown、pygments、bleach、defusedxml（固定版本）
-│   └── cloudjian-pdf/                              # Puppeteer + 无头 Chromium + 字体与图表资产（Node 22，仅挂 pdf-render）
+│   └── cloudjian-pdf/                              # Puppeteer + 无头 Chromium + 字体与图表资产（Node 24，仅挂 pdf-render）
 ├── src/cloudjian-<method>-<action>/lambda_funtion.py   # 51 条路由各一个函数
 ├── src/cloudjian-jobs_run/                          # 异步任务 worker
 ├── src/cloudjian-export-pdf_run/                    # PDF 导出任务（Markdown → HTML）
-├── src/cloudjian-pdf-render/index.mjs               # PDF 渲染（Node.js 22）
+├── src/cloudjian-pdf-render/index.mjs               # PDF 渲染（Node.js 24）
 ├── src/cloudjian-maintenance/                       # 定时维护（无 HTTP 路由）+ 生成的 contract_manifest.py
 ├── routes.json                                      # 55 个函数：51 条路由 + 4 个无路由函数（由生成器产出）
 ├── template.yaml                                    # 由 scripts/generate_template.py 生成，勿手改
@@ -50,7 +50,7 @@ cloudjian_backend/
 | 类型 | 数量 | 说明 |
 |-|-|-|
 | HTTP 路由 | 51 条 | 一条路由一个函数；50 条挂 JWT 授权器，`GET /public/notes/{public_token}` 是唯一的 `AuthorizationType=NONE` |
-| 无路由函数 | 4 个 | `cloudjian-jobs-run-api`（Event 异步 worker，每批约 100 条并自续调）、`cloudjian-export-pdf-run-api`（PDF 导出任务，同步调用渲染函数）、`cloudjian-pdf-render-api`（Node.js 22 + Puppeteer）、`cloudjian-maintenance-api`（EventBridge Scheduler：`daily_reconcile` / `daily_index_check` / `weekly_contract`；一次性手动任务 `repair_ttl`） |
+| 无路由函数 | 4 个 | `cloudjian-jobs-run-api`（Event 异步 worker，每批约 100 条并自续调）、`cloudjian-export-pdf-run-api`（PDF 导出任务，同步调用渲染函数）、`cloudjian-pdf-render-api`（Node.js 24 + Puppeteer）、`cloudjian-maintenance-api`（EventBridge Scheduler：`daily_reconcile` / `daily_index_check` / `weekly_contract`；一次性手动任务 `repair_ttl`） |
 
 模板中的 IntegrationUri 使用 `<函数名>:live`；每个函数有独立的 `AWS::Lambda::Version` + `live` 别名（`CodeVersion`=commit sha 驱动版本替换）、30 天日志保留与调用权限。异步任务通过 DynamoDB 锁避免并发写（冲突返回 409 `JOB_RUNNING`）；`export-pdf-run` 同步调用 `cloudjian-pdf-render-api` 生成 PDF。
 
@@ -105,7 +105,7 @@ python scripts/bootstrap_admin.py --username admin
 ```bash
 python -m compileall -q src layers
 python -m pyflakes layers src
-bash scripts/build_layers.sh       # 需要 Linux x86_64 + Python 3.14 + Node 22（CI 中执行）
+bash scripts/build_layers.sh       # 需要 Linux x86_64 + Python 3.14 + Node 24（CI 中执行）
 python scripts/generate_template.py   # 生成 template.yaml / routes.json / src/cloudjian-maintenance/contract_manifest.py
 sam validate --lint --region ap-northeast-1
 sam build

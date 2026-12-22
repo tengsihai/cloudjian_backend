@@ -118,7 +118,7 @@ Resources:
       Description: Puppeteer + 无头 Chromium + 字体与图表资产（只挂 pdf-render）
       ContentUri: layers/cloudjian-pdf/build/
       CompatibleRuntimes:
-        - nodejs22.x
+        - nodejs24.x
       RetentionPolicy: Retain
 
   NotesList:
@@ -2915,7 +2915,7 @@ Resources:
       FunctionName: cloudjian-pdf-render-api
       CodeUri: src/cloudjian-pdf-render/
       Role: !Ref LambdaRoleArn
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Handler: index.handler
       Layers:
         - !Ref PdfLayer

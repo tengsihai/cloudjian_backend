@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 构建 cloudjian-pdf 层：Node 渲染依赖、无头 Chromium、中文 / Emoji 字体与图表资产。
-# 运行环境需与函数一致：Linux x86_64 + Node 22（CI 内执行）。
+# 运行环境需与函数一致：Linux x86_64 + Node 24（CI 内执行）。
 # 只服务 cloudjian-pdf-render-api，不挂任何 Python 函数。
 set -euo pipefail
 
@@ -27,7 +27,13 @@ fetch() {
   echo "${sha}  ${out}" | sha256sum -c -
 }
 
-command -v npm >/dev/null || { echo "npm not found: cloudjian-pdf layer needs Node 22" >&2; exit 1; }
+command -v node >/dev/null || { echo "node not found: cloudjian-pdf layer needs Node 24" >&2; exit 1; }
+command -v npm >/dev/null || { echo "npm not found: cloudjian-pdf layer needs Node 24" >&2; exit 1; }
+NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
+if [ "${NODE_MAJOR}" != "24" ]; then
+  echo "cloudjian-pdf layer needs Node 24, found $(node --version)" >&2
+  exit 1
+fi
 
 # 用独立 npmrc，避免构建机上的 proxy / 镜像配置影响产物。
 export NPM_CONFIG_USERCONFIG="${TMP}/npmrc"

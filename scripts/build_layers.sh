@@ -23,20 +23,23 @@ LIB_DIR="${ROOT}/layers/cloudjian-lib/build"
 rm -rf "${LIB_DIR}/python"
 mkdir -p "${LIB_DIR}/python"
 
+LOCK_FILE="${ROOT}/layers/cloudjian-lib/requirements.lock"
 python -m pip install \
   --disable-pip-version-check \
   --no-compile \
   --only-binary=:all: \
+  --no-deps \
+  --require-hashes \
   --upgrade \
   --target "${LIB_DIR}/python" \
-  --requirement "${ROOT}/layers/cloudjian-lib/requirements.txt"
+  --requirement "${LOCK_FILE}"
 
 cat > "${LIB_DIR}/python/_lib_manifest.json" <<EOF
 {
   "layer": "cloudjian-lib",
   "commit": "${COMMIT}",
   "built_at": "${NOW}",
-  "packages": $(python -c "import json,pathlib;print(json.dumps([l.strip() for l in pathlib.Path('${ROOT}/layers/cloudjian-lib/requirements.txt').read_text().splitlines() if l.strip() and not l.startswith('#')]))")
+  "packages": $(python -c "import json,pathlib;print(json.dumps([l.strip().split()[0] for l in pathlib.Path('${LOCK_FILE}').read_text().splitlines() if l.strip() and not l.lstrip().startswith('#')]))")
 }
 EOF
 

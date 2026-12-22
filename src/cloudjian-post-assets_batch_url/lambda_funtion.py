@@ -39,7 +39,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     refs_doc = common.read_refs(owner_uuid)
     all_refs = refs_doc.get("refs") or {}
-    now = common.now_ms()
     seen: set[str] = set()
     slots: list[tuple[str, str | None]] = []
     ordered: list[str] = []
@@ -78,8 +77,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             failed.append({"asset_id": asset_id, "code": "ASSET_NOT_FOUND"})
             continue
         url = common.asset_public_url(owner_uuid, meta) or common.asset_url_for_meta(owner_uuid, meta)
-        expires_at = now + 365 * const.MS_PER_DAY
-        items.append({"asset_id": asset_id, "url": url, "expires_at": expires_at})
+        # 公开图片 URL 无签名、无过期参数永久有效；expires_at 固定 null 表示不过期
+        items.append({"asset_id": asset_id, "url": url, "expires_at": None})
 
     if not items:
         if failed and all(item["code"] == "ASSET_NOT_FOUND" for item in failed):

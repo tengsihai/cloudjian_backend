@@ -13,6 +13,7 @@ import binascii
 import contextlib
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import posixpath
@@ -1611,7 +1612,21 @@ _IP_REGION_RULES: tuple[tuple[str, str], ...] = (
     ("100.64.", "中国 · 深圳"),
 )
 
-_PRIVATE_PREFIXES = ("10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
+def _local_ip_kind(value: str) -> str | None:
+    """按 IP 地址标准段判断本机/内网（避免字符串前缀误判 172.2.x.x 等公网地址）。"""
+
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return None
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    if address.is_loopback:
+        return "本机"
+    if address.is_private:
+        return "内网"
+    return None
 
 _IP_REGION_CACHE: dict[str, str] = {}
 _IP_REGION_TIMEOUT = 1.2
@@ -1652,13 +1667,12 @@ def region_of_ip(ip: str | None) -> str:
     value = str(ip or "").strip()
     if not value:
         return "未知地区"
-    if value in ("127.0.0.1", "::1"):
-        return "本机"
-    if value.startswith(_PRIVATE_PREFIXES) or value.lower().startswith(("fc", "fd", "fe80:")):
-        return "内网"
     for prefix, region in _IP_REGION_RULES:
         if value.startswith(prefix):
             return region
+    local_kind = _local_ip_kind(value)
+    if local_kind:
+        return local_kind
     return _lookup_public_region(value)
 
 

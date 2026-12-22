@@ -41,11 +41,10 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if note_id not in common.ref_note_ids(owner_uuid, asset_id):
         raise common.ApiError(403, "ASSET_FORBIDDEN")
 
-    now = common.now_ms()
     url = common.asset_public_url(owner_uuid, meta) or common.asset_url_for_meta(owner_uuid, meta)
-    expires_at = now + 365 * const.MS_PER_DAY
     common.attach_log(event, asset_id_tail=asset_id[-5:])
-    return common.ok({"url": url, "expires_at": expires_at})
+    # 公开图片 URL 是无签名、无过期参数永久 CDN 地址；expires_at 固定 null 表示不过期
+    return common.ok({"url": url, "expires_at": None})
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

@@ -2449,6 +2449,63 @@ def merge_note_asset_refs(
     raise S3Conflict(key)
 
 
+def _note_ref_count(refs: Mapping[str, Any], note_id: str) -> int:
+    return sum(1 for note_ids in refs.values() if isinstance(note_ids, list) and note_id in note_ids)
+
+
+def count_note_assets(
+    owner_uuid: str,
+    note_id: str,
+    refs: Mapping[str, Any] | None = None,
+) -> int:
+    """统计 assets/_refs.msgpack 中关联该笔记的图片数（与 GET /assets?note_id 同口径）。"""
+    data = refs if refs is not None else read_refs(owner_uuid)
+    values = data.get("refs") if isinstance(data, Mapping) else None
+    if not isinstance(values, Mapping):
+        return 0
+    return _note_ref_count(values, note_id)
+
+
+def add_note_asset_ref(
+    owner_uuid: str,
+    note_id: str,
+    asset_id: str,
+    max_note_assets: int | None = None,
+    max_attempts: int = 3,
+) -> list[str]:
+    """把 note_id 关联到 asset_id（条件写 + 冲突重试）；达到单篇上限时抛 400 ASSET_NOTE_LIMIT。"""
+    key = refs_key(owner_uuid)
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        value, etag = get_doc(key, missing_ok=True)
+        if isinstance(value, dict) and isinstance(value.get("refs"), dict):
+            doc = dict(value)
+            refs = dict(doc["refs"])
+        else:
+            doc = {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "refs": {}}
+            refs = {}
+        raw = refs.get(asset_id)
+        ids = [str(v) for v in raw] if isinstance(raw, list) else []
+        if note_id in ids:
+            return ids
+        if max_note_assets is not None and _note_ref_count(refs, note_id) >= max_note_assets:
+            raise ApiError(400, "ASSET_NOTE_LIMIT")
+        ids.append(note_id)
+        refs[asset_id] = ids
+        doc["refs"] = refs
+        doc["updated_at"] = now_ms()
+        try:
+            if etag:
+                put_doc(key, doc, if_match=etag)
+            else:
+                put_doc(key, doc, if_none_match=True)
+            return ids
+        except S3Conflict:
+            if attempt + 1 >= attempts:
+                raise
+    raise S3Conflict(key)
+
+
 # 公开图片在正文里直接是 CDN 地址：/users/{uuid}/assets/public/{note_id}/{asset_id}/{filename}
 _ASSET_CDN_RE = re.compile(r"/assets/(?:public|private)/[^/\s\"')]+/([0-9A-HJKMNP-TV-Z]{26})/")
 # 完整 CDN URL（不含 #width= 等片段后缀），用于把正文里的 CDN 引用重写为目标地址

@@ -182,7 +182,7 @@ def dispatch(
         status=result.status,
         error_code=result.log_code or result.error_code,
         caller=caller,
-        request_id=request_id(event),
+        request_id=request_id(event) or lambda_request_id(context),
         elapsed_ms=elapsed_ms,
         extra=extra or None,
         metrics={metric_name: 1} if metric_name else None,
@@ -398,7 +398,7 @@ def is_public_token(value: Any) -> bool:
 
 def request_id(event: Mapping[str, Any]) -> str:
     ctx = (event.get("requestContext") or {}) if isinstance(event, Mapping) else {}
-    return str((ctx.get("requestId") or ctx.get("requestId") or ""))
+    return str(ctx.get("requestId") or "")
 
 
 def path_params(event: Mapping[str, Any]) -> dict[str, str]:
@@ -2367,9 +2367,26 @@ def _trim_old_versions(owner_uuid: str, note_id: str, obsolete: Sequence[Mapping
         delete(version_key(owner_uuid, note_id, str(item["ts"])))
 
 
+def _latest_version_body(owner_uuid: str, note_id: str, versions: Sequence[Mapping[str, Any]]) -> str | None:
+    if not versions:
+        return None
+    latest_ts = str(versions[0].get("ts") or "")
+    if not latest_ts:
+        return None
+    latest_obj = get_object(version_key(owner_uuid, note_id, latest_ts), missing_ok=True)
+    if latest_obj is None:
+        return None
+    _frontmatter, body = document_from_bytes(latest_obj["body"])
+    return body
+
+
 def save_version_snapshot(owner_uuid: str, note_id: str, document_text: str, now: int | None = None) -> tuple[bool, str | None]:
-    """写保存前快照；10 分钟窗口合并同一 ts，新增后超过 50 条时删除最旧版本对象。"""
+    """写保存前快照；读取最新版本只比对正文（排除 Frontmatter），一致则跳过；10 分钟窗口复用首次 ts，新增后超过 50 条时删除最旧版本对象。"""
+    _frontmatter, body = parse_document(document_text)
     ts, is_new, versions = _plan_version_snapshot(owner_uuid, note_id, now or now_ms())
+    latest_body = _latest_version_body(owner_uuid, note_id, versions)
+    if latest_body is not None and latest_body == body:
+        return False, None
     put_bytes(
         version_key(owner_uuid, note_id, ts),
         document_text.encode("utf-8"),
@@ -2639,6 +2656,70 @@ def metric_fields(
         ],
     }
     return fields
+
+
+def lambda_request_id(context: Any) -> str:
+    """非网关函数取 Lambda 运行时的 aws_request_id 作为日志 request_id。"""
+
+    value = getattr(context, "aws_request_id", None)
+    if value is None and isinstance(context, Mapping):
+        value = context.get("aws_request_id")
+    return str(value or "")
+
+
+def _log_level_for_status(status: int | str) -> str:
+    if isinstance(status, int):
+        return "ERROR" if status >= 500 else ("WARN" if status >= 400 else "INFO")
+    if status in ("failed", "error", "rejected"):
+        return "ERROR"
+    if status in ("partial", "conflict", "retrying", "expired"):
+        return "WARN"
+    return "INFO"
+
+
+def log_event(
+    route_key: str,
+    *,
+    status: int | str,
+    context: Any = None,
+    level: str | None = None,
+    error_code: str | None = None,
+    elapsed_ms: int = 0,
+    request_id: str | None = None,
+    user_uuid: str | None = None,
+    job_id: str | None = None,
+    extra: Mapping[str, Any] | None = None,
+    metrics: Mapping[str, Any] | None = None,
+    metric_dimensions: Mapping[str, Any] | None = None,
+) -> None:
+    """非网关函数输出单行 JSON 日志，固定带 level/route_key/status/error_code/request_id/ms。
+
+    `request_id` 缺省取 Lambda 运行时的 `aws_request_id`；有用户上下文时 `user_uuid`
+    记前 8 位，有任务上下文时写 `job_id`。`metrics` 以 EMF 合并进同一行。
+    """
+
+    status_value: int | str = int(status) if isinstance(status, int) else str(status)
+    resolved_level = level or _log_level_for_status(status_value)
+    resolved_error = None if isinstance(status_value, int) and status_value < 400 else error_code
+    line: dict[str, Any] = {
+        "level": resolved_level,
+        "route_key": route_key,
+        "status": status_value,
+        "error_code": resolved_error,
+        "request_id": request_id if request_id is not None else lambda_request_id(context),
+        "ms": int(elapsed_ms),
+    }
+    if user_uuid:
+        line["user_uuid"] = str(user_uuid)[:8]
+    if job_id:
+        line["job_id"] = str(job_id)
+    if extra:
+        for key, value in extra.items():
+            if key not in line and value is not None:
+                line[key] = value
+    if metrics:
+        line.update(metric_fields(metrics, metric_dimensions))
+    log_json(line)
 
 
 def log_access(

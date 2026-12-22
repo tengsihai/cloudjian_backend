@@ -13,6 +13,79 @@ def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root + "/")
 
 
+def _reject_pdf_quota(event: Mapping[str, Any], reason: str, retry_after: int) -> None:
+    """PDF 导出配额/并发拒绝：429 + Retry-After，并记录带 reason 维度的拒绝指标。"""
+
+    common.attach_log(event, export_rejected_reason=reason, retry_after=retry_after)
+    common.attach_metric(
+        event,
+        {const.METRIC_EXPORT_PDF_REJECTED: 1},
+        dimensions={"reason": reason},
+    )
+    raise common.ApiError(
+        429,
+        "EXPORT_QUOTA_EXCEEDED",
+        headers={"Retry-After": str(max(1, int(retry_after)))},
+    )
+
+
+def _reserve_pdf_export(event: Mapping[str, Any], user_uuid: str) -> tuple[str, int, int, int]:
+    """占用用户并发锁、全局槽位并扣减限流/日配额；返回 (job_id, slot, rate_count, daily_count)。"""
+
+    job_id = common.new_ulid()
+    busy = common.acquire_lock(
+        user_uuid,
+        const.EXPORT_PDF_USER_LOCK,
+        job_id,
+        {"type": "export_pdf"},
+        ttl_sec=const.EXPORT_PDF_LOCK_TTL_SEC,
+    )
+    if busy:
+        _reject_pdf_quota(event, "user_concurrency", 5)
+    slot = common.acquire_pdf_export_slot(job_id)
+    if slot is None:
+        common.release_pdf_export_reservation(user_uuid, job_id)
+        _reject_pdf_quota(event, "global_concurrency", 5)
+    now = common.now_ms()
+    try:
+        allowed, rate_count = common.consume_rate_limit(
+            f"export_pdf_rate:{user_uuid}",
+            const.EXPORT_PDF_RATE_LIMIT,
+            const.EXPORT_PDF_RATE_WINDOW_SEC,
+            now=now,
+        )
+    except Exception as exc:  # noqa: BLE001 - 配额存储不可用失败关闭
+        common.release_pdf_export_reservation(user_uuid, job_id, slot)
+        common.attach_log(event, quota_store_failed=type(exc).__name__)
+        raise common.ApiError(500, "INTERNAL_ERROR") from exc
+    if not allowed:
+        common.release_pdf_export_reservation(user_uuid, job_id, slot)
+        _reject_pdf_quota(
+            event,
+            "rate_limit",
+            common.rate_limit_retry_after(const.EXPORT_PDF_RATE_WINDOW_SEC, now),
+        )
+    try:
+        allowed, daily_count = common.consume_rate_limit(
+            f"export_pdf_daily:{user_uuid}",
+            const.EXPORT_PDF_DAILY_LIMIT,
+            const.EXPORT_PDF_DAILY_WINDOW_SEC,
+            now=now,
+        )
+    except Exception as exc:  # noqa: BLE001
+        common.release_pdf_export_reservation(user_uuid, job_id, slot)
+        common.attach_log(event, quota_store_failed=type(exc).__name__)
+        raise common.ApiError(500, "INTERNAL_ERROR") from exc
+    if not allowed:
+        common.release_pdf_export_reservation(user_uuid, job_id, slot)
+        _reject_pdf_quota(
+            event,
+            "daily_quota",
+            common.rate_limit_retry_after(const.EXPORT_PDF_DAILY_WINDOW_SEC, now),
+        )
+    return job_id, slot, rate_count, daily_count
+
+
 def _collect_dir_notes(user_uuid: str, category_path: str, recursive: bool) -> list[dict[str, Any]]:
     rows = common.read_index_rows(user_uuid, missing_ok=True)
     result = []
@@ -125,20 +198,44 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             ts = common.ts13(common.now_ms())
             key = common.export_pdf_key(user_uuid, note_id, ts)
             filename = f"{common.safe_filename(title)}.pdf"
-            job = common.create_job(
-                user_uuid,
-                "export_pdf",
-                {"kind": "note", "note_id": note_id, "key": key, "filename": filename, "title": title},
-                1,
-                result={},
-            )
-            job_id = str(job["job_id"])
+            job_id, slot, rate_count, daily_count = _reserve_pdf_export(event, user_uuid)
+            scope = {
+                "kind": "note",
+                "note_id": note_id,
+                "key": key,
+                "filename": filename,
+                "title": title,
+                "reservation": {"slot": slot},
+            }
+            try:
+                common.create_job(
+                    user_uuid,
+                    "export_pdf",
+                    scope,
+                    1,
+                    result={},
+                    job_id=job_id,
+                )
+            except Exception as exc:  # noqa: BLE001
+                common.release_pdf_export_reservation(user_uuid, job_id, slot)
+                raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
             try:
                 common.invoke_pdf_worker(job_id, user_uuid)
             except Exception as exc:  # noqa: BLE001
                 common.delete_job(user_uuid, job_id)
+                common.release_pdf_export_reservation(user_uuid, job_id, slot)
                 raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
-            common.attach_log(event, scope="note", mode="async", format="pdf", notes=1, job_id=job_id)
+            common.attach_log(
+                event,
+                scope="note",
+                mode="async",
+                format="pdf",
+                notes=1,
+                job_id=job_id,
+                export_slot=slot,
+                export_rate_count=rate_count,
+                export_daily_count=daily_count,
+            )
             return common.ok({"job_id": job_id}, status=202)
         document, _files = _prepare_note(owner_uuid, note_id, zip_mode=False)
         ts = common.ts13(common.now_ms())

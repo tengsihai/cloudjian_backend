@@ -71,6 +71,20 @@ def _try_write_owner_index(
         return False
 
 
+def _try_write_by_note_index(owner_uuid: str, note_id: str, token: str) -> None:
+    try:
+        common.write_publish_by_note_index(owner_uuid, note_id, token)
+    except Exception as exc:  # noqa: BLE001 - 派生反查索引失败不阻断主流程，由维护回填
+        common.record_soft_log(publink_by_note_index_failed=type(exc).__name__)
+
+
+def _try_clear_by_note_index(note_id: str, token: str | None = None) -> None:
+    try:
+        common.clear_publish_by_note_index(note_id, token)
+    except Exception as exc:  # noqa: BLE001 - 派生反查索引清理失败由维护对账收敛
+        common.record_soft_log(publink_by_note_clear_failed=type(exc).__name__)
+
+
 def _select_token(
     owner_uuid: str,
     note_id: str,
@@ -345,6 +359,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                         body_text,
                         generation=public_generation,
                     )
+                _try_clear_by_note_index(note_id)
                 common.attach_log(event, note_id=note_id, action="revoke")
                 return common.ok({"token": None, "expires_at": None, "reconcile_pending": False})
 
@@ -372,6 +387,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             _try_write_owner_index(
                 owner_uuid, token, note_id, const.PUBLINK_STATUS_REVOKED, generation
             )
+            _try_clear_by_note_index(note_id, token)
 
             new_fm = dict(frontmatter)
             new_fm["public_token"] = None
@@ -654,6 +670,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         _try_write_owner_index(
             owner_uuid, token, note_id, const.PUBLINK_STATUS_ACTIVE, generation
         )
+        _try_write_by_note_index(owner_uuid, note_id, token)
         common.write_public_search_upsert(
             note_id,
             str(new_fm.get("title") or ""),

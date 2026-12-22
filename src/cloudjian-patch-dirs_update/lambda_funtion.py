@@ -24,12 +24,22 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.job_running_error(conflict)
     with common.rebuild_write_guard(user_uuid):
 
-        meta, _etag = common.dir_meta(user_uuid, path)
+        meta, etag = common.dir_meta(user_uuid, path)
         if meta is None:
             owner, _share = common.find_dir_share_owner(user_uuid, path, need_edit=True)
             if owner:
                 raise common.ApiError(403, "DIR_FORBIDDEN")
             raise common.ApiError(404, "DIR_NOT_FOUND")
+
+        # 客户端可选携带 If-Match；未携带时仍以本次读取到的 updated_at 做服务端条件写。
+        client_if_match = common.header(event, "If-Match")
+        if client_if_match is not None and client_if_match.strip():
+            if not etag or client_if_match.strip().strip('"') != etag:
+                raise common.ApiError(
+                    412,
+                    "DIR_CONFLICT",
+                    headers={"ETag": f'"{etag or 0}"'},
+                )
 
         desc_changed = False
         icon_changed = False
@@ -53,18 +63,37 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                     raise common.ApiError(400, "DIR_DESCRIPTION_INVALID")
             meta[_DESC_KEY] = desc or None
             desc_changed = True
-        meta["updated_at"] = common.now_ms()
+        previous_updated_at = int(meta.get("updated_at") or 0)
+        new_updated_at = max(common.now_ms(), previous_updated_at + 1)
+        meta["updated_at"] = new_updated_at
         meta["schema_version"] = const.SCHEMA_VERSION
-        common.write_dir_meta(user_uuid, path, meta)
+        try:
+            common.write_dir_meta(user_uuid, path, meta, if_match=etag)
+        except common.S3Conflict as exc:
+            latest, latest_etag = common.dir_meta(user_uuid, path)
+            if latest is None:
+                raise common.ApiError(404, "DIR_NOT_FOUND") from exc
+            raise common.ApiError(
+                412,
+                "DIR_CONFLICT",
+                headers={"ETag": f'"{latest_etag}"' if latest_etag is not None else None},
+            ) from exc
 
-        common.attach_log(event, path_depth=len(path.split("/")), desc_changed=desc_changed, icon_changed=icon_changed)
+        common.attach_log(
+            event,
+            path_depth=len(path.split("/")),
+            desc_changed=desc_changed,
+            icon_changed=icon_changed,
+            dir_etag=new_updated_at,
+        )
         return common.ok(
             {
                 "path": path,
                 "icon": meta.get("icon"),
                 _DESC_KEY: meta.get(_DESC_KEY),
                 "created_at": meta.get("created_at"),
-            }
+            },
+            headers={"ETag": f'"{new_updated_at}"'},
         )
 
 

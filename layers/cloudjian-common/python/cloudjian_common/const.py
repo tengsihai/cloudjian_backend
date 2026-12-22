@@ -24,10 +24,14 @@ PUBLIC_SHORT_CACHE = {"Cache-Control": "public, max-age=60"}
 # CloudWatch 自定义指标
 METRIC_NAMESPACE = "cloudjian"
 METRIC_AUTH_STATE_FAILED = "AuthStateFailed"
+METRIC_S3_CONFIG_ERROR = "S3ConfigError"
+METRIC_EXPORT_PDF_REJECTED = "ExportPdfRejected"
+METRIC_SEARCH_SEGMENTS_UNCOMPACTED = "SearchSegmentsUncompacted"
 # 对外错误码 -> 自动 EMF 指标名（common.dispatch 写入，口径见 03 §7.6）
 ERROR_METRICS = {
     "JOB_RUNNING": "JobRunning",
     "SHARE_REVOKED": "ShareRevoked",
+    "PUBLIC_RATE_LIMITED": "PublicRateLimited",
 }
 
 # 时间
@@ -85,6 +89,8 @@ USERS = "users/"
 PUBLINKS = "publinks/"
 PUBLINK_OWNERS = "publinks/_owners/"
 PUBLINK_OWNERS_GENERATIONS = "publinks/_owners/generations/"
+PUBLINK_BY_NOTE = "publinks/_by_note/"
+PUBLINK_BY_NOTE_META = "publinks/_by_note/_meta.json"
 PUBLIC_INDEX = "public_index/"
 PUBLIC_INDEX_GENERATIONS = "public_index/generations/"
 PUBLIC_INDEX_STAGING = "public_index/staging/"
@@ -130,6 +136,26 @@ ADMIN_CHANGE_LOCK = "admin_change"
 REBUILD_GLOBAL_LOCK = "rebuild_index"
 # 单篇笔记写互斥锁 TTL（秒）：覆盖同步写请求超时，异常退出后自动过期
 NOTE_LOCK_TTL_SEC = 60
+# 匿名公开读取限流（共享 DynamoDB 原子计数，按 IP / token 分窗口）
+PUBLIC_RATE_WINDOW_SEC = 60
+PUBLIC_RATE_IP_LIMIT = 120
+PUBLIC_RATE_TOKEN_LIMIT = 600
+# PDF 导出配额与并发（共享 DynamoDB 锁/计数器；全局槽位数即最大同时导出数）
+EXPORT_PDF_USER_LOCK = "export_pdf"
+EXPORT_PDF_SLOT_PREFIX = "export_pdf_slot:"
+EXPORT_PDF_MAX_GLOBAL_CONCURRENCY = 3
+EXPORT_PDF_LOCK_TTL_SEC = 300
+EXPORT_PDF_RATE_LIMIT = 10
+EXPORT_PDF_RATE_WINDOW_SEC = 600
+EXPORT_PDF_DAILY_LIMIT = 50
+EXPORT_PDF_DAILY_WINDOW_SEC = 86400
+# 搜索：段数超过阈值不截断，记录告警指标；由维护任务合并
+SEARCH_COMPACTION_ALERT_THRESHOLD = 500
+# 维护任务游标与轮转预算（持久化游标，跨轮覆盖全部用户/笔记）
+MAINTENANCE_INDEX_CURSOR = "maintenance/index_check_cursor.json"
+DAILY_INDEX_SAMPLE_BUDGET = 200
+DAILY_INDEX_PER_USER_SAMPLE = 20
+DAILY_SCHEMA_USER_BUDGET = 100
 JOB_STATUS_RUNNING = "running"
 JOB_STATUS_DONE = "done"
 JOB_STATUS_FAILED = "failed"
@@ -220,6 +246,8 @@ LOG_CODE_JOB_DELETE_FAILED = "JOB_DELETE_FAILED"
 LOG_CODE_MAINTENANCE_DIFF = "MAINTENANCE_DIFF"
 LOG_CODE_MAINTENANCE_FAILED = "MAINTENANCE_FAILED"
 LOG_CODE_EXPORT_JOB_FAILED = "EXPORT_JOB_FAILED"
+LOG_CODE_RATE_LIMIT_FAILED = "RATE_LIMIT_FAILED"
+LOG_CODE_S3_CONFIG_ERROR = "S3_CONFIG_ERROR"
 
 # 映射：code -> (http status, default message)
 # 文案逐字来自 04-接口文档；同一码在不同路由文案不同时，调用处显式传 message。
@@ -268,6 +296,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "DIR_NOT_FOUND": (404, "笔记本不存在"),
     "DIR_EXISTS": (409, "笔记本已存在"),
     "DIR_FORBIDDEN": (403, "没有该笔记本的操作权限"),
+    "DIR_CONFLICT": (412, "笔记本已被他人修改，请刷新后重试"),
     "DIR_MOVE_INTO_SELF": (400, "不能移动到自身子笔记本"),
     "DIR_NESTING_NOT_ALLOWED": (400, "笔记本不支持嵌套"),
     # 共享
@@ -320,6 +349,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "EXPORT_NOT_FOUND": (404, "导出任务不存在"),
     "EXPORT_EXPIRED": (410, "下载链接已过期"),
     "EXPORT_JOB_FAILED": (500, "导出失败"),
+    "EXPORT_QUOTA_EXCEEDED": (429, "导出请求过于频繁或已达上限，请稍后再试"),
     "EXPORT_PARAM_INVALID": (400, "参数不合法"),
     "JOB_ID_INVALID": (400, "参数不合法"),
     "JOB_FORBIDDEN": (403, "无权查看该任务"),

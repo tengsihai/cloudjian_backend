@@ -60,6 +60,7 @@ def _fail(
     context: Any = None,
     note_id: str = "",
     size_bytes: int = 0,
+    metrics: Mapping[str, Any] | None = None,
 ) -> bool:
     _, message = const.ERRORS.get(code, (500, "导出失败"))
     job_id = str(job.get("job_id") or "")
@@ -84,17 +85,17 @@ def _fail(
             reason="job_conflict",
         )
         return False
-    _log(
-        "ERROR",
+    common.log_event(
+        "job:export_pdf",
         status="failed",
         context=context,
-        user_uuid=owner_uuid,
-        job_id=job_id,
-        note_id=note_id,
-        size_bytes=size_bytes,
-        ms=_elapsed_ms(started),
+        level="ERROR",
         error_code=code,
-        reason=reason,
+        elapsed_ms=_elapsed_ms(started),
+        user_uuid=owner_uuid or None,
+        job_id=job_id or None,
+        extra={"size_bytes": int(size_bytes), **({"note_id": note_id} if note_id else {}), "reason": reason},
+        metrics=metrics,
     )
     return True
 
@@ -140,6 +141,23 @@ def logic(event: Mapping[str, Any], context: Any = None) -> dict[str, Any]:
         )
         return {"ok": False}
     scope = job.get("scope") or {}
+    reservation = scope.get("reservation") if isinstance(scope.get("reservation"), Mapping) else {}
+    slot = reservation.get("slot") if isinstance(reservation, Mapping) else None
+    try:
+        return _run_job(owner_uuid, job_id, job, scope, context, started)
+    finally:
+        # 无论成功、失败、冲突或跳过，终态后释放全局槽位与用户并发锁（幂等）
+        common.release_pdf_export_reservation(owner_uuid, job_id, int(slot) if slot is not None else None)
+
+
+def _run_job(
+    owner_uuid: str,
+    job_id: str,
+    job: Mapping[str, Any],
+    scope: Mapping[str, Any],
+    context: Any,
+    started: float,
+) -> dict[str, Any]:
     note_id = str(scope.get("note_id") or "")
     if job.get("status") in (const.JOB_STATUS_DONE, const.JOB_STATUS_FAILED):
         _log(
@@ -223,7 +241,17 @@ def logic(event: Mapping[str, Any], context: Any = None) -> dict[str, Any]:
         )
         return {"ok": True, "bytes": size}
     except Exception as exc:  # noqa: BLE001 - 任务函数统一落 failed
-        _fail(owner_uuid, job, "EXPORT_JOB_FAILED", type(exc).__name__, started, context=context, note_id=note_id)
+        is_config_error = isinstance(exc, common.S3ConfigError)
+        _fail(
+            owner_uuid,
+            job,
+            "EXPORT_JOB_FAILED",
+            "s3_config_error" if is_config_error else type(exc).__name__,
+            started,
+            context=context,
+            note_id=note_id,
+            metrics={const.METRIC_S3_CONFIG_ERROR: 1} if is_config_error else None,
+        )
         return {"ok": False}
 
 

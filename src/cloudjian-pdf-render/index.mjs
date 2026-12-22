@@ -81,6 +81,7 @@ export const handler = async (event, context) => {
   let status = 'done';
   let errorCode = null;
   let reason;
+  let configError = false;
   try {
     const ownerUuid = event?.owner_uuid;
     const htmlKey = event?.html_key;
@@ -157,8 +158,11 @@ export const handler = async (event, context) => {
     }
   } catch (err) {
     status = 'failed';
-    errorCode = 'PDF_RENDER_FAILED';
-    reason = err?.name === 'InvalidInput' ? err.message : (err?.name || 'Error');
+    configError = err?.name === 'NoSuchBucket' || err?.Code === 'NoSuchBucket' || err?.message === 'missing_bucket';
+    errorCode = configError ? 'S3_CONFIG_ERROR' : 'PDF_RENDER_FAILED';
+    reason = configError
+      ? (err?.message === 'missing_bucket' ? 'missing_bucket' : 'NoSuchBucket')
+      : (err?.name === 'InvalidInput' ? err.message : (err?.name || 'Error'));
     throw err;
   } finally {
     const line = {
@@ -173,6 +177,19 @@ export const handler = async (event, context) => {
     };
     if (reason) {
       line.reason = reason;
+    }
+    if (configError) {
+      line.S3ConfigError = 1;
+      line._aws = {
+        Timestamp: Date.now(),
+        CloudWatchMetrics: [
+          {
+            Namespace: 'cloudjian',
+            Dimensions: [[]],
+            Metrics: [{ Name: 'S3ConfigError', Unit: 'Count' }],
+          },
+        ],
+      };
     }
     console.log(JSON.stringify(line));
   }

@@ -98,6 +98,14 @@ class S3NotFound(Exception):
     """S3 对象不存在。"""
 
 
+class S3ConfigError(Exception):
+    """S3 桶不存在/配置错误（如 NoSuchBucket），不得当作对象不存在处理。"""
+
+    def __init__(self, code: str = "NoSuchBucket") -> None:
+        self.code = code
+        super().__init__("S3 bucket configuration error")
+
+
 class S3Conflict(Exception):
     """条件写失败（If-Match / If-None-Match 不满足）。"""
 
@@ -186,6 +194,9 @@ def dispatch(
                 result = ok(result)
         except ApiError as exc:
             result = err(exc.status, exc.code, exc.message, exc.headers, exc.log_code)
+        except S3ConfigError as exc:
+            unhandled = {"error_type": type(exc).__name__, "reason": "s3_bucket_missing"}
+            result = err(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_S3_CONFIG_ERROR)
         except Exception as exc:  # noqa: BLE001 - 兜底，绝不把堆栈回给客户端
             unhandled = {"error_type": type(exc).__name__, "reason": str(exc)[:200]}
             result = err(500, "INTERNAL_ERROR")
@@ -204,6 +215,9 @@ def dispatch(
 
     elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
     metric_name = const.ERROR_METRICS.get(result.error_code or "") if result.status >= 400 else None
+    metrics: dict[str, Any] = {metric_name: 1} if metric_name else {}
+    if result.log_code == const.LOG_CODE_S3_CONFIG_ERROR:
+        metrics[const.METRIC_S3_CONFIG_ERROR] = 1
     log_access(
         route_key=route_key,
         status=result.status,
@@ -212,7 +226,7 @@ def dispatch(
         request_id=request_id(event) or lambda_request_id(context),
         elapsed_ms=elapsed_ms,
         extra=extra or None,
-        metrics={metric_name: 1} if metric_name else None,
+        metrics=metrics or None,
     )
 
     body_text = ""
@@ -803,6 +817,59 @@ def publish_owner_key(user_uuid: str, generation: str | None = None) -> str:
     return f"{const.PUBLINK_OWNERS_GENERATIONS}{gen}/{user_uuid}.json"
 
 
+def publish_by_note_key(note_id: str) -> str:
+    return f"{const.PUBLINK_BY_NOTE}{note_id}.json"
+
+
+def write_publish_by_note_index(owner_uuid: str, note_id: str, token: str, now: int | None = None) -> None:
+    """写入按 note_id 反查公开链接的派生索引（查询公开搜索用）。"""
+
+    if not note_id or not token:
+        return
+    put_json(
+        publish_by_note_key(note_id),
+        {
+            "schema_version": const.SCHEMA_VERSION,
+            "note_id": note_id,
+            "owner_uuid": owner_uuid,
+            "token": token,
+            "updated_at": now if now is not None else now_ms(),
+        },
+        tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D},
+    )
+
+
+def read_publish_by_note_index(note_id: str) -> dict[str, Any] | None:
+    value, _etag = get_json(publish_by_note_key(note_id), missing_ok=True)
+    if (
+        isinstance(value, dict)
+        and value.get("note_id") == note_id
+        and value.get("owner_uuid")
+        and value.get("token")
+    ):
+        return value
+    return None
+
+
+def clear_publish_by_note_index(note_id: str, token: str | None = None) -> bool:
+    """删除 note_id 反查指针；给出 token 时仅当指针仍指向该 token 才删除。"""
+
+    if not note_id:
+        return False
+    value, _etag = get_json(publish_by_note_key(note_id), missing_ok=True)
+    if not isinstance(value, dict):
+        return False
+    if token and str(value.get("token") or "") != str(token):
+        return False
+    delete(publish_by_note_key(note_id))
+    return True
+
+
+def publish_by_note_index_ready() -> bool:
+    value, _etag = get_json(const.PUBLINK_BY_NOTE_META, missing_ok=True)
+    return isinstance(value, dict)
+
+
 def revoke_publink(owner_uuid: str, token: str, now: int | None = None) -> None:
     """同步撤销公开 token：旧 /p/{token} 立即 404，并更新 owner 索引。
 
@@ -812,9 +879,13 @@ def revoke_publink(owner_uuid: str, token: str, now: int | None = None) -> None:
     if not token:
         return
     now = now or now_ms()
+    note_id = ""
     for _attempt in range(2):
         record, etag = get_json(publish_key(token), missing_ok=True)
-        if not isinstance(record, dict) or record.get("status") == const.PUBLINK_STATUS_REVOKED:
+        if not isinstance(record, dict):
+            break
+        note_id = str(record.get("note_id") or note_id)
+        if record.get("status") == const.PUBLINK_STATUS_REVOKED:
             break
         record["status"] = const.PUBLINK_STATUS_REVOKED
         record["revoked_at"] = now
@@ -831,6 +902,11 @@ def revoke_publink(owner_uuid: str, token: str, now: int | None = None) -> None:
             if _attempt == 1:
                 raise
             continue
+    if note_id:
+        try:
+            clear_publish_by_note_index(note_id, token)
+        except Exception as exc:  # noqa: BLE001 - 派生索引清理失败由维护对账收敛
+            record_soft_log(publink_by_note_clear_failed=type(exc).__name__)
     owner_key = publish_owner_key(owner_uuid)
     owner_doc, _etag = get_json(owner_key, missing_ok=True)
     if isinstance(owner_doc, dict):
@@ -1004,9 +1080,15 @@ def _client_error_code(exc: ClientError) -> str:
     return str((getattr(exc, "res" + "ponse", {}).get("Error") or {}).get("Code") or "")
 
 
+def _is_bucket_missing(exc: ClientError) -> bool:
+    return _client_error_code(exc) == "NoSuchBucket"
+
+
 def _is_not_found(exc: ClientError) -> bool:
+    if _is_bucket_missing(exc):
+        return False
     code = _client_error_code(exc)
-    return code in ("404", "NoSuchKey", "NotFound", "NoSuchBucket") or str(getattr(exc, "res" + "ponse", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")) == "404"
+    return code in ("404", "NoSuchKey", "NotFound") or str(getattr(exc, "res" + "ponse", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")) == "404"
 
 
 def _is_precondition(exc: ClientError) -> bool:
@@ -1019,6 +1101,8 @@ def get_bytes(key: str, missing_ok: bool = False) -> bytes | None:
         result = s3().get_object(Bucket=bucket(), Key=key)
         return result["Body"].read()
     except ClientError as exc:
+        if _is_bucket_missing(exc):
+            raise S3ConfigError(_client_error_code(exc)) from exc
         if _is_not_found(exc):
             if missing_ok:
                 return None
@@ -1038,6 +1122,8 @@ def get_object(key: str, missing_ok: bool = False) -> dict[str, Any] | None:
             "metadata": result.get("Metadata") or {},
         }
     except ClientError as exc:
+        if _is_bucket_missing(exc):
+            raise S3ConfigError(_client_error_code(exc)) from exc
         if _is_not_found(exc):
             if missing_ok:
                 return None
@@ -1056,6 +1142,8 @@ def head(key: str) -> dict[str, Any] | None:
             "metadata": result.get("Metadata") or {},
         }
     except ClientError as exc:
+        if _is_bucket_missing(exc):
+            raise S3ConfigError(_client_error_code(exc)) from exc
         if _is_not_found(exc):
             return None
         raise
@@ -1104,6 +1192,8 @@ def put_bytes(
         result = s3().put_object(**params)
         return result.get("ETag")
     except ClientError as exc:
+        if _is_bucket_missing(exc):
+            raise S3ConfigError(_client_error_code(exc)) from exc
         if _is_precondition(exc):
             raise S3Conflict(key) from exc
         raise
@@ -1197,6 +1287,8 @@ def delete(key: str, missing_ok: bool = True) -> None:
     try:
         s3().delete_object(Bucket=bucket(), Key=key)
     except ClientError as exc:
+        if _is_bucket_missing(exc):
+            raise S3ConfigError(_client_error_code(exc)) from exc
         if missing_ok and _is_not_found(exc):
             return
         raise
@@ -1208,10 +1300,15 @@ def delete_many(keys: Iterable[str]) -> None:
         chunk = unique[start : start + 1000]
         if not chunk:
             continue
-        response = s3().delete_objects(
-            Bucket=bucket(),
-            Delete={"Objects": [{"Key": key} for key in chunk], "Quiet": True},
-        ) or {}
+        try:
+            response = s3().delete_objects(
+                Bucket=bucket(),
+                Delete={"Objects": [{"Key": key} for key in chunk], "Quiet": True},
+            ) or {}
+        except ClientError as exc:
+            if _is_bucket_missing(exc):
+                raise S3ConfigError(_client_error_code(exc)) from exc
+            raise
         errors = response.get("Errors") or []
         if errors:
             raise S3BatchDeleteError(errors)
@@ -1227,7 +1324,12 @@ def copy_object(source_key: str, dest_key: str, tags: Mapping[str, str] | None =
     if tags:
         params["TaggingDirective"] = "REPLACE"
         params["Tagging"] = "&".join(f"{quote(k)}={quote(v)}" for k, v in tags.items())
-    s3().copy_object(**params)
+    try:
+        s3().copy_object(**params)
+    except ClientError as exc:
+        if _is_bucket_missing(exc):
+            raise S3ConfigError(_client_error_code(exc)) from exc
+        raise
 
 
 def list_prefix(prefix: str, limit: int = const.MAX_LIST_PREFIX) -> list[dict[str, Any]]:
@@ -1237,7 +1339,12 @@ def list_prefix(prefix: str, limit: int = const.MAX_LIST_PREFIX) -> list[dict[st
         kwargs: dict[str, Any] = {"Bucket": bucket(), "Prefix": prefix, "MaxKeys": min(1000, limit - len(result))}
         if token:
             kwargs["ContinuationToken"] = token
-        page_result = s3().list_objects_v2(**kwargs)
+        try:
+            page_result = s3().list_objects_v2(**kwargs)
+        except ClientError as exc:
+            if _is_bucket_missing(exc):
+                raise S3ConfigError(_client_error_code(exc)) from exc
+            raise
         for item in page_result.get("Contents") or []:
             result.append(
                 {
@@ -1260,7 +1367,12 @@ def list_all(prefix: str) -> list[dict[str, Any]]:
         kwargs: dict[str, Any] = {"Bucket": bucket(), "Prefix": prefix, "MaxKeys": 1000}
         if token:
             kwargs["ContinuationToken"] = token
-        page_result = s3().list_objects_v2(**kwargs)
+        try:
+            page_result = s3().list_objects_v2(**kwargs)
+        except ClientError as exc:
+            if _is_bucket_missing(exc):
+                raise S3ConfigError(_client_error_code(exc)) from exc
+            raise
         for item in page_result.get("Contents") or []:
             result.append(
                 {
@@ -1282,7 +1394,12 @@ def list_common_prefixes(prefix: str) -> list[str]:
         kwargs: dict[str, Any] = {"Bucket": bucket(), "Prefix": prefix, "Delimiter": "/"}
         if token:
             kwargs["ContinuationToken"] = token
-        page_result = s3().list_objects_v2(**kwargs)
+        try:
+            page_result = s3().list_objects_v2(**kwargs)
+        except ClientError as exc:
+            if _is_bucket_missing(exc):
+                raise S3ConfigError(_client_error_code(exc)) from exc
+            raise
         prefixes.extend(str(p.get("Prefix") or "") for p in (page_result.get("CommonPrefixes") or []))
         if not page_result.get("IsTruncated"):
             return [value for value in prefixes if value]
@@ -2157,7 +2274,8 @@ def dir_meta(owner_uuid: str, category_path: str) -> tuple[dict[str, Any] | None
     if not item:
         return None, None
     meta = ddbx.dir_meta_from_item(item)
-    return meta, str(meta.get("updated_at") or "")
+    # ETag/条件写版本统一使用数值字符串，0 也是合法版本，不能用空串表示
+    return meta, str(int(meta.get("updated_at") or 0))
 
 
 def list_dir_metas(owner_uuid: str, category_path: str = "") -> list[dict[str, Any]]:
@@ -2184,7 +2302,8 @@ def write_dir_meta(
     purge_after: int | None = None,
     generation: str | None = None,
 ) -> str | None:
-    expected = int(if_match) if if_match and str(if_match).isdigit() else None
+    normalized = str(if_match).strip().strip('"') if if_match is not None else ""
+    expected = int(normalized) if normalized.isdigit() else None
     ok = ddbx.put_dir_meta(
         owner_uuid,
         meta,
@@ -2372,13 +2491,20 @@ def mark_index_deleted(user_uuid: str, note_id: str, generation: str | None = No
 # ---------------------------------------------------------------------------
 
 
-def create_job(owner_uuid: str, job_type: str, scope: Mapping[str, Any], total: int, result: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def create_job(
+    owner_uuid: str,
+    job_type: str,
+    scope: Mapping[str, Any],
+    total: int,
+    result: Mapping[str, Any] | None = None,
+    job_id: str | None = None,
+) -> dict[str, Any]:
     for _ in range(3):
-        job_id = new_ulid()
+        candidate_id = str(job_id) if job_id else new_ulid()
         created = now_ms()
         job = {
             "schema_version": const.SCHEMA_VERSION,
-            "job_id": job_id,
+            "job_id": candidate_id,
             "type": job_type,
             "owner_uuid": owner_uuid,
             "status": const.JOB_STATUS_RUNNING,
@@ -2395,6 +2521,8 @@ def create_job(owner_uuid: str, job_type: str, scope: Mapping[str, Any], total: 
         }
         if ddbx.create_job_doc(job):
             return job
+        if job_id:
+            raise RuntimeError("job create conflict")
     raise RuntimeError("job create conflict")
 
 
@@ -2733,6 +2861,61 @@ def note_job_conflict(owner_uuid: str, note_id: str) -> dict[str, Any] | None:
     return None
 
 
+def consume_rate_limit(
+    bucket: str,
+    limit: int,
+    window_sec: int,
+    now: int | None = None,
+) -> tuple[bool, int]:
+    """共享 DynamoDB 固定窗口限流：返回 (是否放行, 当前窗口计数)。"""
+
+    current = now_ms() if now is None else int(now)
+    window_ms = max(1, int(window_sec)) * 1000
+    window_id = current // window_ms
+    count = ddbx.increment_counter(
+        f"{bucket}:{window_id}",
+        int(window_sec) + 60,
+        now_ms=current,
+    )
+    return count <= int(limit), count
+
+
+def rate_limit_retry_after(window_sec: int, now: int | None = None) -> int:
+    current = now_ms() if now is None else int(now)
+    window_ms = max(1, int(window_sec)) * 1000
+    remaining_ms = window_ms - (current % window_ms)
+    return max(1, (remaining_ms + 999) // 1000)
+
+
+def acquire_pdf_export_slot(job_id: str) -> int | None:
+    """占用一个全局 PDF 导出槽位；无空闲槽位返回 None。"""
+
+    for index in range(1, int(const.EXPORT_PDF_MAX_GLOBAL_CONCURRENCY) + 1):
+        scope = f"{const.EXPORT_PDF_SLOT_PREFIX}{index}"
+        if acquire_global_lock(
+            scope,
+            job_id,
+            const.EXPORT_PDF_LOCK_TTL_SEC,
+            {"type": "export_pdf"},
+        ) is None:
+            return index
+    return None
+
+
+def release_pdf_export_reservation(owner_uuid: str, job_id: str, slot: int | None = None) -> None:
+    """释放 PDF 导出占用的全局槽位与用户并发锁（幂等，失败记软字段）。"""
+
+    if slot is not None:
+        try:
+            release_global_lock(f"{const.EXPORT_PDF_SLOT_PREFIX}{slot}", job_id)
+        except Exception as exc:  # noqa: BLE001 - 释放失败由 TTL 兜底
+            record_soft_log(pdf_export_slot_release_failed=type(exc).__name__)
+    try:
+        release_lock(owner_uuid, const.EXPORT_PDF_USER_LOCK, job_id)
+    except Exception as exc:  # noqa: BLE001 - 释放失败由 TTL 兜底
+        record_soft_log(pdf_export_lock_release_failed=type(exc).__name__)
+
+
 def job_running_error(found: Mapping[str, Any]) -> ApiError:
     job = found.get("job") if isinstance(found.get("job"), Mapping) else {}
     if not job:
@@ -2750,7 +2933,8 @@ def job_running_error(found: Mapping[str, Any]) -> ApiError:
 def list_versions(owner_uuid: str, note_id: str) -> list[dict[str, Any]]:
     prefix = versions_prefix(owner_uuid, note_id)
     items: list[dict[str, Any]] = []
-    for item in list_prefix(prefix, limit=const.MAX_VERSIONS + 10):
+    # 全分页读取版本对象，不因历史版本数超过保留上限而静默截断
+    for item in list_all(prefix):
         key = item["key"]
         name = key.rsplit("/", 1)[-1]
         if not name.endswith(".md"):
@@ -3216,7 +3400,6 @@ def log_audit(event: str, actor: str, target: Mapping[str, Any] | str | None, re
 # ---------------------------------------------------------------------------
 
 SEARCH_FIELD_WEIGHTS = {"title": 3, "tag": 2, "body": 1}
-SEARCH_SEGMENT_LIMIT = 500
 # 索引行 schema：base 只允许前四列，段另有 op；摘要不落索引（查询回读正文生成）
 SEARCH_INDEX_COLUMNS = ("term", "note_id", "field", "tf")
 SEARCH_SEGMENT_COLUMNS = ("term", "note_id", "field", "tf", "op")
@@ -3436,7 +3619,9 @@ def read_search_postings(
 
     segments = list_all(search_segments_prefix(user_uuid, gen))
     segments.sort(key=lambda item: item["key"])
-    segments = segments[-SEARCH_SEGMENT_LIMIT:]
+    if len(segments) > const.SEARCH_COMPACTION_ALERT_THRESHOLD:
+        # 不截断候选段；超过阈值时记录未合并段数告警，由查询路由转成 EMF 指标
+        record_soft_log(search_segments_uncompacted=len(segments))
     for item in segments:
         scanned += 1
         rows = read_parquet(item["key"], columns=SEARCH_READ_COLUMNS, missing_ok=True)
@@ -3593,7 +3778,8 @@ def read_public_search_postings(
             _apply_posting(postings, row, wanted)
     segments = list_all(public_index_segments_prefix(gen))
     segments.sort(key=lambda item: item["key"])
-    segments = segments[-SEARCH_SEGMENT_LIMIT:]
+    if len(segments) > const.SEARCH_COMPACTION_ALERT_THRESHOLD:
+        record_soft_log(public_search_segments_uncompacted=len(segments))
     for item in segments:
         for row in read_parquet(item["key"], columns=PUBLIC_SEARCH_READ_COLUMNS, missing_ok=True):
             _apply_posting(postings, row, wanted)

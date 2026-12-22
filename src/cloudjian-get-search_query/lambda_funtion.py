@@ -12,7 +12,6 @@ from typing import Any, Mapping
 from cloudjian_common import common, const
 
 _PAGE_SIZE = 20
-_VERIFY_LIMIT = 200
 _RESP_BYTES = 512 * 1024
 
 
@@ -48,29 +47,74 @@ def _shared_grants(user_uuid: str) -> dict[str, list[dict[str, Any]]]:
     return grouped
 
 
-def _public_links() -> dict[str, dict[str, str]]:
-    """全局公开链接：note_id → {owner_uuid, token}（只取 status=active 且 token 齐全）。"""
+def _valid_public_record(value: Any, note_id: str | None = None) -> dict[str, str] | None:
+    if (
+        not isinstance(value, dict)
+        or value.get("status") != const.TARGET_ACTIVE
+        or "expires_at" not in value
+        or not value.get("note_id")
+        or not value.get("owner_uuid")
+        or not value.get("token")
+    ):
+        return None
+    if note_id is not None and str(value.get("note_id")) != note_id:
+        return None
+    expires_at = value.get("expires_at")
+    if expires_at is not None and int(expires_at) <= common.now_ms():
+        return None
+    return {
+        "owner_uuid": str(value["owner_uuid"]),
+        "token": str(value["token"]),
+    }
+
+
+def _legacy_public_links(wanted: set[str]) -> dict[str, dict[str, str]]:
+    """兼容旧数据（反查索引尚未由维护任务回填）：全量扫描 publinks/*.json。"""
 
     result: dict[str, dict[str, str]] = {}
     for item in common.list_all(const.PUBLINKS):
         key = item["key"]
-        if "/_owners/" in key or not key.endswith(".json"):
+        if "/_owners/" in key or "/_by_note/" in key or not key.endswith(".json"):
             continue
         value, _ = common.get_json(key, missing_ok=True)
-        if (
-            isinstance(value, dict)
-            and value.get("status") == const.TARGET_ACTIVE
-            and "expires_at" in value
-            and value.get("note_id")
-            and value.get("owner_uuid")
-        ):
-            expires_at = value.get("expires_at")
-            if expires_at is not None and int(expires_at) <= common.now_ms():
-                continue
-            result[str(value["note_id"])] = {
-                "owner_uuid": str(value["owner_uuid"]),
-                "token": str(value["token"]),
-            }
+        entry = _valid_public_record(value)
+        if entry is None:
+            continue
+        note_id = str(value["note_id"])
+        if wanted and note_id not in wanted:
+            continue
+        result[note_id] = entry
+    return result
+
+
+def _indexed_public_link(note_id: str) -> dict[str, str] | None:
+    """按 note_id 反查指针，再读 publinks/{token}.json 复核状态/有效期/归属（真源仍是 token 记录）。"""
+
+    pointer = common.read_publish_by_note_index(note_id)
+    if not pointer:
+        return None
+    token = str(pointer.get("token") or "")
+    value, _ = common.get_json(common.publish_key(token), missing_ok=True)
+    entry = _valid_public_record(value, note_id)
+    if entry is None or entry["token"] != token:
+        return None
+    if str(value.get("owner_uuid") or "") != str(pointer.get("owner_uuid") or ""):
+        return None
+    return entry
+
+
+def _public_links(wanted: set[str]) -> dict[str, dict[str, str]]:
+    """note_id → {owner_uuid, token}：优先走按笔记反查索引，未回填时回退旧全量扫描。"""
+
+    if not wanted:
+        return {}
+    if not common.publish_by_note_index_ready():
+        return _legacy_public_links(wanted)
+    result: dict[str, dict[str, str]] = {}
+    for note_id in sorted(wanted):
+        entry = _indexed_public_link(note_id)
+        if entry is not None:
+            result[note_id] = entry
     return result
 
 
@@ -109,7 +153,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     # 搜索范围固定：当前用户与有效共享（读各 owner 的 search/）+ 全局 public_index（公开）
     grants_by_owner = _shared_grants(user_uuid)
-    public_links = _public_links()
     owners: set[str] = {user_uuid} | set(grants_by_owner)
 
     candidates: dict[str, tuple[dict[str, Any], str, str, str | None, dict[str, Any]]] = {}
@@ -161,9 +204,10 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             candidates[note_id] = (row, owner_uuid, origin, None if origin == "own" else _owner_name(owner_uuid), access)
             scores[note_id] = common.search_score(fields)
 
-    # 公开结果：从全局 public_index 命中，再用 publinks 复核 token/owner
+    # 公开结果：从全局 public_index 命中，再用按笔记反查索引 + publinks 复核 token/owner
     public_postings, public_segments = common.read_public_search_postings(terms)
     if public_postings:
+        public_links = _public_links(set(public_postings))
         owner_rows_cache: dict[str, dict[str, dict[str, Any]]] = {}
         for note_id, fields in public_postings.items():
             if note_id in candidates:
@@ -205,11 +249,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     start = (page - 1) * page_size
     verified: list[dict[str, Any]] = []
-    index = 0
     for note_id, (row, owner_uuid, origin, owner_name, access) in ranked:
-        if len(verified) >= start + page_size + 1 or len(verified) >= _VERIFY_LIMIT:
+        if len(verified) >= start + page_size + 1:
             break
-        index += 1
         note = common.get_note(owner_uuid, note_id)
         if note is None:
             continue
@@ -236,13 +278,24 @@ def logic(event: Mapping[str, Any]) -> common.Response:
 
     page_items = verified[start : start + page_size]
     total_hint = len(candidates)
-    has_more = len(verified) > start + page_size or (index < len(ranked) and len(page_items) == page_size)
+    # 所有候选均已回读校验；has_more 只反映是否还有已校验的后续结果，不再用“未校验候选”猜测
+    has_more = len(verified) > start + page_size
 
+    truncated_by_bytes = False
     while page_items:
         probe = {"items": page_items, "has_more": has_more, "total_hint": total_hint}
         if len(json.dumps(probe, ensure_ascii=False).encode("utf-8")) <= _RESP_BYTES:
             break
         page_items.pop()
+        truncated_by_bytes = True
+    if truncated_by_bytes:
+        has_more = True
+
+    if (
+        segments_scanned > const.SEARCH_COMPACTION_ALERT_THRESHOLD
+        or public_segments > const.SEARCH_COMPACTION_ALERT_THRESHOLD
+    ):
+        common.attach_metric(event, {const.METRIC_SEARCH_SEGMENTS_UNCOMPACTED: 1})
 
     common.attach_log(
         event,
@@ -252,8 +305,11 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         segments=segments_scanned,
         public_shards=len({common.search_shard(term) for term in terms}),
         public_segments=public_segments,
+        candidates=len(ranked),
+        verified=len(verified),
         items=len(page_items),
         has_more=has_more,
+        truncated_by_bytes=truncated_by_bytes,
     )
     return common.ok({"items": page_items, "has_more": has_more, "total_hint": total_hint})
 

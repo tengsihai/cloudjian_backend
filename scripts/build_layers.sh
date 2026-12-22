@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 构建两个 Lambda Layer。
 # - cloudjian-common：只打包 python/cloudjian_common
-# - cloudjian-lib：把 requirements.txt 的 wheel 安装到 build/python
+# - cloudjian-lib：按 requirements.lock 校验 sha256 安装 wheel 到 build/python
 # 运行环境需与函数一致：Linux x86_64 + Python 3.14。
 set -euo pipefail
 

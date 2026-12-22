@@ -510,6 +510,19 @@ def _weekly_contract() -> dict[str, Any]:
     }
 
 
+RETRY_MIN_REMAINING_MS = 60_000
+
+
+def _remaining_ms(context: Any) -> int | None:
+    getter = getattr(context, "get_remaining_time_in_millis", None)
+    if not callable(getter):
+        return None
+    try:
+        return int(getter())
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.perf_counter()
     source = str((event or {}).get("source") or "")
@@ -521,20 +534,30 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     status = "done"
     summary: dict[str, Any] = {}
-    try:
-        if task == "daily_reconcile":
-            summary = _daily_reconcile()
-        elif task == "daily_index_check":
-            summary = _daily_index_check()
-        elif task == "repair_ttl":
-            summary = _repair_ttl()
-        else:
-            summary = _weekly_contract()
-        if summary.get("diffs") or summary.get("alias_mismatch") or summary.get("layer_mismatch") or summary.get("conflicts"):
-            status = "partial"
-    except Exception as exc:  # noqa: BLE001
+    task_fn = {
+        "daily_reconcile": _daily_reconcile,
+        "daily_index_check": _daily_index_check,
+        "repair_ttl": _repair_ttl,
+        "weekly_contract": _weekly_contract,
+    }[task]
+    last_error: Exception | None = None
+    for attempt in range(2):
+        try:
+            summary = task_fn()
+            last_error = None
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            if attempt == 0:
+                remaining = _remaining_ms(context)
+                if remaining is None or remaining >= RETRY_MIN_REMAINING_MS:
+                    continue
+            break
+    if last_error is not None:
         status = "failed"
-        summary = {"error": type(exc).__name__}
+        summary = {"error": type(last_error).__name__}
+    elif summary.get("diffs") or summary.get("alias_mismatch") or summary.get("layer_mismatch") or summary.get("conflicts"):
+        status = "partial"
 
     print(
         json.dumps(

@@ -20,6 +20,7 @@ import secrets
 import time
 import unicodedata
 import urllib.request
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -30,6 +31,42 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from . import const, ddb, ddb_domains as ddbx
+
+_soft_log_fields: ContextVar[dict[str, Any] | None] = ContextVar("cloudjian_soft_log_fields", default=None)
+
+
+def begin_log_capture() -> Any:
+    """开始收集本次调用的可继续异常字段，供访问日志/任务日志单行合并。"""
+
+    return _soft_log_fields.set({})
+
+
+def end_log_capture(token: Any) -> dict[str, Any]:
+    current = _soft_log_fields.get()
+    _soft_log_fields.reset(token)
+    return dict(current) if isinstance(current, dict) else {}
+
+
+def record_soft_log(**fields: Any) -> None:
+    """把可继续异常（如索引段写失败）记入当前调用的日志字段，不额外写日志行。"""
+
+    current = _soft_log_fields.get()
+    if isinstance(current, dict):
+        for key, value in fields.items():
+            if value is not None:
+                current[key] = value
+
+
+def log_json(payload: Mapping[str, Any]) -> None:
+    """输出单行 JSON 日志；无 dispatch 的任务/维护函数也带上本次收集的异常字段。"""
+
+    line = dict(payload)
+    current = _soft_log_fields.get()
+    if isinstance(current, dict):
+        for key, value in current.items():
+            line.setdefault(key, value)
+    print(json.dumps(line, ensure_ascii=False, default=_json_default))
+
 
 # ---------------------------------------------------------------------------
 # 错误与响应信封
@@ -113,30 +150,30 @@ def dispatch(
 
     started = time.perf_counter()
     caller = None
+    unhandled: dict[str, Any] = {}
+    log_token = begin_log_capture()
     try:
-        result = logic(event)
-        if not isinstance(result, Response):
-            result = ok(result)
-    except ApiError as exc:
-        result = err(exc.status, exc.code, exc.message, exc.headers, exc.log_code)
-    except Exception as exc:  # noqa: BLE001 - 兜底，绝不把堆栈回给客户端
-        print(
-            json.dumps(
-                {
-                    "level": "ERROR",
-                    "event": "unhandled",
-                    "route_key": route_key,
-                    "error_type": type(exc).__name__,
-                    "reason": str(exc)[:200],
-                },
-                ensure_ascii=False,
-            )
-        )
-        result = err(500, "INTERNAL_ERROR")
+        try:
+            result = logic(event)
+            if not isinstance(result, Response):
+                result = ok(result)
+        except ApiError as exc:
+            result = err(exc.status, exc.code, exc.message, exc.headers, exc.log_code)
+        except Exception as exc:  # noqa: BLE001 - 兜底，绝不把堆栈回给客户端
+            unhandled = {"error_type": type(exc).__name__, "reason": str(exc)[:200]}
+            result = err(500, "INTERNAL_ERROR")
+    finally:
+        soft_fields = end_log_capture(log_token)
 
     state = event.get("_cloudjian") if isinstance(event, dict) else None
     if isinstance(state, dict):
         caller = state.get("caller")
+
+    extra: dict[str, Any] = {}
+    if isinstance(state, dict) and isinstance(state.get("log"), Mapping):
+        extra.update(state["log"])
+    extra.update(soft_fields)
+    extra.update(unhandled)
 
     elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
     metric_name = const.ERROR_METRICS.get(result.error_code or "") if result.status >= 400 else None
@@ -147,7 +184,7 @@ def dispatch(
         caller=caller,
         request_id=request_id(event),
         elapsed_ms=elapsed_ms,
-        extra=state.get("log") if isinstance(state, dict) else None,
+        extra=extra or None,
         metrics={metric_name: 1} if metric_name else None,
     )
 
@@ -272,13 +309,13 @@ def lambda_client() -> Any:
 
 
 def render_lambda_client() -> Any:
-    """同步调用 PDF 渲染函数专用：读超时覆盖渲染函数的 60 秒上限。"""
+    """同步调用 PDF 渲染函数专用：读超时 50 秒，预留 10 秒写回 job。"""
     global _pdf_render_client
     if _pdf_render_client is None:
         _pdf_render_client = boto3.client(
             "lambda",
             region_name=region(),
-            config=Config(retries={"max_attempts": 0, "mode": "standard"}, connect_timeout=3, read_timeout=55),
+            config=Config(retries={"max_attempts": 0, "mode": "standard"}, connect_timeout=3, read_timeout=50),
         )
     return _pdf_render_client
 
@@ -2712,7 +2749,7 @@ def write_search_segment(user_uuid: str, rows: Sequence[Mapping[str, Any]]) -> N
             tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D},
         )
     except Exception as exc:  # noqa: BLE001 - 搜索索引可重建，失败不阻断写接口
-        print(json.dumps({"level": "WARN", "event": "search_segment_write_failed", "reason": type(exc).__name__}, ensure_ascii=False))
+        record_soft_log(search_segment_write_failed=type(exc).__name__)
 
 
 def search_postings_rows(
@@ -2831,7 +2868,7 @@ def write_public_search_segment(rows: Sequence[Mapping[str, Any]]) -> None:
     try:
         write_parquet(public_index_segment_key(), _segment_rows(rows), tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_1D})
     except Exception as exc:  # noqa: BLE001 - 公开索引可重建，失败不阻断写接口
-        print(json.dumps({"level": "WARN", "event": "public_index_write_failed", "reason": type(exc).__name__}, ensure_ascii=False))
+        record_soft_log(public_index_write_failed=type(exc).__name__)
 
 
 def write_public_search_upsert(note_id: str, title: str, tags: Sequence[str], body: str) -> None:

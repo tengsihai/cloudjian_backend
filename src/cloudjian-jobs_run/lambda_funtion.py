@@ -1497,16 +1497,38 @@ def _finalize(owner: str, job: dict[str, Any], failed_keys: list[str], result: d
     return True
 
 
-def _retry_or_fail(owner: str, job: dict[str, Any], job_type: str, job_id: str, exc: Exception) -> dict[str, Any]:
+def _elapsed_ms(started: float) -> int:
+    return max(0, int((time.perf_counter() - started) * 1000))
+
+
+def _retry_or_fail(
+    owner: str,
+    job: dict[str, Any],
+    job_type: str,
+    job_id: str,
+    exc: Exception,
+    context: Any,
+    started: float,
+) -> dict[str, Any]:
     """运行级异常：前 2 次以 continue 重投，第 3 次置 failed 并保留已有失败清单。"""
     existing_error = job.get("error") if isinstance(job.get("error"), dict) else {}
     failed_keys = [str(value) for value in (existing_error.get("failed_keys") or []) if value]
     attempts = int(job.get("attempts") or 0) + 1
     invoke_error = ""
+    route_key = f"job:{job_type}"
     if attempts <= MAX_RUN_RETRIES:
         updated = common.update_job_fields(job, {"attempts": attempts})
         if updated is None:
-            common.log_json({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"})
+            common.log_event(
+                route_key,
+                status="conflict",
+                context=context,
+                error_code=const.LOG_CODE_JOB_CONFLICT,
+                elapsed_ms=_elapsed_ms(started),
+                user_uuid=owner,
+                job_id=job_id,
+                extra={"job_type": job_type, "reason": "job_conflict"},
+            )
             return {"ok": True, "conflict": True}
         try:
             common.invoke_job_worker(job_id, "continue", owner)
@@ -1514,15 +1536,20 @@ def _retry_or_fail(owner: str, job: dict[str, Any], job_type: str, job_id: str, 
             job = updated
             invoke_error = type(invoke_exc).__name__
         else:
-            common.log_json(
-                {
-                    "level": "WARN",
-                    "route_key": f"job:{job_type}",
-                    "job_id": job_id,
+            common.log_event(
+                route_key,
+                status="retrying",
+                context=context,
+                error_code=None,
+                elapsed_ms=_elapsed_ms(started),
+                user_uuid=owner,
+                job_id=job_id,
+                extra={
+                    "job_type": job_type,
                     "reason": type(exc).__name__,
                     "attempts": attempts,
                     "retrying": True,
-                }
+                },
             )
             return {"ok": True}
     updated = common.update_job_fields(
@@ -1537,18 +1564,26 @@ def _retry_or_fail(owner: str, job: dict[str, Any], job_type: str, job_id: str, 
         lock_value = _job_lock_value(job, owner)
         if lock_value:
             common.release_lock(owner, lock_value, job_id)
-    error_line: dict[str, Any] = {
-        "level": "ERROR",
-        "route_key": f"job:{job_type}",
-        "job_id": job_id,
+    extra: dict[str, Any] = {
+        "job_type": job_type,
         "reason": type(exc).__name__,
         "attempts": attempts,
         "failed_keys": len(failed_keys),
         "conflict": updated is None,
     }
     if invoke_error:
-        error_line["invoke_error"] = invoke_error
-    common.log_json(error_line)
+        extra["invoke_error"] = invoke_error
+    common.log_event(
+        route_key,
+        status="failed",
+        context=context,
+        level="ERROR",
+        error_code=const.LOG_CODE_JOB_FAILED,
+        elapsed_ms=_elapsed_ms(started),
+        user_uuid=owner,
+        job_id=job_id,
+        extra=extra,
+    )
     return {"ok": False}
 
 
@@ -1558,22 +1593,71 @@ def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
     reason = str(event.get("reason") or "")
     owner = str(event.get("user_uuid") or "")
     if not common.is_ulid(job_id) or reason not in ("start", "continue"):
-        common.log_json({"level": "ERROR", "route_key": "job:invalid", "reason": "bad_event"})
+        common.log_event(
+            "job:invalid",
+            status="rejected",
+            context=context,
+            error_code=const.LOG_CODE_EVENT_INVALID,
+            elapsed_ms=_elapsed_ms(started),
+            user_uuid=owner or None,
+            job_id=job_id or None,
+            extra={"reason": "bad_event"},
+        )
         return {"ok": False}
     if not owner:
         owner = _find_job_owner(job_id) or ""
     if not owner:
+        common.log_event(
+            "job:invalid",
+            status="failed",
+            context=context,
+            error_code=const.LOG_CODE_JOB_NOT_FOUND,
+            elapsed_ms=_elapsed_ms(started),
+            job_id=job_id,
+            extra={"reason": "owner_missing"},
+        )
         return {"ok": False}
 
     job = common.get_job(owner, job_id)
     if not job:
+        common.log_event(
+            "job:invalid",
+            status="failed",
+            context=context,
+            error_code=const.LOG_CODE_JOB_NOT_FOUND,
+            elapsed_ms=_elapsed_ms(started),
+            user_uuid=owner,
+            job_id=job_id,
+            extra={"reason": "job_missing"},
+        )
         return {"ok": False}
+    job_type = str(job.get("type") or "")
+    route_key = f"job:{job_type}" if job_type else "job:invalid"
     if job.get("status") in (const.JOB_STATUS_DONE, const.JOB_STATUS_FAILED, const.JOB_STATUS_PARTIAL):
+        common.log_event(
+            route_key,
+            status="skipped",
+            context=context,
+            error_code=None,
+            elapsed_ms=_elapsed_ms(started),
+            user_uuid=owner,
+            job_id=job_id,
+            extra={"job_type": job_type or None, "reason": "already_terminal"},
+        )
         return {"ok": True}
     if int(job.get("expires_at") or 0) and int(job.get("expires_at") or 0) < common.now_ms():
+        common.log_event(
+            route_key,
+            status="expired",
+            context=context,
+            error_code=const.LOG_CODE_JOB_EXPIRED,
+            elapsed_ms=_elapsed_ms(started),
+            user_uuid=owner,
+            job_id=job_id,
+            extra={"job_type": job_type or None, "reason": "job_expired"},
+        )
         return {"ok": False}
 
-    job_type = str(job.get("type") or "")
     handlers = {
         "move_dir": _job_move_dir,
         "delete_dir": _job_delete_dir,
@@ -1587,16 +1671,35 @@ def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
     }
     if job_type not in handlers:
         _finalize(owner, job, [job_type], {"error": "unknown_job_type"})
+        common.log_event(
+            route_key,
+            status="failed",
+            context=context,
+            error_code=const.LOG_CODE_JOB_INVALID,
+            elapsed_ms=_elapsed_ms(started),
+            user_uuid=owner,
+            job_id=job_id,
+            extra={"job_type": job_type or None, "reason": "unknown_job_type"},
+        )
         return {"ok": False}
 
     budget = _Budget(context)
     try:
         processed, failed, done, result = handlers[job_type](owner, job, job.get("cursor"), budget)
     except _JobConflict:
-        common.log_json({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"})
+        common.log_event(
+            route_key,
+            status="conflict",
+            context=context,
+            error_code=const.LOG_CODE_JOB_CONFLICT,
+            elapsed_ms=_elapsed_ms(started),
+            user_uuid=owner,
+            job_id=job_id,
+            extra={"job_type": job_type, "reason": "job_conflict"},
+        )
         return {"ok": True, "conflict": True}
     except Exception as exc:  # noqa: BLE001
-        return _retry_or_fail(owner, job, job_type, job_id, exc)
+        return _retry_or_fail(owner, job, job_type, job_id, exc, context, started)
 
     progress = int(job.get("progress") or 0) + processed
     total = max(int(job.get("total") or 0), progress)
@@ -1621,25 +1724,44 @@ def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
         fields["error"] = {"code": "JOB_PARTIAL", "message": "部分对象处理失败", "failed_keys": all_failed[:MAX_FAILED_KEYS]}
     updated = common.update_job_fields(job, fields)
     if updated is None:
-        conflict_line: dict[str, Any] = {"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict"}
+        extra: dict[str, Any] = {"job_type": job_type, "reason": "job_conflict"}
         if budget.yielded:
-            conflict_line.update(common.metric_fields({"JobsRunTimeoutStop": 1}))
-            conflict_line["timeout_stop"] = True
-        common.log_json(conflict_line)
+            extra["timeout_stop"] = True
+        common.log_event(
+            route_key,
+            status="conflict",
+            context=context,
+            error_code=const.LOG_CODE_JOB_CONFLICT,
+            elapsed_ms=_elapsed_ms(started),
+            user_uuid=owner,
+            job_id=job_id,
+            extra=extra,
+            metrics={"JobsRunTimeoutStop": 1} if budget.yielded else None,
+        )
         return {"ok": True, "conflict": True}
 
     final_counts: dict[str, int] = {}
+    delete_failed = False
     if not done:
         try:
             common.invoke_job_worker(job_id, "continue", owner)
         except Exception as exc:  # noqa: BLE001 - 续跑投递失败进入运行级异常重试
-            return _retry_or_fail(owner, updated, job_type, job_id, exc)
+            return _retry_or_fail(owner, updated, job_type, job_id, exc, context, started)
     else:
         final_result = updated.get("result") or {}
         if isinstance(result, dict):
             final_result.update({k: v for k, v in result.items() if k not in ("purged", "freed_bytes")})
         if not _finalize(owner, updated, all_failed, final_result):
-            common.log_json({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_conflict", "phase": "finalize"})
+            common.log_event(
+                route_key,
+                status="conflict",
+                context=context,
+                error_code=const.LOG_CODE_JOB_CONFLICT,
+                elapsed_ms=_elapsed_ms(started),
+                user_uuid=owner,
+                job_id=job_id,
+                extra={"job_type": job_type, "reason": "job_conflict", "phase": "finalize"},
+            )
             return {"ok": True, "conflict": True}
         if job_type == "delete_user":
             for key in ("objects_deleted", "notes_deleted", "dirs_deleted", "shares_deleted", "jobs_deleted"):
@@ -1648,28 +1770,34 @@ def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 try:
                     common.delete_job(owner, job_id)
                 except Exception as exc:  # noqa: BLE001 - 任务记录由 TTL 兜底
-                    common.log_json({"level": "WARN", "route_key": f"job:{job_type}", "job_id": job_id, "reason": "job_delete_failed", "error": type(exc).__name__})
+                    delete_failed = True
+                    common.record_soft_log(job_delete_failed=type(exc).__name__)
 
-    elapsed = int((time.perf_counter() - started) * 1000)
-    log_line: dict[str, Any] = {
-        "level": "INFO",
-        "route_key": f"job:{job_type}",
-        "status": "batch_done" if not done else ("partial" if all_failed else "done"),
-        "job_id": job_id,
+    status = "batch_done" if not done else ("partial" if all_failed else "done")
+    error_code = const.LOG_CODE_JOB_PARTIAL if all_failed else (const.LOG_CODE_JOB_DELETE_FAILED if delete_failed else None)
+    extra = {
         "job_type": job_type,
-        "user_uuid": owner[:8],
         "items": processed,
         "failed": len(failed),
         "progress": progress,
         "total": total,
-        "ms": elapsed,
         "reason": reason,
         **final_counts,
     }
     if budget.yielded:
-        log_line["timeout_stop"] = True
-        log_line.update(common.metric_fields({"JobsRunTimeoutStop": 1}))
-    common.log_json(log_line)
+        extra["timeout_stop"] = True
+    common.log_event(
+        route_key,
+        status=status,
+        context=context,
+        level="WARN" if (status == "partial" or delete_failed) else "INFO",
+        error_code=error_code,
+        elapsed_ms=_elapsed_ms(started),
+        user_uuid=owner,
+        job_id=job_id,
+        extra=extra,
+        metrics={"JobsRunTimeoutStop": 1} if budget.yielded else None,
+    )
     return {"ok": True}
 
 

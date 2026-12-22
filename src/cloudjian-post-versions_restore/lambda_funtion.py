@@ -54,15 +54,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "VERSION_NOT_FOUND")
     target_fm, target_body = common.document_from_bytes(target_obj["body"])
 
-    snapshot_saved = False
-    versions = common.list_versions(owner_uuid, note_id)
-    latest_text = None
-    if versions:
-        latest_obj = common.get_object(common.version_key(owner_uuid, note_id, versions[0]["ts"]), missing_ok=True)
-        if latest_obj is not None:
-            latest_text = latest_obj["body"].decode("utf-8")
-    if latest_text != current_text:
-        snapshot_saved, _snapshot_ts = common.save_version_snapshot(owner_uuid, note_id, current_text, common.now_ms())
+    snapshot_saved, _snapshot_ts = common.save_version_snapshot(owner_uuid, note_id, current_text, common.now_ms())
 
     now = common.now_ms()
     new_fm = dict(current_fm)

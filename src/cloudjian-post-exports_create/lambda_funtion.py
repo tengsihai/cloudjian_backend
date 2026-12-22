@@ -154,7 +154,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             download_url = common.presign_get(key, const.EXPORT_PRESIGN_SEC, f"{frontmatter.get('slug') or note_id}.md")
         except Exception as exc:  # noqa: BLE001
             raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
-        common.attach_log(event, scope="note", mode="sync", notes=1, bytes=len(document))
+        common.attach_log(event, scope="note", mode="sync", notes=1, size_bytes=len(document))
         return common.ok(
             {
                 "download_url": download_url,
@@ -218,7 +218,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         common.delete_job(user_uuid, job_id)
         common.release_lock(user_uuid, lock_value, job_id)
         raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
-    common.attach_log(event, scope="dir", recursive=recursive, mode="async", notes=len(notes), bytes=total_bytes, job_id=job_id)
+    common.attach_log(event, scope="dir", recursive=recursive, mode="async", notes=len(notes), size_bytes=total_bytes, job_id=job_id)
     return common.ok({"job_id": job_id}, status=202)
 
 

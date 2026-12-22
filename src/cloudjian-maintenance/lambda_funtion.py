@@ -5,7 +5,6 @@ EventBridge Scheduler 入参：{"source": "aws.scheduler", "task": "...", "sched
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from typing import Any
@@ -523,13 +522,24 @@ def _remaining_ms(context: Any) -> int | None:
         return None
 
 
+def _elapsed_ms(started: float) -> int:
+    return max(0, int((time.perf_counter() - started) * 1000))
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.perf_counter()
     source = str((event or {}).get("source") or "")
     task = str((event or {}).get("task") or "")
     schedule = str((event or {}).get("schedule") or "")
     if source not in ("aws.scheduler", "aws.events") or task not in TASKS:
-        print(json.dumps({"level": "ERROR", "route_key": "EVENT maintenance", "status": "rejected", "reason": "bad_event"}, ensure_ascii=False))
+        common.log_event(
+            "EVENT maintenance",
+            status="rejected",
+            context=context,
+            error_code=const.LOG_CODE_EVENT_INVALID,
+            elapsed_ms=_elapsed_ms(started),
+            extra={"reason": "bad_event"},
+        )
         return {"ok": False}
 
     status = "done"
@@ -555,22 +565,23 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             break
     if last_error is not None:
         status = "failed"
-        summary = {"error": type(last_error).__name__}
+        summary = {"error_type": type(last_error).__name__}
     elif summary.get("diffs") or summary.get("alias_mismatch") or summary.get("layer_mismatch") or summary.get("conflicts"):
         status = "partial"
 
-    print(
-        json.dumps(
-            {
-                "level": "INFO" if status == "done" else "WARN",
-                "route_key": "EVENT maintenance",
-                "task": task,
-                "schedule": schedule,
-                "status": status,
-                "ms": int((time.perf_counter() - started) * 1000),
-                **summary,
-            },
-            ensure_ascii=False,
-        )
+    error_code = {
+        "done": None,
+        "partial": const.LOG_CODE_MAINTENANCE_DIFF,
+        "failed": const.LOG_CODE_MAINTENANCE_FAILED,
+    }[status]
+    level = {"done": "INFO", "partial": "WARN", "failed": "ERROR"}[status]
+    common.log_event(
+        "EVENT maintenance",
+        status=status,
+        context=context,
+        level=level,
+        error_code=error_code,
+        elapsed_ms=_elapsed_ms(started),
+        extra={"task": task, "schedule": schedule, **summary},
     )
     return {"ok": status != "failed", "task": task, "status": status, "summary": summary}

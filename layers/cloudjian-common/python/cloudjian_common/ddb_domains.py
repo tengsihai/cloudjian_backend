@@ -699,6 +699,30 @@ def acquire_lock(lock_key: str, job: Mapping[str, Any], ttl_sec: int) -> dict[st
         return get_lock(lock_key)
 
 
+def increment_counter(counter_key: str, ttl_sec: int, amount: int = 1, now_ms: int | None = None) -> int:
+    """原子累加共享计数器（PK=RATE#{counter_key}，jobs 表），返回累加后的计数值。
+
+    用于匿名限流与导出配额；TTL 由 DynamoDB TTL 清理，窗口键由调用方按时间分桶。
+    """
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    ttl = max(1, int(ttl_sec))
+    response = _table_for(const.ENV_JOBS_TABLE).update_item(
+        Key={"pk": f"RATE#{counter_key}", "sk": _META_SK},
+        UpdateExpression="ADD #count :amount SET expires_at = :expires, #ttl = :ttl",
+        ExpressionAttributeNames={"#count": "count", "#ttl": "ttl"},
+        ExpressionAttributeValues={
+            ":amount": int(amount),
+            ":expires": now + ttl * 1000,
+            ":ttl": now // 1000 + ttl,
+        },
+        ReturnValues="ALL_NEW",
+    )
+    attributes = response.get("Attributes") if isinstance(response, dict) else None
+    if not isinstance(attributes, dict):
+        return int(amount)
+    return int(attributes.get("count") or 0)
+
+
 def get_lock(lock_key: str) -> dict[str, Any] | None:
     response = _table_for(const.ENV_JOBS_TABLE).get_item(
         Key={"pk": f"LOCK#{lock_key}", "sk": _META_SK},

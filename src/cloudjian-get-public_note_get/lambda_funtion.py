@@ -2,30 +2,49 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any, Mapping
 
 from cloudjian_common import common, const, ddb_domains as ddbx
 
-_RATE_WINDOW_SEC = 60
-_RATE_LIMIT = 120
-_rate_bucket: list[float] = []
+
+def _consume_limit(event: Mapping[str, Any], bucket: str, limit: int, now: int, label: str) -> tuple[bool, int]:
+    """共享 DynamoDB 原子计数限流；存储不可用时失败关闭（500），不放行匿名流量。"""
+
+    try:
+        allowed, count = common.consume_rate_limit(
+            bucket,
+            limit,
+            const.PUBLIC_RATE_WINDOW_SEC,
+            now=now,
+        )
+    except Exception as exc:  # noqa: BLE001 - 限流存储异常按失败关闭
+        common.attach_log(event, rate_limit_failed=type(exc).__name__)
+        raise common.ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_RATE_LIMIT_FAILED) from exc
+    common.attach_log(event, **{f"rate_{label}_count": count})
+    return allowed, count
 
 
-def _rate_limited() -> bool:
-    now = time.time()
-    cutoff = now - _RATE_WINDOW_SEC
-    while _rate_bucket and _rate_bucket[0] < cutoff:
-        _rate_bucket.pop(0)
-    if len(_rate_bucket) >= _RATE_LIMIT:
-        return True
-    _rate_bucket.append(now)
-    return False
+def _rate_limited_response(event: Mapping[str, Any], now: int, label: str, count: int) -> common.Response:
+    common.attach_log(event, rate_limited=label)
+    return common.err(
+        429,
+        "PUBLIC_RATE_LIMITED",
+        headers={"Retry-After": str(common.rate_limit_retry_after(const.PUBLIC_RATE_WINDOW_SEC, now))},
+    )
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
-    if _rate_limited():
-        return common.err(429, "PUBLIC_RATE_LIMITED")
+    now = common.now_ms()
+    ip = common.client_ip(event) or "unknown"
+    allowed, ip_count = _consume_limit(
+        event,
+        f"public_ip:{common.scope_hash(ip)}",
+        const.PUBLIC_RATE_IP_LIMIT,
+        now,
+        "ip",
+    )
+    if not allowed:
+        return _rate_limited_response(event, now, "ip", ip_count)
 
     token = common.path_params(event).get("public_token") or ""
     if not common.is_public_token(token):
@@ -46,6 +65,17 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     note_id = str(publink.get("note_id") or "")
     if not owner_uuid or not note_id:
         raise common.ApiError(404, "PUBLIC_NOTE_NOT_FOUND")
+
+    allowed, token_count = _consume_limit(
+        event,
+        f"public_token:{common.scope_hash(token)}",
+        const.PUBLIC_RATE_TOKEN_LIMIT,
+        now,
+        "token",
+    )
+    if not allowed:
+        return _rate_limited_response(event, now, "token", token_count)
+
     pointer = common.get_note_map(owner_uuid, note_id)
     if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
         raise common.ApiError(404, "PUBLIC_NOTE_NOT_FOUND")

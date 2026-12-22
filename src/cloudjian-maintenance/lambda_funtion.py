@@ -5,6 +5,7 @@ EventBridge Scheduler 入参：{"source": "aws.scheduler", "task": "...", "sched
 
 from __future__ import annotations
 
+import bisect
 import os
 import time
 from typing import Any
@@ -63,16 +64,122 @@ def _queue_expired_trash_purges() -> dict[str, int]:
     return {"users": users, "notes": notes}
 
 
+def _reconcile_publish_by_note_index() -> dict[str, int]:
+    """回填/修复 publinks/_by_note/{note_id}.json 反查索引并写就绪标记（供搜索避免全量扫描）。"""
+
+    now = common.now_ms()
+    active: dict[str, tuple[str, str]] = {}
+    for item in common.list_all(const.PUBLINKS):
+        key = item["key"]
+        if "/_owners/" in key or "/_by_note/" in key or not key.endswith(".json"):
+            continue
+        value, _etag = common.get_json(key, missing_ok=True)
+        if not isinstance(value, dict) or value.get("status") != const.TARGET_ACTIVE or "expires_at" not in value:
+            continue
+        note_id = str(value.get("note_id") or "")
+        owner_uuid = str(value.get("owner_uuid") or "")
+        token = str(value.get("token") or "")
+        if not note_id or not owner_uuid or not token:
+            continue
+        expires_at = value.get("expires_at")
+        if expires_at is not None and int(expires_at) <= now:
+            continue
+        active[note_id] = (owner_uuid, token)
+
+    indexed = 0
+    skipped = 0
+    removed = 0
+    for note_id, (owner_uuid, token) in active.items():
+        try:
+            pointer = common.read_publish_by_note_index(note_id)
+            if pointer and pointer.get("token") == token and pointer.get("owner_uuid") == owner_uuid:
+                continue
+            if pointer and pointer.get("token") != token:
+                # 不覆盖并发写入且仍然有效的新指针
+                existing_token = str(pointer.get("token") or "")
+                existing, _etag = common.get_json(common.publish_key(existing_token), missing_ok=True)
+                if (
+                    isinstance(existing, dict)
+                    and existing.get("status") == const.TARGET_ACTIVE
+                    and "expires_at" in existing
+                    and str(existing.get("note_id") or "") == note_id
+                ):
+                    exp = existing.get("expires_at")
+                    if exp is None or int(exp) > now:
+                        skipped += 1
+                        continue
+            common.write_publish_by_note_index(owner_uuid, note_id, token, now=now)
+            indexed += 1
+        except Exception as exc:  # noqa: BLE001 - 单条失败由下一轮对账收敛
+            common.record_soft_log(publink_by_note_reconcile_failed=type(exc).__name__)
+
+    for item in common.list_all(const.PUBLINK_BY_NOTE):
+        key = item["key"]
+        if key == const.PUBLINK_BY_NOTE_META or not key.endswith(".json"):
+            continue
+        note_id = key.rsplit("/", 1)[-1][:-5]
+        try:
+            pointer = common.read_publish_by_note_index(note_id)
+            if not pointer:
+                continue
+            token = str(pointer.get("token") or "")
+            entry = active.get(note_id)
+            if entry and entry[1] == token:
+                continue
+            record, _etag = common.get_json(common.publish_key(token), missing_ok=True)
+            still_valid = (
+                isinstance(record, dict)
+                and record.get("status") == const.TARGET_ACTIVE
+                and "expires_at" in record
+                and str(record.get("note_id") or "") == note_id
+            )
+            if still_valid:
+                exp = record.get("expires_at")
+                still_valid = exp is None or int(exp) > now
+            if still_valid:
+                continue
+            common.delete(key)
+            removed += 1
+        except Exception as exc:  # noqa: BLE001
+            common.record_soft_log(publink_by_note_reconcile_failed=type(exc).__name__)
+
+    marker_written = True
+    try:
+        common.put_json(
+            const.PUBLINK_BY_NOTE_META,
+            {
+                "schema_version": const.SCHEMA_VERSION,
+                "backfilled_at": now,
+                "active_links": len(active),
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - 标记写失败时搜索继续回退旧全量扫描
+        marker_written = False
+        common.record_soft_log(publink_by_note_marker_failed=type(exc).__name__)
+    return {
+        "active_links": len(active),
+        "indexed": indexed,
+        "skipped": skipped,
+        "stale_removed": removed,
+        "marker_written": 1 if marker_written else 0,
+    }
+
+
 def _daily_reconcile() -> dict[str, Any]:
     users = len(common.read_registry() or [])
     records = ddbx.scan_all_shares()
     purge = _queue_expired_trash_purges()
+    publinks = _reconcile_publish_by_note_index()
     return {
         "users": users,
         "shares_indexed": len(records),
         "revoked_skipped": sum(1 for record in records if record.get("status") != const.TARGET_ACTIVE),
         "trash_purge_users": purge["users"],
         "trash_purge_notes": purge["notes"],
+        "publinks_active": publinks["active_links"],
+        "publinks_indexed": publinks["indexed"],
+        "publinks_stale_removed": publinks["stale_removed"],
+        "publinks_index_ready": bool(publinks["marker_written"]),
     }
 
 
@@ -131,7 +238,8 @@ def _compact_index(
     if len(segments) < SEARCH_COMPACT_THRESHOLD:
         return cleaned
     segments.sort(key=lambda item: item["key"])
-    state: dict[tuple[str, str, str], int] = {}
+    # None 表示墓碑：必须保留并合并进 base 分片，不能直接丢弃，否则旧 base posting 会复活
+    state: dict[tuple[str, str, str], int | None] = {}
     for item in segments:
         for row in common.read_parquet(item["key"], missing_ok=True):
             term = str(row.get("term") or "")
@@ -141,31 +249,39 @@ def _compact_index(
                 continue
             key = (term, note_id, field)
             if str(row.get("op") or "upsert") == "delete":
-                state.pop(key, None)
+                state[key] = None
             else:
                 state[key] = int(row.get("tf") or 1)
 
-    by_shard: dict[int, list[dict[str, Any]]] = {}
-    for (term, note_id, field), tf in state.items():
-        shard = common.search_shard(term)
-        by_shard.setdefault(shard, []).append({"term": term, "note_id": note_id, "field": field, "tf": tf})
-    for shard, rows in by_shard.items():
+    by_shard: dict[int, list[tuple[tuple[str, str, str], int | None]]] = {}
+    for key, tf in state.items():
+        shard = common.search_shard(key[0])
+        by_shard.setdefault(shard, []).append((key, tf))
+    # 先写全部受影响的 base 分片（含仅删除/墓碑分片），成功后才进入 pending 与清段阶段
+    for shard, entries in by_shard.items():
         existing = common.read_parquet(base_key_fn(shard), missing_ok=True)
-        merged = {(str(r.get("term") or ""), str(r.get("note_id") or ""), str(r.get("field") or "body")): int(r.get("tf") or 1) for r in existing}
-        for row in rows:
-            merged[(row["term"], row["note_id"], row["field"])] = row["tf"]
+        merged = {
+            (str(r.get("term") or ""), str(r.get("note_id") or ""), str(r.get("field") or "body")): int(r.get("tf") or 1)
+            for r in existing
+        }
+        for (term, note_id, field), tf in entries:
+            if tf is None:
+                merged.pop((term, note_id, field), None)
+            else:
+                merged[(term, note_id, field)] = tf
         common.write_parquet(
             base_key_fn(shard),
             [{"term": t, "note_id": n, "field": f, "tf": tf} for (t, n, f), tf in merged.items()],
         )
     previous, _etag = common.get_json(compaction_key, missing_ok=True)
+    live_keys = [key for key, tf in state.items() if tf is not None]
     final_meta = {
         "schema_version": const.SCHEMA_VERSION,
         "generation": int((previous or {}).get("generation") or 0) + 1,
         "base_built_at": common.now_ms(),
         "segment_cutoff_ulid": segments[-1]["key"].rsplit("/", 1)[-1][:-8],
-        "note_count": len({note_id for _t, note_id, _f in state}),
-        "term_count": len({term for term, _n, _f in state}),
+        "note_count": len({note_id for _t, note_id, _f in live_keys}),
+        "term_count": len({term for term, _n, _f in live_keys}),
     }
     segment_keys = [item["key"] for item in segments]
     common.put_json(pending_key, {**final_meta, "segment_keys": segment_keys})
@@ -259,29 +375,72 @@ def _schema_diff(columns: list[str], segment: bool, label: str) -> str | None:
     return f"{label} " + ";".join(issues) if issues else None
 
 
-def _index_schema_diffs() -> list[str]:
-    """抽样读取一个用户 search 与全局 public_index 的 base/段列名，报告 schema 差异。"""
-
-    diffs: list[str] = []
+def _owner_prefixes() -> list[str]:
+    owners: list[str] = []
     for prefix in common.list_common_prefixes(const.USERS):
         owner = prefix[len(const.USERS) :].rstrip("/")
-        if not owner or owner.startswith("_"):
-            continue
-        owner_generation = common.active_index_generation(owner)
-        base_keys = sorted(
-            item["key"]
-            for item in common.list_all(common.search_base_prefix(owner, owner_generation))
-            if item["key"].endswith(".parquet")
-        )
-        segment_keys = sorted(
-            item["key"]
-            for item in common.list_all(common.search_segments_prefix(owner, owner_generation))
-            if item["key"].endswith(".parquet")
-        )
-        if not base_keys and not segment_keys:
-            continue
+        if owner and not owner.startswith("_"):
+            owners.append(owner)
+    return sorted(set(owners))
+
+
+def _rotate_owners(owners: list[str], cursor: str) -> list[str]:
+    if not owners:
+        return []
+    if cursor and cursor in owners:
+        index = owners.index(cursor)
+        return owners[index:] + owners[:index]
+    if cursor:
+        index = bisect.bisect_left(owners, cursor)
+        if index >= len(owners):
+            index = 0
+        return owners[index:] + owners[:index]
+    return list(owners)
+
+
+def _rotated_notes(note_ids: list[str], last_note_id: str) -> list[str]:
+    ordered = sorted(note_ids)
+    if not ordered:
+        return []
+    if last_note_id and last_note_id in ordered:
+        index = ordered.index(last_note_id) + 1
+    elif last_note_id:
+        index = bisect.bisect_right(ordered, last_note_id)
+    else:
+        index = 0
+    index %= len(ordered)
+    return ordered[index:] + ordered[:index]
+
+
+def _index_schema_diffs(
+    cursor: str = "",
+    limit: int | None = None,
+) -> tuple[list[str], int, int, str, bool]:
+    """按持久化游标轮转检查用户 search 与全局 public_index 的 base/段列名。"""
+
+    owners = _owner_prefixes()
+    total = len(owners)
+    budget = const.DAILY_SCHEMA_USER_BUDGET if limit is None else max(0, int(limit))
+    ordered = _rotate_owners(owners, cursor)
+    diffs: list[str] = []
+    checked = 0
+    for owner in ordered:
+        if checked >= budget:
+            break
+        checked += 1
         label_owner = f"users/{owner[:8]}/search"
         try:
+            owner_generation = common.active_index_generation(owner)
+            base_keys = sorted(
+                item["key"]
+                for item in common.list_all(common.search_base_prefix(owner, owner_generation))
+                if item["key"].endswith(".parquet")
+            )
+            segment_keys = sorted(
+                item["key"]
+                for item in common.list_all(common.search_segments_prefix(owner, owner_generation))
+                if item["key"].endswith(".parquet")
+            )
             if base_keys:
                 columns = common.parquet_columns(base_keys[0], missing_ok=True)
                 if columns is not None:
@@ -294,9 +453,10 @@ def _index_schema_diffs() -> list[str]:
                     diff = _schema_diff(columns, True, f"{label_owner}/segments")
                     if diff:
                         diffs.append(diff)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - 单个用户失败不阻断后续用户轮转
             diffs.append(f"{label_owner}/schema ({type(exc).__name__})")
-        break
+    truncated = checked < total
+    next_cursor = ordered[checked] if truncated and checked < len(ordered) else ""
     try:
         public_generation = common.public_index_active_generation()
         public_base_keys = sorted(
@@ -323,11 +483,51 @@ def _index_schema_diffs() -> list[str]:
                     diffs.append(diff)
     except Exception as exc:  # noqa: BLE001
         diffs.append(f"public_index/schema ({type(exc).__name__})")
-    return diffs
+    return diffs, checked, total, next_cursor, truncated
+
+
+def _load_index_cursor() -> dict[str, Any]:
+    try:
+        value, _etag = common.get_json(const.MAINTENANCE_INDEX_CURSOR, missing_ok=True)
+    except Exception as exc:  # noqa: BLE001 - 游标损坏/不可读时从头发起，仍显式报告
+        common.record_soft_log(maintenance_cursor_read_failed=type(exc).__name__)
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _save_index_cursor(cursor: dict[str, Any]) -> None:
+    payload = {
+        "schema_version": const.SCHEMA_VERSION,
+        "updated_at": common.now_ms(),
+        **cursor,
+    }
+    try:
+        common.put_json(const.MAINTENANCE_INDEX_CURSOR, payload)
+    except Exception as exc:  # noqa: BLE001 - 游标写失败下一轮从旧游标继续，不阻断本轮检查
+        common.record_soft_log(maintenance_cursor_write_failed=type(exc).__name__)
 
 
 def _daily_index_check() -> dict[str, Any]:
+    owners = _owner_prefixes()
+    total_users = len(owners)
+    cursor_doc = _load_index_cursor()
+    raw_offsets = cursor_doc.get("note_offsets")
+    note_offsets: dict[str, str] = {
+        str(key): str(value)
+        for key, value in (raw_offsets.items() if isinstance(raw_offsets, dict) else [])
+        if key and value
+    }
+    user_cursor = str(cursor_doc.get("user_cursor") or "")
+    schema_cursor = str(cursor_doc.get("schema_cursor") or "")
+    ordered_owners = _rotate_owners(owners, user_cursor)
+    sample_budget = const.DAILY_INDEX_SAMPLE_BUDGET
+    per_user_sample = const.DAILY_INDEX_PER_USER_SAMPLE
+
     sampled = 0
+    users_checked = 0
+    users_sampled = 0
+    notes_total = 0
+    next_user_cursor = ""
     diffs: list[str] = []
     term_diffs: list[str] = []
     refs_diffs = 0
@@ -338,10 +538,8 @@ def _daily_index_check() -> dict[str, Any]:
         public_compacted = _compact_public_index()
     except Exception as exc:  # noqa: BLE001 - 合并失败下一轮重试
         diffs.append(f"public_index ({type(exc).__name__})")
-    for prefix in common.list_common_prefixes(const.USERS):
-        owner = prefix[len(const.USERS) :].rstrip("/")
-        if not owner or owner.startswith("_"):
-            continue
+    for owner_index, owner in enumerate(ordered_owners):
+        users_checked += 1
         try:
             owner_generation = common.active_index_generation(owner)
         except Exception as exc:  # noqa: BLE001
@@ -356,6 +554,10 @@ def _daily_index_check() -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             diffs.append(f"users/{owner[:8]}/*")
             continue
+        notes_total += len(rows)
+        remaining_budget = sample_budget - sampled
+        if remaining_budget <= 0:
+            continue
         refs_by_note: dict[str, set[str]] = {}
         refs_ok = True
         try:
@@ -366,10 +568,16 @@ def _daily_index_check() -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             refs_ok = False
             diffs.append(f"users/{owner[:8]}/refs ({type(exc).__name__})")
+        rotated_notes = _rotated_notes(list(rows), note_offsets.get(owner, ""))
+        take = min(per_user_sample, remaining_budget, len(rotated_notes))
+        if take <= 0:
+            note_offsets.pop(owner, None)
+            continue
+        users_sampled += 1
+        sampled_this_run = rotated_notes[:take]
         expected_terms: dict[str, set[str]] = {}
-        for note_id, row in list(rows.items())[:200]:
-            if sampled >= 200:
-                break
+        for note_id in sampled_this_run:
+            row = rows[note_id]
             sampled += 1
             pointer = common.get_note_map(owner, note_id, generation=owner_generation)
             if not pointer:
@@ -406,6 +614,18 @@ def _daily_index_check() -> dict[str, Any]:
             term_diffs.extend(_search_term_diffs(owner, expected_terms, owner_generation))
         except Exception as exc:  # noqa: BLE001
             term_diffs.append(f"users/{owner[:8]}/search-terms ({type(exc).__name__})")
+        if take < len(rotated_notes):
+            note_offsets[owner] = sampled_this_run[-1]
+        else:
+            note_offsets.pop(owner, None)
+        if sampled >= sample_budget:
+            next_user_cursor = ordered_owners[(owner_index + 1) % len(ordered_owners)] if ordered_owners else ""
+    if sampled < sample_budget:
+        next_user_cursor = ""
+    # 清理已不存在用户的偏移
+    owner_set = set(owners)
+    note_offsets = {key: value for key, value in note_offsets.items() if key in owner_set}
+
     try:
         public_generation = common.public_index_active_generation()
         public_diffs = _term_diffs(
@@ -418,10 +638,24 @@ def _daily_index_check() -> dict[str, Any]:
         public_diffs = [f"public_index/terms ({type(exc).__name__})"]
     term_diffs.extend(public_diffs)
     diffs.extend(term_diffs)
-    schema_diffs = _index_schema_diffs()
+    schema_diffs, schema_checked, schema_total, schema_next_cursor, schema_truncated = _index_schema_diffs(
+        schema_cursor
+    )
     diffs.extend(schema_diffs)
+    _save_index_cursor(
+        {
+            "user_cursor": next_user_cursor,
+            "note_offsets": note_offsets,
+            "schema_cursor": schema_next_cursor,
+        }
+    )
     return {
         "sampled": sampled,
+        "notes_total": notes_total,
+        "users_total": total_users,
+        "users_checked": users_checked,
+        "users_sampled": users_sampled,
+        "truncated": sampled < notes_total,
         "diffs": len(diffs),
         "samples": diffs[:20],
         "search_segments_compacted": compacted,
@@ -429,6 +663,9 @@ def _daily_index_check() -> dict[str, Any]:
         "search_term_diffs": len(term_diffs),
         "refs_diffs": refs_diffs,
         "schema_diffs": len(schema_diffs),
+        "schema_users_total": schema_total,
+        "schema_users_checked": schema_checked,
+        "schema_truncated": schema_truncated,
         "repaired": False,
     }
 
@@ -570,6 +807,14 @@ def _elapsed_ms(started: float) -> int:
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    token = common.begin_log_capture()
+    try:
+        return _handle(event, context)
+    finally:
+        common.end_log_capture(token)
+
+
+def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.perf_counter()
     source = str((event or {}).get("source") or "")
     task = str((event or {}).get("task") or "")
@@ -612,10 +857,11 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     elif summary.get("diffs") or summary.get("alias_mismatch") or summary.get("layer_mismatch") or summary.get("conflicts"):
         status = "partial"
 
+    s3_config_error = isinstance(last_error, common.S3ConfigError)
     error_code = {
         "done": None,
         "partial": const.LOG_CODE_MAINTENANCE_DIFF,
-        "failed": const.LOG_CODE_MAINTENANCE_FAILED,
+        "failed": const.LOG_CODE_S3_CONFIG_ERROR if s3_config_error else const.LOG_CODE_MAINTENANCE_FAILED,
     }[status]
     level = {"done": "INFO", "partial": "WARN", "failed": "ERROR"}[status]
     common.log_event(
@@ -626,5 +872,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         error_code=error_code,
         elapsed_ms=_elapsed_ms(started),
         extra={"task": task, "schedule": schedule, **summary},
+        metrics={const.METRIC_S3_CONFIG_ERROR: 1} if s3_config_error else None,
     )
     return {"ok": status != "failed", "task": task, "status": status, "summary": summary}

@@ -968,8 +968,14 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
                 if budget.expired():
                     return 0, [], False, {"cursor": {"phase": "finish", "counts": counts}}
                 value = token.get("token") if isinstance(token, dict) else token
+                note_id = str(token.get("note_id") or "") if isinstance(token, dict) else ""
                 if value and str(value) not in seen_tokens:
                     seen_tokens.add(str(value))
+                    if note_id:
+                        try:
+                            common.clear_publish_by_note_index(note_id, str(value))
+                        except Exception as exc:  # noqa: BLE001 - 派生索引由对账清理
+                            common.record_soft_log(publink_by_note_clear_failed=type(exc).__name__)
                     common.delete(common.publish_key(str(value)))
         common.delete(owner_key)
 
@@ -1595,7 +1601,7 @@ def _rebuild_write_publish_owner(owner: str, generation: str) -> None:
     tokens: list[dict[str, Any]] = []
     for item in common.list_all(const.PUBLINKS):
         key = item["key"]
-        if "/_owners/" in key or not key.endswith(".json"):
+        if "/_owners/" in key or "/_by_note/" in key or not key.endswith(".json"):
             continue
         value, _etag = common.get_json(key, missing_ok=True)
         if isinstance(value, dict) and value.get("owner_uuid") == owner:
@@ -1976,6 +1982,9 @@ def _retry_or_fail(
     attempts = int(job.get("attempts") or 0) + 1
     invoke_error = ""
     route_key = f"job:{job_type}"
+    is_s3_config = isinstance(exc, common.S3ConfigError)
+    failure_reason = "s3_config_error" if is_s3_config else type(exc).__name__
+    config_metrics = {const.METRIC_S3_CONFIG_ERROR: 1} if is_s3_config else None
     if attempts <= MAX_RUN_RETRIES:
         updated = common.update_job_fields(job, {"attempts": attempts})
         if updated is None:
@@ -2006,10 +2015,11 @@ def _retry_or_fail(
                 job_id=job_id,
                 extra={
                     "job_type": job_type,
-                    "reason": type(exc).__name__,
+                    "reason": failure_reason,
                     "attempts": attempts,
                     "retrying": True,
                 },
+                metrics=config_metrics,
             )
             return {"ok": True}
     updated = common.update_job_fields(
@@ -2028,7 +2038,7 @@ def _retry_or_fail(
             _rebuild_release_all(owner, updated, failed=True)
     extra: dict[str, Any] = {
         "job_type": job_type,
-        "reason": type(exc).__name__,
+        "reason": failure_reason,
         "attempts": attempts,
         "failed_keys": len(failed_keys),
         "conflict": updated is None,
@@ -2040,11 +2050,12 @@ def _retry_or_fail(
         status="failed",
         context=context,
         level="ERROR",
-        error_code=const.LOG_CODE_JOB_FAILED,
+        error_code=const.LOG_CODE_S3_CONFIG_ERROR if is_s3_config else const.LOG_CODE_JOB_FAILED,
         elapsed_ms=_elapsed_ms(started),
         user_uuid=owner,
         job_id=job_id,
         extra=extra,
+        metrics=config_metrics,
     )
     return {"ok": False}
 

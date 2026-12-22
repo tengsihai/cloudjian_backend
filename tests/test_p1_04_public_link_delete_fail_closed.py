@@ -323,6 +323,7 @@ class PublicLinkFailClosedTest(PatchCase):
         self.lock_calls: list[tuple[str, str]] = []
 
         self.patch(common, "now_ms", self.clock.now)
+        self.patch(common, "consume_rate_limit", lambda bucket, limit, window_sec, now=None: (True, 1))
         self.patch(common, "auth_guard", lambda event, require_admin=False, **kw: {"user_uuid": OWNER_UUID})
         self.patch(common, "find_note_owner", lambda caller_uuid, note_id: OWNER_UUID)
         self.patch(common, "note_job_conflict", lambda owner_uuid, note_id: None)
@@ -461,6 +462,41 @@ class PublicLinkFailClosedTest(PatchCase):
         self.assertEqual(self.owner_doc()["tokens"][-1]["status"], const.PUBLINK_STATUS_ACTIVE)
         self.assertEqual(self.search_calls, [("upsert", NOTE_ID)])
         self.assertEqual(log.get("action"), "share")
+
+    def test_create_writes_by_note_index_and_revoke_clears_it(self):
+        response, _log, _lines = self.post_public_link({"expires_in": "7d"})
+        self.assertEqual(response["statusCode"], 200)
+        token = response_body(response)["body"]["token"]
+        pointer_key = common.publish_by_note_key(NOTE_ID)
+        self.assertIn(pointer_key, self.json_store.data)
+        pointer = self.json_store.data[pointer_key][1]
+        self.assertEqual(pointer["token"], token)
+        self.assertEqual(pointer["owner_uuid"], OWNER_UUID)
+
+        response, _log, _lines = self.post_public_link({"revoke": True})
+        self.assertEqual(response["statusCode"], 200)
+        self.assertNotIn(pointer_key, self.json_store.data)
+
+    def test_revoke_without_token_clears_stale_by_note_pointer(self):
+        pointer_key = common.publish_by_note_key(NOTE_ID)
+        self.json_store.seed(
+            pointer_key,
+            {"note_id": NOTE_ID, "owner_uuid": OWNER_UUID, "token": TOKEN},
+        )
+        response, _log, _lines = self.post_public_link({"revoke": True})
+        self.assertEqual(response["statusCode"], 200)
+        self.assertNotIn(pointer_key, self.json_store.data)
+
+    def test_by_note_index_failure_is_soft_and_activation_still_succeeds(self):
+        pointer_key = common.publish_by_note_key(NOTE_ID)
+        self.json_store.fail_put = lambda key, value, _call_index: (
+            RuntimeError("by-note down") if key == pointer_key else None
+        )
+        response, log, _lines = self.post_public_link({"expires_in": "7d"})
+        self.assertEqual(response["statusCode"], 200)
+        token = response_body(response)["body"]["token"]
+        self.assertEqual(self.publink(token)["status"], const.PUBLINK_STATUS_ACTIVE)
+        self.assertEqual(log.get("publink_by_note_index_failed"), "RuntimeError")
 
     def test_pending_and_revoked_links_are_denied_publicly(self):
         token = "TOKENPENDING00000000000000"

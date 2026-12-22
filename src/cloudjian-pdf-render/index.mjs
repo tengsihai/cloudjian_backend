@@ -2,7 +2,7 @@
  * Event：HTML → PDF（cloudjian-pdf-render-api）。
  *
  * 只由 cloudjian-export-pdf-run-api 同步调用：
- *   { html_key, pdf_key, title } → 读 S3 HTML → Puppeteer 打印 A4 PDF → 写 S3 → { bytes }
+ *   { owner_uuid, html_key, pdf_key, title } → 读 S3 HTML → Puppeteer 打印 A4 PDF → 写 S3 → { bytes }
  * 不读笔记、不判权限、不写任务表。
  */
 import fs from 'node:fs/promises';
@@ -14,13 +14,46 @@ import puppeteer from 'puppeteer-core';
 const BUCKET = process.env.DATA_BUCKET;
 const REGION = process.env.AWS_REGION || 'ap-northeast-1';
 const s3 = new S3Client({ region: REGION });
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const WAIT_BUDGET_MS = 15000;
+let coldStart = true;
 
-function assertKey(value, { pdf = false } = {}) {
-  if (typeof value !== 'string' || !value.startsWith('exports/') || value.includes('..')) {
-    throw new Error('invalid_key');
+function invalidInput(message) {
+  const error = new Error(message);
+  error.name = 'InvalidInput';
+  return error;
+}
+
+function assertKey(value, ownerUuid, { pdf = false } = {}) {
+  if (typeof ownerUuid !== 'string' || !UUID_RE.test(ownerUuid)) {
+    throw invalidInput('invalid_owner');
   }
-  if (pdf && !value.endsWith('.pdf')) {
-    throw new Error('invalid_pdf_key');
+  if (typeof value !== 'string' || value.includes('..')) {
+    throw invalidInput(pdf ? 'invalid_pdf_key' : 'invalid_key');
+  }
+  const parts = value.split('/');
+  if (pdf) {
+    if (
+      parts.length !== 3 ||
+      parts[0] !== 'exports' ||
+      parts[1] !== ownerUuid ||
+      !parts[2].endsWith('.pdf') ||
+      !/^[0-9A-HJKMNP-TV-Z]{26}-\d{13}\.pdf$/.test(parts[2])
+    ) {
+      throw invalidInput('invalid_pdf_key');
+    }
+    return;
+  }
+  if (
+    parts.length !== 4 ||
+    parts[0] !== 'exports' ||
+    parts[1] !== ownerUuid ||
+    parts[2] !== 'tmp' ||
+    !parts[3].endsWith('.html') ||
+    !ULID_RE.test(parts[3].slice(0, -5))
+  ) {
+    throw invalidInput('invalid_key');
   }
 }
 
@@ -41,69 +74,105 @@ function footerTemplate(title) {
 }
 
 export const handler = async (event) => {
-  const htmlKey = event?.html_key;
-  const pdfKey = event?.pdf_key;
-  const title = event?.title || '';
-  assertKey(htmlKey);
-  assertKey(pdfKey, { pdf: true });
-  if (!BUCKET) {
-    throw new Error('missing_bucket');
-  }
-
-  const object = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: htmlKey }));
-  const html = await object.Body.transformToString('utf-8');
-
-  const tmpHtml = path.join('/tmp', `pdf-${Date.now()}-${process.pid}.html`);
-  await fs.writeFile(tmpHtml, html, 'utf-8');
-
-  const executablePath = await chromium.executablePath();
-  const browser = await puppeteer.launch({
-    args: [
-      ...chromium.args,
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--allow-file-access-from-files',
-      '--hide-scrollbars',
-      '--font-render-hinting=none',
-    ],
-    defaultViewport: { width: 1280, height: 1600 },
-    executablePath,
-    headless: true,
-  });
-
+  const started = Date.now();
+  const cold = coldStart;
+  coldStart = false;
+  let bytes = 0;
+  let status = 'done';
+  let errorCode = null;
+  let reason;
   try {
-    const page = await browser.newPage();
-    await page.goto(`file://${tmpHtml}`, { waitUntil: 'load', timeout: 30000 });
-    try {
-      await page.waitForFunction('window.__pdfReady === true', { timeout: 20000 });
-    } catch {
-      // 渲染脚本失败时按已加载内容出图，避免整单失败。
+    const ownerUuid = event?.owner_uuid;
+    const htmlKey = event?.html_key;
+    const pdfKey = event?.pdf_key;
+    const title = event?.title || '';
+    assertKey(htmlKey, ownerUuid);
+    assertKey(pdfKey, ownerUuid, { pdf: true });
+    if (!BUCKET) {
+      throw invalidInput('missing_bucket');
     }
 
-    const pdf = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      preferCSSPageSize: true,
-      displayHeaderFooter: true,
-      headerTemplate: '<span></span>',
-      footerTemplate: footerTemplate(title),
-      margin: { top: '18mm', bottom: '20mm', left: '16mm', right: '16mm' },
+    const object = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: htmlKey }));
+    const html = await object.Body.transformToString('utf-8');
+
+    const tmpHtml = path.join('/tmp', `${htmlKey.split('/').pop().slice(0, -5)}.html`);
+    await fs.writeFile(tmpHtml, html, 'utf-8');
+
+    const executablePath = await chromium.executablePath();
+    const browser = await puppeteer.launch({
+      args: [
+        ...chromium.args,
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--allow-file-access-from-files',
+        '--hide-scrollbars',
+        '--font-render-hinting=none',
+      ],
+      defaultViewport: { width: 1280, height: 1600 },
+      executablePath,
+      headless: true,
     });
 
-    await s3.send(
-      new PutObjectCommand({
-        Bucket: BUCKET,
-        Key: pdfKey,
-        Body: pdf,
-        ContentType: 'application/pdf',
-        CacheControl: 'private, no-store',
-        Tagging: 'cj:retention=1d',
-      }),
-    );
-    return { bytes: pdf.length };
+    try {
+      const page = await browser.newPage();
+      const waitStarted = Date.now();
+      try {
+        await page.goto(`file://${tmpHtml}`, { waitUntil: 'domcontentloaded', timeout: 8000 });
+      } catch {
+        // 页面加载超时仍继续等待已渲染内容，避免整单失败。
+      }
+      const remaining = Math.max(1000, WAIT_BUDGET_MS - (Date.now() - waitStarted));
+      try {
+        await page.waitForFunction('window.__pdfReady === true', { timeout: remaining });
+      } catch {
+        // 渲染脚本失败或等待超时：按已加载内容出图，避免整单失败。
+      }
+
+      const pdf = await page.pdf({
+        format: 'A4',
+        printBackground: true,
+        preferCSSPageSize: true,
+        displayHeaderFooter: true,
+        headerTemplate: '<span></span>',
+        footerTemplate: footerTemplate(title),
+        margin: { top: '18mm', bottom: '20mm', left: '16mm', right: '16mm' },
+      });
+
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: BUCKET,
+          Key: pdfKey,
+          Body: pdf,
+          ContentType: 'application/pdf',
+          CacheControl: 'private, no-store',
+          Tagging: 'cj:retention=1d',
+        }),
+      );
+      bytes = pdf.length;
+      return { bytes };
+    } finally {
+      await browser.close().catch(() => undefined);
+      await fs.unlink(tmpHtml).catch(() => undefined);
+    }
+  } catch (err) {
+    status = 'failed';
+    errorCode = 'PDF_RENDER_FAILED';
+    reason = err?.name === 'InvalidInput' ? err.message : (err?.name || 'Error');
+    throw err;
   } finally {
-    await browser.close().catch(() => undefined);
-    await fs.unlink(tmpHtml).catch(() => undefined);
+    const line = {
+      level: status === 'done' ? 'INFO' : 'ERROR',
+      route_key: 'EVENT pdf_render',
+      status,
+      error_code: errorCode,
+      bytes,
+      ms: Math.max(0, Date.now() - started),
+      cold,
+    };
+    if (reason) {
+      line.reason = reason;
+    }
+    console.log(JSON.stringify(line));
   }
 };

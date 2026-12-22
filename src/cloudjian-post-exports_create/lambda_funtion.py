@@ -138,7 +138,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             except Exception as exc:  # noqa: BLE001
                 common.delete_job(user_uuid, job_id)
                 raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
-            common.attach_log(event, scope="note", mode="async", format="pdf", notes=1)
+            common.attach_log(event, scope="note", mode="async", format="pdf", notes=1, job_id=job_id)
             return common.ok({"job_id": job_id}, status=202)
         document, _files = _prepare_note(owner_uuid, note_id, zip_mode=False)
         ts = common.ts13(common.now_ms())
@@ -180,7 +180,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         except Exception as exc:  # noqa: BLE001
             common.delete_job(user_uuid, job_id)
             raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
-        common.attach_log(event, scope="notes", mode="async", notes=len(note_ids))
+        common.attach_log(event, scope="notes", mode="async", notes=len(note_ids), job_id=job_id)
         return common.ok({"job_id": job_id}, status=202)
 
     category_path = common.validate_category_path(body.get("category_path"), code="EXPORT_SCOPE_INVALID")
@@ -218,7 +218,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         common.delete_job(user_uuid, job_id)
         common.release_lock(user_uuid, lock_value, job_id)
         raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
-    common.attach_log(event, scope="dir", recursive=recursive, mode="async", notes=len(notes), bytes=total_bytes)
+    common.attach_log(event, scope="dir", recursive=recursive, mode="async", notes=len(notes), bytes=total_bytes, job_id=job_id)
     return common.ok({"job_id": job_id}, status=202)
 
 

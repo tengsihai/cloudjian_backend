@@ -100,9 +100,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     new_fm = dict(frontmatter)
     if revoke:
         token = frontmatter.get("public_token")
-        if token:
-            common.revoke_publink(owner_uuid, str(token))
-            _write_owner_index(owner_uuid, str(token), note_id, False)
+        if not token:
+            # 已无有效链接：重复撤销无副作用，不写正文/索引/搜索。
+            common.attach_log(event, note_id=note_id, action="revoke")
+            return common.ok({"token": None, "expires_at": None})
+        common.revoke_publink(owner_uuid, str(token))
+        _write_owner_index(owner_uuid, str(token), note_id, False)
         new_fm["public_token"] = None
         new_fm["updated_at"] = common.now_ms()
         new_fm["updated_by"] = user_uuid

@@ -38,7 +38,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             if common.head(key) is not None:
                 download_url = common.presign_get(key, const.EXPORT_PRESIGN_SEC, "CloudJian-export.zip")
                 expires_at = common.now_ms() + const.EXPORT_PRESIGN_SEC * 1000
-    common.attach_log(event, job_status=status, progress=int(job.get("progress") or 0), signed=download_url is not None)
+    common.attach_log(event, job_id=job_id, job_status=status, progress=int(job.get("progress") or 0), signed=download_url is not None)
     return common.ok(
         {
             "job_id": job_id,

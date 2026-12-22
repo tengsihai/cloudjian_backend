@@ -46,6 +46,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if note is None:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
     _p, _frontmatter, _body, _text, _etag = note
+    if common.count_note_assets(owner_uuid, note_id) >= const.MAX_ASSET_PER_NOTE:
+        raise common.ApiError(400, "ASSET_NOTE_LIMIT")
     # 图片不分类型，统一存公开区：正文与导出都直接引用 CDN 地址。
     asset_id = common.new_ulid()
     key = common.asset_object_key(owner_uuid, note_id, asset_id, filename)

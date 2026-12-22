@@ -104,18 +104,24 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "updated_at": now,
     }
     common.put_json(meta_key, meta, if_none_match=True)
-
-    refs_doc = common.read_refs(owner_uuid)
-    refs = refs_doc.setdefault("refs", {})
-    note_ids = refs.get(asset_id) or []
-    if note_id not in note_ids:
-        note_ids = list(note_ids) + [note_id]
-    refs[asset_id] = note_ids
-    refs_doc["updated_at"] = now
     try:
-        common.write_refs(owner_uuid, refs_doc)
+        note_ids = common.add_note_asset_ref(
+            owner_uuid,
+            note_id,
+            asset_id,
+            max_note_assets=const.MAX_ASSET_PER_NOTE,
+        )
+    except common.ApiError:
+        try:
+            common.delete(meta_key)
+        except Exception:  # noqa: BLE001 - 回滚失败不覆盖原始错误
+            pass
+        raise
     except Exception as exc:  # noqa: BLE001 - 回滚 meta
-        common.delete(meta_key)
+        try:
+            common.delete(meta_key)
+        except Exception:  # noqa: BLE001 - 回滚失败不覆盖原始错误
+            pass
         raise common.ApiError(500, "INTERNAL_ERROR") from exc
 
     preview = common.asset_url_for_meta(owner_uuid, meta)

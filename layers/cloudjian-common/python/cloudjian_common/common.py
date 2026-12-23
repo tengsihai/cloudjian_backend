@@ -1590,6 +1590,23 @@ def registry_row(user_uuid: str) -> dict[str, Any] | None:
     return ddbx.get_registry_item(user_uuid)
 
 
+def account_readable(user_uuid: str, cache: dict[str, bool] | None = None) -> bool:
+    """读侧复核账号可读：注册表行存在且 status != deleting（disabled 仍可读）。
+
+    cache 可选，由调用方按请求创建，避免同一请求内重复 GetItem。
+    """
+    uid = str(user_uuid or "")
+    if not uid:
+        return False
+    if cache is not None and uid in cache:
+        return cache[uid]
+    row = registry_row(uid)
+    readable = isinstance(row, dict) and str(row.get("status") or "") != const.USER_STATUS_DELETING
+    if cache is not None:
+        cache[uid] = readable
+    return readable
+
+
 def client_ip(event: Mapping[str, Any]) -> str | None:
     """取网关看到的来源 IP：payload 2.0 的 requestContext.http.sourceIp，退回 X-Forwarded-For 首段。"""
     ctx = event.get("requestContext") if isinstance(event, Mapping) else None
@@ -2138,7 +2155,15 @@ def revoke_share_record(record: Mapping[str, Any], revoked_by: str, now: int) ->
 
 
 def find_incoming_shares(caller_uuid: str) -> list[dict[str, Any]]:
-    return list_incoming_shares(caller_uuid)
+    """收到的共享记录，剔除来源 owner 账号不存在或 status=deleting 的项（读侧即时失效）。"""
+    cache: dict[str, bool] = {}
+    rows: list[dict[str, Any]] = []
+    for record in list_incoming_shares(caller_uuid):
+        owner_uuid = str(record.get("owner_uuid") or "")
+        if not owner_uuid or not account_readable(owner_uuid, cache):
+            continue
+        rows.append(record)
+    return rows
 
 
 def find_note_owner(caller_uuid: str, note_id: str) -> str | None:
@@ -2158,6 +2183,8 @@ def share_access_detail(
     """
     if caller_uuid == owner_uuid:
         return {"level": "owner", "share_id": None, "revoked": False, "target_type": None, "target_dir": None}
+    if not account_readable(owner_uuid):
+        return {"level": None, "share_id": None, "revoked": False, "target_type": None, "target_dir": None}
     level = None
     share_id = None
     target_type = None
@@ -2255,8 +2282,9 @@ def require_note_access(
 
 
 def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool = True) -> tuple[str | None, str | None]:
-    """共享笔记本写入：返回 (owner_uuid, share_id)。"""
+    """共享笔记本写入：返回 (owner_uuid, share_id)；owner 账号不存在或 deleting 时视为未命中。"""
 
+    cache: dict[str, bool] = {}
     for record in ddbx.query_shares_by_grantee(caller_uuid):
         if record.get("target_type") != "dir" or record.get("status") != const.TARGET_ACTIVE:
             continue
@@ -2267,7 +2295,10 @@ def find_dir_share_owner(caller_uuid: str, category_path: str, need_edit: bool =
             continue
         if need_edit and record.get("level") != "edit":
             continue
-        return str(record.get("owner_uuid") or ""), str(record.get("share_id") or "")
+        owner_uuid = str(record.get("owner_uuid") or "")
+        if not account_readable(owner_uuid, cache):
+            continue
+        return owner_uuid, str(record.get("share_id") or "")
     return None, None
 
 
@@ -3036,6 +3067,77 @@ def write_refs(owner_uuid: str, refs: Mapping[str, Any], generation: str | None 
     put_doc(refs_key(owner_uuid, gen), dict(refs))
 
 
+def update_refs(
+    owner_uuid: str,
+    mutate: Callable[[dict[str, Any]], bool],
+    max_attempts: int = 3,
+    generation: str | None = None,
+) -> bool:
+    """以 S3 ETag 条件写读改写 assets/_refs.msgpack。
+
+    mutate(refs) 原地修改 refs 映射并返回是否有变更；有变更时按读到的最新 ETag
+    条件写回，冲突（S3Conflict）时重读最新文档并重试，最多 max_attempts 次。
+    mutate 可能在冲突重试中被多次调用（每次基于最新文档），不应有不可重放的副作用。
+    返回 True 表示已写入变更，False 表示无变更。
+    """
+    gen = generation if generation is not None else active_index_generation(owner_uuid)
+    key = refs_key(owner_uuid, gen)
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        value, etag = get_doc(key, missing_ok=True)
+        if isinstance(value, dict) and isinstance(value.get("refs"), dict):
+            doc = dict(value)
+            refs = dict(doc["refs"])
+        else:
+            doc = {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "refs": {}}
+            refs = {}
+        if not mutate(refs):
+            return False
+        doc["refs"] = refs
+        doc["updated_at"] = now_ms()
+        try:
+            if etag:
+                put_doc(key, doc, if_match=etag)
+            else:
+                put_doc(key, doc, if_none_match=True)
+            return True
+        except S3Conflict:
+            if attempt + 1 >= attempts:
+                raise
+    raise S3Conflict(key)
+
+
+def sync_note_asset_refs(
+    owner_uuid: str,
+    note_id: str,
+    content: str,
+    max_attempts: int = 3,
+    generation: str | None = None,
+) -> bool:
+    """按正文里的图片引用校正 assets/_refs.msgpack 中本篇的引用（条件写 + 冲突重试）。"""
+    referenced = set(asset_placeholders(content))
+
+    def _mutate(refs: dict[str, Any]) -> bool:
+        changed = False
+        for asset_id, raw in list(refs.items()):
+            ids = [str(v) for v in raw] if isinstance(raw, list) else []
+            if asset_id in referenced:
+                if note_id not in ids:
+                    ids.append(note_id)
+                    refs[asset_id] = ids
+                    changed = True
+            elif note_id in ids:
+                ids = [v for v in ids if v != note_id]
+                if ids:
+                    refs[asset_id] = ids
+                else:
+                    refs.pop(asset_id, None)
+                changed = True
+        return changed
+
+    return update_refs(owner_uuid, _mutate, max_attempts=max_attempts, generation=generation)
+
+
 def ref_note_ids(
     owner_uuid: str,
     asset_id: str,
@@ -3058,17 +3160,8 @@ def merge_note_asset_refs(
     wanted = list(dict.fromkeys(str(value).upper() for value in asset_ids if value))
     if not wanted:
         return
-    gen = generation if generation is not None else active_index_generation(owner_uuid)
-    key = refs_key(owner_uuid, gen)
-    attempts = max(1, int(max_attempts))
-    for attempt in range(attempts):
-        value, etag = get_doc(key, missing_ok=True)
-        if isinstance(value, dict) and isinstance(value.get("refs"), dict):
-            doc = dict(value)
-            refs = dict(doc["refs"])
-        else:
-            doc = {"schema_version": const.SCHEMA_VERSION, "updated_at": now_ms(), "refs": {}}
-            refs = {}
+
+    def _mutate(refs: dict[str, Any]) -> bool:
         changed = False
         for asset_id in wanted:
             raw = refs.get(asset_id)
@@ -3077,20 +3170,9 @@ def merge_note_asset_refs(
                 ids.append(note_id)
                 refs[asset_id] = ids
                 changed = True
-        if not changed:
-            return
-        doc["refs"] = refs
-        doc["updated_at"] = now_ms()
-        try:
-            if etag:
-                put_doc(key, doc, if_match=etag)
-            else:
-                put_doc(key, doc, if_none_match=True)
-            return
-        except S3Conflict:
-            if attempt + 1 >= attempts:
-                raise
-    raise S3Conflict(key)
+        return changed
+
+    update_refs(owner_uuid, _mutate, max_attempts=max_attempts, generation=generation)
 
 
 def _note_ref_count(refs: Mapping[str, Any], note_id: str) -> int:

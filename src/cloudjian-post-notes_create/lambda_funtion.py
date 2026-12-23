@@ -30,6 +30,9 @@ def _resolve_owner(caller_uuid: str, category_path: str, share_id: str | None) -
             or not (category_path == root or category_path.startswith(root + "/"))
         ):
             raise common.ApiError(403, "NOTE_FORBIDDEN")
+        # 目标笔记本必须已存在；共享根下的既有嵌套路径可写，但不自动创建目录/嵌套。
+        if not common.dir_exists(owner_uuid, category_path):
+            raise common.ApiError(404, "DIR_NOT_FOUND")
         return owner_uuid
     # 不带 share_id 时只允许写自己的笔记本：不按路径反推共享 owner。
     # 路径落在共享笔记本内却没带 share_id → 403；自己的笔记本不存在 → 404，交给后续统一检查。
@@ -81,8 +84,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if conflict:
         raise common.job_running_error(conflict)
     with common.rebuild_write_guard(owner_uuid):
-        # 确保目标笔记本项存在；单层路径下缺失时直接创建。
-        common.ensure_ancestor_dirs(owner_uuid, category_path, caller_uuid)
+        # 目标笔记本必须已存在；不自动创建目录或嵌套（新数据只写既有单层笔记本）。
         if not common.dir_exists(owner_uuid, category_path):
             raise common.ApiError(404, "DIR_NOT_FOUND")
         generation = common.active_index_generation(owner_uuid)

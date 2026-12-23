@@ -1441,6 +1441,39 @@ def presign_put(key: str, content_type: str, expires_sec: int = const.ASSET_PRES
     )
 
 
+def presign_post(
+    key: str,
+    content_type: str,
+    size: int,
+    expires_sec: int = const.ASSET_PRESIGN_SEC,
+) -> dict[str, Any]:
+    """生成 S3 预签名 POST：固定 Content-Type 并精确约束 content-length-range 为 size。"""
+
+    exact = int(size)
+    if exact < 1:
+        raise ValueError("invalid upload size")
+    post = s3().generate_presigned_post(
+        Bucket=bucket(),
+        Key=key,
+        Fields={"Content-Type": content_type},
+        Conditions=[
+            {"Content-Type": content_type},
+            ["content-length-range", exact, exact],
+        ],
+        ExpiresIn=int(expires_sec),
+    )
+    return {"upload_url": str(post.get("url") or ""), "fields": dict(post.get("fields") or {})}
+
+
+def file_quota_ok(items: Sequence[Mapping[str, Any]], new_size: int) -> bool:
+    """用户文件库配额：数量 ≤ MAX_FILE_COUNT_PER_USER 且总容量 ≤ MAX_FILE_TOTAL_BYTES_PER_USER。"""
+
+    if len(items) >= const.MAX_FILE_COUNT_PER_USER:
+        return False
+    total = sum(int(item.get("size") or 0) for item in items)
+    return total + int(new_size) <= const.MAX_FILE_TOTAL_BYTES_PER_USER
+
+
 def cdn_url(key: str) -> str:
     return f"https://{cdn_domain()}/{quote(key, safe='/')}"
 
@@ -2970,6 +3003,19 @@ def consume_rate_limit(
         now_ms=current,
     )
     return count <= int(limit), count
+
+
+def refund_rate_limit(bucket: str, window_sec: int, now: int | None = None) -> int:
+    """按扣减时的 now 重算窗口键并原子退还 1 次计数（失败由调用方记软字段）。"""
+
+    current = now_ms() if now is None else int(now)
+    window_ms = max(1, int(window_sec)) * 1000
+    window_id = current // window_ms
+    return ddbx.decrement_counter(
+        f"{bucket}:{window_id}",
+        int(window_sec) + 60,
+        now_ms=current,
+    )
 
 
 def rate_limit_retry_after(window_sec: int, now: int | None = None) -> int:

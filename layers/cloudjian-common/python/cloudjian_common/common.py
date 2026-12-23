@@ -351,13 +351,13 @@ def lambda_client() -> Any:
 
 
 def render_lambda_client() -> Any:
-    """同步调用 PDF 渲染函数专用：读超时 50 秒，预留 10 秒写回 job。"""
+    """同步调用 PDF 渲染函数专用：读超时 65 秒（下游函数 60 秒 + 网络余量）。"""
     global _pdf_render_client
     if _pdf_render_client is None:
         _pdf_render_client = boto3.client(
             "lambda",
             region_name=region(),
-            config=Config(retries={"max_attempts": 0, "mode": "standard"}, connect_timeout=3, read_timeout=50),
+            config=Config(retries={"max_attempts": 0, "mode": "standard"}, connect_timeout=3, read_timeout=65),
         )
     return _pdf_render_client
 

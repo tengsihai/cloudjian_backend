@@ -76,9 +76,11 @@ cloudjian_backend/
 | `/cloudjian/user-pool-id` | `UserPoolId`：Cognito 用户池 |
 | `/cloudjian/client-id` | `ClientId`：Cognito 客户端 |
 | `/cloudjian/api-id` | `ApiId`：已有 HTTP API（网关基础配置在 infra） |
+| `/cloudjian/api-stage` | `ApiStage`：HTTP API Stage 名，用于把每函数 `add-permission` 的 `SourceArn` 收窄到 `/{stage}/{METHOD}/{path}` |
 | `/cloudjian/jwt-authorizer-id` | `JwtAuthorizerId`：JWT 授权器 ID |
 | `/cloudjian/lambda-exec-role-arn` | `LambdaRoleArn`：业务函数执行角色 |
 | `/cloudjian/maintenance-role-arn` | `MaintenanceRoleArn`：`cloudjian-maintenance-api` 专用角色（只读网关/Lambda 元数据与业务数据；写搜索索引合并产物、任务与锁、修复 shares/jobs TTL；可调用 jobs-run；不写笔记、图片与共享收件箱） |
+| `/cloudjian/pdf-render-role-arn` | `PdfRenderRoleArn`：`cloudjian-pdf-render-api` 专用最小权限角色（只读 `exports/*/tmp/*.html`、写 `exports/*/*.pdf` 并打 `cj:retention=1d` 标签、写自身日志组；无 DynamoDB / Cognito / 其他 S3 前缀权限） |
 | `/cloudjian/lambda-alias` | `LambdaAlias`：别名，固定 `live` |
 | `/cloudjian/dynamodb-notes-table` | `NotesTable`：笔记元数据表 |
 | `/cloudjian/dynamodb-dirs-table` | `DirsTable`：笔记本元数据表 |
@@ -86,7 +88,7 @@ cloudjian_backend/
 | `/cloudjian/dynamodb-jobs-table` | `JobsTable`：任务与锁表 |
 | `/cloudjian/dynamodb-users-table` | `UsersTable`：用户/偏好/团队配置表 |
 
-`CodeVersion` 由 CI 传 `GITHUB_SHA`，写入每个 Lambda Version 的 Description，确保每次发布别名 `live` 跟随新版本。
+`CodeVersion` 由 CI 传 `GITHUB_SHA`，写入每个 Lambda Version 的 Description，确保每次发布别名 `live` 跟随新版本。`WorkerReservedConcurrency` 由仓库 Variable `WORKER_RESERVED_CONCURRENCY` 传入（默认 0 = 不设置保留并发；账号并发配额满足 `>= 10 + 4×N` 后设为 2，作用于 jobs-run / maintenance / export-pdf-run / pdf-render 四个 worker 函数）。
 
 函数运行时可见的环境变量**全集为 14 个**：`DATA_BUCKET`、`CDN_DOMAIN`、`USER_POOL_ID`、`CLIENT_ID`、`API_ID`、`LAMBDA_ALIAS`、`JOBS_WORKER_FUNCTION`、`PDF_WORKER_FUNCTION`、`PDF_RENDER_FUNCTION`、`NOTES_TABLE`、`DIRS_TABLE`、`SHARES_TABLE`、`JOBS_TABLE`、`USERS_TABLE`；`AWS_REGION` 由运行时提供。业务必填项不设默认值（worker / render 函数名在模板中有默认值）、冷启动不读 SSM。元数据固定走 5 张 DynamoDB 表；笔记正文、图片、搜索分片、导出仍在 S3。密钥类信息走执行角色。
 

@@ -211,7 +211,9 @@ _SVG_TAGS = {
     "radialgradient", "stop",
 }
 _SVG_ATTR_DROP_PREFIX = ("on",)
-_SVG_URL_RE = re.compile(r"url\([^)]*\)", re.I)
+_SVG_ATTR_DROP = {"src", "srcset", "data", "base", "action", "formaction"}
+# 只保留 SVG 内部片段引用 url(#id)（渐变/标记/clipPath）；外部 url(...) 一律删除。
+_SVG_EXTERNAL_URL_RE = re.compile(r"url\s*\(\s*(?!['\"]?#)[^)]*\)", re.I)
 
 PYGMENTS_CSS = HtmlFormatter(style="friendly").get_style_defs(".codehilite")
 
@@ -457,6 +459,25 @@ def _strip_namespaces(node: Any) -> None:
         _strip_namespaces(child)
 
 
+def _clean_svg_attrs(node: Any) -> None:
+    """删除事件属性与可触发外部请求的属性；所有属性值（含根节点 style / presentation
+    attribute）里的外部 url(...) 一律剥离，只保留本地片段引用 url(#id)。"""
+
+    for name in list(node.attrib):
+        local = _local_name(name).lower()
+        value = str(node.attrib[name])
+        if local.startswith(_SVG_ATTR_DROP_PREFIX) or local in _SVG_ATTR_DROP:
+            del node.attrib[name]
+            continue
+        if local in ("href", "xlink:href"):
+            if not value.strip().startswith("#"):
+                del node.attrib[name]
+            continue
+        cleaned = _SVG_EXTERNAL_URL_RE.sub("", value)
+        if cleaned != value:
+            node.attrib[name] = cleaned
+
+
 def _sanitize_svg(source: str) -> str:
     try:
         root = SafeET.fromstring(source.strip())
@@ -465,6 +486,7 @@ def _sanitize_svg(source: str) -> str:
     if _local_name(root.tag).lower() != "svg":
         return ""
     _strip_namespaces(root)
+    _clean_svg_attrs(root)
 
     def clean(node: Any) -> None:
         for child in list(node):
@@ -472,22 +494,9 @@ def _sanitize_svg(source: str) -> str:
             if tag not in _SVG_TAGS:
                 node.remove(child)
                 continue
-            for name in list(child.attrib):
-                local = _local_name(name).lower()
-                if local.startswith(_SVG_ATTR_DROP_PREFIX):
-                    del child.attrib[name]
-                    continue
-                if local in ("href", "xlink:href") and not str(child.attrib[name]).startswith("#"):
-                    del child.attrib[name]
-                    continue
-                if local == "style":
-                    child.attrib[name] = _SVG_URL_RE.sub("", str(child.attrib[name]))
+            _clean_svg_attrs(child)
             clean(child)
 
-    for name in list(root.attrib):
-        local = _local_name(name).lower()
-        if local.startswith(_SVG_ATTR_DROP_PREFIX):
-            del root.attrib[name]
     clean(root)
     return SafeET.tostring(root, encoding="unicode")
 
@@ -512,6 +521,19 @@ def _render_block(kind: str, payload: str) -> str:
     if not svg:
         return '<p class="img-alt">思维导图无法渲染</p>'
     return f'<figure class="mindmap">{svg}</figure>'
+
+
+def _csp(cdn_host: str) -> str:
+    img_src = f"https://{cdn_host} data:" if cdn_host else "data:"
+    return (
+        "default-src 'none'; "
+        "script-src file: 'unsafe-inline'; "
+        "style-src file: 'unsafe-inline'; "
+        "font-src file:; "
+        f"img-src {img_src}; "
+        "connect-src 'none'; object-src 'none'; frame-src 'none'; "
+        "base-uri 'none'; form-action 'none'"
+    )
 
 
 def _attr_allowed(tag: str, name: str, value: str) -> bool:
@@ -563,10 +585,12 @@ def build_html(title: str, source: str, cdn_domain: str) -> str:
         rendered = rendered.replace(f"@@CJ_BLOCK_{index}@@", block_html)
 
     safe_title = html_lib.escape(title or "未命名笔记")
+    csp = html_lib.escape(_csp(cdn_host))
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{csp}">
 <title>{safe_title}</title>
 <link rel="stylesheet" href="file:///opt/assets/katex/katex.min.css">
 <style>{_CSS}

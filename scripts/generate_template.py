@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -74,13 +75,13 @@ LAYER_NAMES = {
 }
 
 WORKERS = [
-    # 账号并发上限过低（部署报 UnreservedConcurrentExecution < 10），先不设保留并发；
-    # 账号配额提到 ≥12 后把 2 加回（见 docs/backend 共同设计 02 §1）
+    # 保留并发由模板参数 WorkerReservedConcurrency 控制（默认 0 = 不设置，避免账号并发配额
+    # 不足时 UnreservedConcurrentExecution < 10 部署失败；配额满足后由部署流水线传入 2）。
     # (文件夹, 函数名, 内存, 超时, 保留并发, 是否维护角色, 运行时, 层, Handler, 临时存储)
-    ("cloudjian-jobs_run", "cloudjian-jobs-run-api", 1024, 900, None, False, None, None, None, None),
-    ("cloudjian-maintenance", "cloudjian-maintenance-api", 1024, 900, None, True, None, None, None, None),
-    ("cloudjian-export-pdf_run", "cloudjian-export-pdf-run-api", 2048, 60, None, False, None, None, None, None),
-    ("cloudjian-pdf-render", "cloudjian-pdf-render-api", 2048, 60, None, False, "nodejs24.x", ["PdfLayer"], "index.handler", 1024),
+    ("cloudjian-jobs_run", "cloudjian-jobs-run-api", 1024, 900, "WorkerReservedConcurrency", False, None, None, None, None),
+    ("cloudjian-maintenance", "cloudjian-maintenance-api", 1024, 900, "WorkerReservedConcurrency", True, None, None, None, None),
+    ("cloudjian-export-pdf_run", "cloudjian-export-pdf-run-api", 2048, 60, "WorkerReservedConcurrency", False, None, None, None, None),
+    ("cloudjian-pdf-render", "cloudjian-pdf-render-api", 2048, 60, "WorkerReservedConcurrency", False, "nodejs24.x", ["PdfLayer"], "index.handler", 1024),
 ]
 
 
@@ -119,11 +120,13 @@ def main() -> None:
     params = [
         ("LambdaRoleArn", "业务函数执行角色，取 SSM /cloudjian/lambda-exec-role-arn"),
         ("MaintenanceRoleArn", "维护函数专用角色，取 SSM /cloudjian/maintenance-role-arn"),
+        ("PdfRenderRoleArn", "PDF 渲染函数专用最小权限角色，取 SSM /cloudjian/pdf-render-role-arn"),
         ("DataBucket", "数据桶，取 SSM /cloudjian/bucket"),
         ("CdnDomain", "CDN 域名，取 SSM /cloudjian/cdn-domain"),
         ("UserPoolId", "Cognito 用户池，取 SSM /cloudjian/user-pool-id"),
         ("ClientId", "App Client ID，取 SSM /cloudjian/client-id"),
         ("ApiId", "已有 HTTP API ID，取 SSM /cloudjian/api-id"),
+        ("ApiStage", "HTTP API Stage 名（调用权限 SourceArn 收窄用），取 SSM /cloudjian/api-stage"),
         ("JwtAuthorizerId", "JWT 授权器 ID，取 SSM /cloudjian/jwt-authorizer-id"),
         ("NotesTable", "笔记元数据表，取 SSM /cloudjian/dynamodb-notes-table"),
         ("DirsTable", "笔记本元数据表，取 SSM /cloudjian/dynamodb-dirs-table"),
@@ -151,6 +154,14 @@ def main() -> None:
     add("  PdfRenderFunction:")
     add("    Type: String")
     add("    Default: cloudjian-pdf-render-api")
+    add("  WorkerReservedConcurrency:")
+    add("    Type: Number")
+    add("    Default: 0")
+    add("    MinValue: 0")
+    add("    Description: 任务/渲染/维护函数的保留并发；0 = 不设置（账号并发配额需 >= 10 + 4×N）")
+    add("")
+    add("Conditions:")
+    add("  HasWorkerReservedConcurrency: !Not [!Equals [!Ref WorkerReservedConcurrency, 0]]")
     add("")
     add("Globals:")
     add("  Function:")
@@ -252,7 +263,13 @@ def main() -> None:
             add("      EphemeralStorage:")
             add(f"        Size: {ephemeral}")
         if concurrency:
-            add(f"      ReservedConcurrentExecutions: {concurrency}")
+            if isinstance(concurrency, str):
+                add("      ReservedConcurrentExecutions: !If")
+                add("        - HasWorkerReservedConcurrency")
+                add(f"        - !Ref {concurrency}")
+                add("        - !Ref AWS::NoValue")
+            else:
+                add(f"      ReservedConcurrentExecutions: {concurrency}")
         add("")
         add(f"  {logical}LogGroup:")
         add("    Type: AWS::Logs::LogGroup")
@@ -310,12 +327,22 @@ def main() -> None:
         add(f"      FunctionName: !Ref {logical}Alias")
         add("      Action: lambda:InvokeFunction")
         add("      Principal: apigateway.amazonaws.com")
-        add("      SourceArn: !Sub \"arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*\"")
+        method, _, path = route_key.partition(" ")
+        resource_path = re.sub(r"\{[^}]+\}", "*", path.lstrip("/"))
+        add(
+            "      SourceArn: !Sub "
+            f"\"arn:${{AWS::Partition}}:execute-api:${{AWS::Region}}:${{AWS::AccountId}}:${{ApiId}}/${{ApiStage}}/{method}/{resource_path}\""
+        )
         add("")
 
     for folder, function, memory, timeout, concurrency, is_maintenance, runtime, layers, handler, ephemeral in WORKERS:
         logical = logical_id(function)
-        role = "MaintenanceRoleArn" if is_maintenance else "LambdaRoleArn"
+        if is_maintenance:
+            role = "MaintenanceRoleArn"
+        elif folder == "cloudjian-pdf-render":
+            role = "PdfRenderRoleArn"
+        else:
+            role = "LambdaRoleArn"
         function_block(logical, folder, function, role, memory, timeout, concurrency, runtime, layers, handler, ephemeral)
 
     add("Outputs:")

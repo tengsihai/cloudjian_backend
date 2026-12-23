@@ -85,6 +85,8 @@ def _fail(
             reason="job_conflict",
         )
         return False
+    failed_metrics = dict(metrics or {})
+    failed_metrics[const.METRIC_EXPORT_PDF_FAILED] = 1
     common.log_event(
         "job:export_pdf",
         status="failed",
@@ -95,7 +97,7 @@ def _fail(
         user_uuid=owner_uuid or None,
         job_id=job_id or None,
         extra={"size_bytes": int(size_bytes), **({"note_id": note_id} if note_id else {}), "reason": reason},
-        metrics=metrics,
+        metrics=failed_metrics,
     )
     return True
 

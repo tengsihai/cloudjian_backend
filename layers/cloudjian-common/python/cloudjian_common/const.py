@@ -27,6 +27,10 @@ METRIC_AUTH_STATE_FAILED = "AuthStateFailed"
 METRIC_S3_CONFIG_ERROR = "S3ConfigError"
 METRIC_EXPORT_PDF_REJECTED = "ExportPdfRejected"
 METRIC_SEARCH_SEGMENTS_UNCOMPACTED = "SearchSegmentsUncompacted"
+METRIC_MAINTENANCE_FAILED = "MaintenanceFailed"
+METRIC_JOB_FAILED = "JobFailed"
+METRIC_EXPORT_PDF_FAILED = "ExportPdfFailed"
+METRIC_PDF_RENDER_FAILED = "PdfRenderFailed"
 # 对外错误码 -> 自动 EMF 指标名（common.dispatch 写入，口径见 03 §7.6）
 ERROR_METRICS = {
     "JOB_RUNNING": "JobRunning",

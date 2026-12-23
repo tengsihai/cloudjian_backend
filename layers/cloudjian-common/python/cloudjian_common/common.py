@@ -2176,14 +2176,16 @@ def share_access_detail(
     owner_uuid: str,
     note_id: str,
     category_path: str,
+    cache: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """返回命中的共享详情：level / share_id / revoked / target_type / target_dir。
 
     level=owner 表示笔记归当前用户所有；None 表示无授权。revoked=True 表示存在匹配但已撤销的共享。
+    cache 可选，透传给 account_readable（由调用方按请求创建以复用注册表读取）。
     """
     if caller_uuid == owner_uuid:
         return {"level": "owner", "share_id": None, "revoked": False, "target_type": None, "target_dir": None}
-    if not account_readable(owner_uuid):
+    if not account_readable(owner_uuid, cache):
         return {"level": None, "share_id": None, "revoked": False, "target_type": None, "target_dir": None}
     level = None
     share_id = None

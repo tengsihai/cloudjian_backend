@@ -37,23 +37,41 @@ def _write_owner_index(
     status: str | None,
     generation: str | None = None,
 ) -> None:
-    """同步派生 owner 索引；status=None 时移除该 token 条目。"""
+    """同步派生 owner 索引；status=None 时移除该 token 条目。
+
+    owner 索引是创建/撤销/回滚多写方共享的读改写派生对象，使用条件写 + 冲突重读重试，
+    避免并发写互相覆盖丢失 token；最终一致由维护任务重建兜底。
+    """
 
     now = common.now_ms()
     owner_key = common.publish_owner_key(owner_uuid, generation)
-    owner_doc, _etag = common.get_json(owner_key, missing_ok=True)
-    if not isinstance(owner_doc, dict):
-        owner_doc = {"schema_version": const.SCHEMA_VERSION, "owner_uuid": owner_uuid, "updated_at": now, "tokens": []}
-    tokens = [
-        item
-        for item in (owner_doc.get("tokens") or [])
-        if not (isinstance(item, dict) and item.get("token") == token)
-    ]
-    if token and status:
-        tokens.append({"token": token, "note_id": note_id, "status": status})
-    owner_doc["tokens"] = tokens
-    owner_doc["updated_at"] = now
-    common.put_json(owner_key, owner_doc)
+    for attempt in range(3):
+        owner_doc, etag = common.get_json(owner_key, missing_ok=True)
+        if not isinstance(owner_doc, dict):
+            owner_doc = {
+                "schema_version": const.SCHEMA_VERSION,
+                "owner_uuid": owner_uuid,
+                "updated_at": now,
+                "tokens": [],
+            }
+        tokens = [
+            item
+            for item in (owner_doc.get("tokens") or [])
+            if not (isinstance(item, dict) and item.get("token") == token)
+        ]
+        if token and status:
+            tokens.append({"token": token, "note_id": note_id, "status": status})
+        owner_doc["tokens"] = tokens
+        owner_doc["updated_at"] = now
+        try:
+            if etag:
+                common.put_json(owner_key, owner_doc, if_match=etag)
+            else:
+                common.put_json(owner_key, owner_doc, if_none_match=True)
+            return
+        except common.S3Conflict:
+            if attempt == 2:
+                raise
 
 
 def _try_write_owner_index(

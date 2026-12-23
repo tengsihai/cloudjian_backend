@@ -301,6 +301,7 @@ class PublishByNoteReconcileTest(PatchCase):
         self.store: dict[str, Any] = {}
         self.deleted: list[str] = []
         self.patch(common, "now_ms", lambda: NOW)
+        self.patch(common, "active_index_generation", lambda owner: const.DEFAULT_INDEX_GENERATION)
         self.patch(common, "list_all", self._list_all)
         self.patch(common, "get_json", self._get_json)
         self.patch(common, "put_json", self._put_json)
@@ -380,7 +381,13 @@ class PublishByNoteReconcileTest(PatchCase):
         self.assertEqual(result["indexed"], 1)  # n1 修复
         self.assertEqual(result["skipped"], 1)  # n6 指向另一个仍有效 token，不覆盖
         self.assertEqual(result["stale_removed"], 1)
+        self.assertEqual(result["owners_indexed"], 3)
         self.assertEqual(result["marker_written"], 1)
+        u1_owner = self.store[common.publish_owner_key("u1", const.DEFAULT_INDEX_GENERATION)]
+        self.assertEqual(
+            {entry["token"]: entry["status"] for entry in u1_owner["tokens"]},
+            {"tok1": "active", "tok_expired": "active", "tok_revoked": "revoked"},
+        )
         self.assertEqual(self.store[common.publish_by_note_key("n1")]["token"], "tok1")
         self.assertEqual(self.store[common.publish_by_note_key("n2")]["token"], "tok2")
         self.assertEqual(self.store[common.publish_by_note_key("n6")]["token"], "tok6a")
@@ -390,6 +397,9 @@ class PublishByNoteReconcileTest(PatchCase):
         self.assertIn(const.PUBLINK_BY_NOTE_META, self.store)
         self.assertEqual(self.store[const.PUBLINK_BY_NOTE_META]["active_links"], 3)
         self.assertIn(common.publish_by_note_key("n5"), self.deleted)
+        second = MAINT._reconcile_publish_by_note_index()
+        self.assertEqual(second["owners_indexed"], 0)
+        self.assertEqual(second["owners_skipped"], 3)
 
     def test_marker_write_failure_is_soft_logged(self):
         self.store[common.publish_key("tok1")] = self._link("tok1", "n1", "u1")
@@ -425,11 +435,98 @@ class PublishByNoteReconcileTest(PatchCase):
                 "marker_written": 1,
             },
         )
+        self.patch(MAINT, "_backfill_ip_regions", lambda rows: {"ip_regions_backfilled": 0, "ip_region_users": 0, "ip_region_failed": 0})
+        self.patch(MAINT, "_requeue_stuck_jobs", lambda: {"stuck_jobs": 0, "stuck_jobs_requeued": 0, "stuck_job_requeue_failed": 0})
         summary = MAINT._daily_reconcile()
         self.assertEqual(summary["publinks_active"], 2)
         self.assertEqual(summary["publinks_indexed"], 1)
         self.assertEqual(summary["publinks_stale_removed"], 3)
+        self.assertEqual(summary["publinks_owners_indexed"], 0)
         self.assertTrue(summary["publinks_index_ready"])
+
+
+class DailyReconcileRecoveryTest(PatchCase):
+    def test_auth_pending_stats_flags_only_stale_rows(self):
+        rows = [
+            {"user_uuid": "active"},
+            {"user_uuid": "fresh", "auth_pending": "password_change", "auth_pending_at": NOW - 60_000},
+            {"user_uuid": "stale", "auth_pending": "user_update", "auth_pending_at": NOW - 11 * 60_000},
+            {"user_uuid": "missing_at", "auth_pending": "user_update"},
+        ]
+        pending, stale = MAINT._auth_pending_stats(rows, NOW)
+        self.assertEqual((pending, stale), (3, 2))
+
+    def test_backfill_ip_regions_updates_only_unknown_public_locations(self):
+        rows = [
+            {
+                "user_uuid": "u1",
+                "updated_at": 123,
+                "access_logs": [
+                    {"ip": "8.8.8.8", "location": "未知地区", "accessed_at": 1},
+                    {"ip": "1.1.1.1", "location": "日本 · 东京", "accessed_at": 2},
+                ],
+            }
+        ]
+        calls = []
+        self.patch(common, "region_of_ip", lambda ip: "美国 · 加利福尼亚" if ip == "8.8.8.8" else "未知地区")
+        self.patch(
+            common,
+            "update_registry_fields",
+            lambda owner, sets, **kw: calls.append((owner, sets, kw)) or True,
+        )
+        result = MAINT._backfill_ip_regions(rows)
+        self.assertEqual(result["ip_regions_backfilled"], 1)
+        self.assertEqual(result["ip_region_users"], 1)
+        owner, sets, kwargs = calls[0]
+        self.assertEqual(owner, "u1")
+        self.assertEqual(sets["access_logs"][0]["location"], "美国 · 加利福尼亚")
+        self.assertEqual(sets["access_logs"][1]["location"], "日本 · 东京")
+        self.assertEqual(kwargs["expected_updated_at"], 123)
+
+    def test_requeue_stuck_jobs_invokes_continue_and_skips_expired(self):
+        jobs = [
+            {"job_id": "J1", "owner_uuid": "u1", "expires_at": NOW + 1000},
+            {"job_id": "J2", "owner_uuid": "u2", "expires_at": NOW - 1},
+        ]
+        calls = []
+        self.patch(common, "now_ms", lambda: NOW)
+        self.patch(MAINT, "_scan_stuck_jobs", lambda cutoff: jobs)
+        self.patch(common, "invoke_job_worker", lambda job_id, reason, owner=None: calls.append((job_id, reason, owner)))
+        result = MAINT._requeue_stuck_jobs()
+        self.assertEqual(result["stuck_jobs"], 2)
+        self.assertEqual(result["stuck_jobs_requeued"], 1)
+        self.assertEqual(calls, [("J1", "continue", "u1")])
+
+    def test_handler_emits_drift_and_pending_metrics(self):
+        self.patch(
+            MAINT,
+            "_daily_index_check",
+            lambda: {"diffs": 2, "samples": [], "repaired": False},
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            MAINT.handler(
+                {"source": "aws.scheduler", "task": "daily_index_check", "schedule": "rate(1 day)"},
+                None,
+            )
+        log = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()][-1]
+        self.assertEqual(log["IndexDrift"], 1)
+        self.assertIn({"Name": "IndexDrift", "Unit": "Count"}, log["_aws"]["CloudWatchMetrics"][0]["Metrics"])
+
+        self.patch(
+            MAINT,
+            "_daily_reconcile",
+            lambda: {"auth_pending_stale": 1, "stuck_jobs_requeued": 1},
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            MAINT.handler(
+                {"source": "aws.scheduler", "task": "daily_reconcile", "schedule": "rate(1 day)"},
+                None,
+            )
+        log = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()][-1]
+        self.assertEqual(log["AuthPendingStale"], 1)
+        self.assertEqual(log["StuckJobs"], 1)
 
 
 class MaintenanceS3ConfigErrorTest(PatchCase):

@@ -11,20 +11,34 @@ def _row_file_refs(owner_uuid: str, row: Mapping[str, Any]) -> list[str]:
     files = row.get("files")
     if isinstance(files, list):
         return [str(file_id).upper() for file_id in files]
+    # 旧索引行没有 files 字段时才回退读正文解析；新写入/重建行都带 files。
     note_id = str(row.get("note_id") or "")
     note = common.get_note(owner_uuid, note_id) if note_id else None
     return common.parse_file_refs(note[2]) if note else []
 
 
 def _public_link_active(owner_uuid: str, note_id: str) -> bool:
-    """笔记的公开分享链接仍有效（status=active、带 expires_at 且未过期）。"""
-    note = common.get_note(owner_uuid, note_id)
-    if note is None:
-        return False
-    token = note[1].get("public_token")
+    """笔记的公开分享链接仍有效（status=active、带 expires_at 且未过期）。
+
+    优先按 publinks/_by_note 反查 token，避免为授权读整篇笔记正文；仅反查索引尚未回填时
+    回退旧路径。
+    """
+    token = ""
+    pointer = common.read_publish_by_note_index(note_id)
+    if isinstance(pointer, dict):
+        if str(pointer.get("owner_uuid") or "") not in ("", owner_uuid):
+            return False
+        token = str(pointer.get("token") or "")
     if not token:
-        return False
-    publink, _ = common.get_json(common.publish_key(str(token)), missing_ok=True)
+        if common.publish_by_note_index_ready():
+            return False
+        note = common.get_note(owner_uuid, note_id)
+        if note is None:
+            return False
+        token = str(note[1].get("public_token") or "")
+        if not token:
+            return False
+    publink, _ = common.get_json(common.publish_key(token), missing_ok=True)
     if not isinstance(publink, dict):
         return False
     if publink.get("status") != const.TARGET_ACTIVE or "expires_at" not in publink:

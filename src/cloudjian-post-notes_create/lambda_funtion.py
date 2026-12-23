@@ -41,6 +41,21 @@ def _resolve_owner(caller_uuid: str, category_path: str, share_id: str | None) -
     raise common.ApiError(404, "DIR_NOT_FOUND")
 
 
+def _rollback_created_note(
+    owner_uuid: str, note_id: str, key: str, *, delete_index: bool
+) -> None:
+    """新建失败回滚：删除刚写入的正文对象，必要时清理可能已落的索引行，避免孤儿。"""
+    try:
+        common.delete(key)
+    except Exception as exc:  # noqa: BLE001 - 回滚尽力而为，失败只记软日志供人工/对账发现
+        common.record_soft_log(note_create_rollback_s3_failed=type(exc).__name__)
+    if delete_index:
+        try:
+            common.delete_note_map(owner_uuid, note_id)
+        except Exception as exc:  # noqa: BLE001
+            common.record_soft_log(note_create_rollback_index_failed=type(exc).__name__)
+
+
 def logic(event: Mapping[str, Any]) -> common.Response:
     caller = common.auth_guard(event)
     caller_uuid = caller["user_uuid"]
@@ -126,18 +141,22 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             },
             if_none_match=True,
         )
-        if not common.create_index_row(
+        row = common.note_index_row(
             owner_uuid,
-            common.note_index_row(
-                owner_uuid,
-                {"note_id": note_id, "slug": used_slug, "category_path": category_path},
-                frontmatter,
-                len(document.encode("utf-8")),
-                links=common.parse_wiki_links(content),
-                files=common.parse_file_refs(content),
-            ),
-            generation=generation,
-        ):
+            {"note_id": note_id, "slug": used_slug, "category_path": category_path},
+            frontmatter,
+            len(document.encode("utf-8")),
+            links=common.parse_wiki_links(content),
+            files=common.parse_file_refs(content),
+        )
+        try:
+            created = common.create_index_row(owner_uuid, row, generation=generation)
+        except Exception:
+            _rollback_created_note(owner_uuid, note_id, key, delete_index=True)
+            raise
+        if not created:
+            # 条件未命中表示已有同 note_id 行（极罕见 ULID 冲突）；不能删既有行，只回收本次正文对象。
+            _rollback_created_note(owner_uuid, note_id, key, delete_index=False)
             raise common.ApiError(500, "INTERNAL_ERROR")
         common.write_search_upsert(owner_uuid, note_id, title, tags, content, generation=generation)
 

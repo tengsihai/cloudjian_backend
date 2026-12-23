@@ -14,6 +14,19 @@ def _effective_status(row: Mapping[str, Any]) -> str:
     return status
 
 
+def _last_login_region(row: Mapping[str, Any]) -> str | None:
+    """只读注册表里已回填的访问记录归属地，不在请求路径调用第三方归属地服务。"""
+    ip = str(row.get("last_login_ip") or "").strip()
+    if not ip:
+        return None
+    for entry in row.get("access_logs") or []:
+        if isinstance(entry, Mapping) and str(entry.get("ip") or "").strip() == ip:
+            location = str(entry.get("location") or "").strip()
+            if location:
+                return location
+    return "未知地区"
+
+
 def logic(event: Mapping[str, Any]) -> common.Response:
     common.auth_guard(event, require_admin=True)
     query = common.parse_query(event, code="USER_PARAM_INVALID")
@@ -63,7 +76,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             "created_at": row.get("created_at"),
             "last_login_at": row.get("last_login_at"),
             "last_login_ip": row.get("last_login_ip"),
-            "last_login_region": common.region_of_ip(row.get("last_login_ip")) if row.get("last_login_ip") else None,
+            "last_login_region": _last_login_region(row),
         }
         if effective == const.USER_STATUS_DELETING:
             job = common.get_job(str(row.get("user_uuid")), str(row.get("delete_job_id") or "")) if row.get("delete_job_id") else None

@@ -84,7 +84,7 @@ class FakeSSM:
     def get_parameter(self, Name):
         self.calls.append(Name)
         values = {
-            "/cloudjian/bucket": "{{SECRET_bucket_name}}",
+            "/cloudjian/bucket": "test-bucket",
             "/cloudjian/user-pool-id": "pool-1",
             "/cloudjian/dynamodb-users-table": "users-table",
         }

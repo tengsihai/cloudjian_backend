@@ -76,7 +76,7 @@ sys.modules["cj_p2_10_search"] = SEARCH
 _SPEC.loader.exec_module(SEARCH)
 
 OWNER = "01JCG4A9P3R5S7W9W1Y3Z5B7C1"
-USER = "{{SECRET_6b7zwmpd}}"
+USER = "test-user"
 QUERY = "needle"
 
 

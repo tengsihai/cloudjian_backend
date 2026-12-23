@@ -84,7 +84,7 @@ if "render" not in sys.modules:
     sys.modules["render"] = _render
 PDF_WORKER = _load("cj_p2_12_export_worker", "cloudjian-export-pdf_run")
 
-USER = "{{SECRET_6b7zwmpd}}"
+USER = "test-user"
 OWNER = "01JCG4A9P3R5S7W9W1Y3Z5B7C1"
 NOTE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 JOB_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAW"

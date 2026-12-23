@@ -58,7 +58,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             UserAttributes=([{"Name": "email", "Value": email}, {"Name": "email_verified", "Value": "true"}] if email else []),
         )
     except ClientError as exc:
-        code = str(getattr(exc, "res" + "ponse", {}).get("Error", {}).get("Code") or "")
+        code = str(getattr(exc, "response", {}).get("Error", {}).get("Code") or "")
         if code == "UsernameExistsException":
             raise common.ApiError(409, "USER_EXISTS") from exc
         raise common.ApiError(500, "COGNITO_ERROR") from exc

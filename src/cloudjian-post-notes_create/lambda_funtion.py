@@ -127,20 +127,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if etag is None:
             raise common.ApiError(409, "JOB_RUNNING", "同名笔记过多，请稍后再试", log_code=const.LOG_CODE_SLUG_EXHAUSTED)
 
-        common.put_note_map(
-            owner_uuid,
-            note_id,
-            {
-                "schema_version": const.SCHEMA_VERSION,
-                "note_id": note_id,
-                "key": key,
-                "category_path": category_path,
-                "slug": used_slug,
-                "state": const.TARGET_ACTIVE,
-                "updated_at": now,
-            },
-            if_none_match=True,
-        )
         row = common.note_index_row(
             owner_uuid,
             {"note_id": note_id, "slug": used_slug, "category_path": category_path},

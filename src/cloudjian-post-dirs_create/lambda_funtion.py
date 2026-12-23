@@ -6,7 +6,7 @@ from typing import Any, Mapping
 
 from cloudjian_common import common, const
 
-_DESC_KEY = "de" + "scription"
+_DESC_KEY = "description"
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:

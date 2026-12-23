@@ -22,7 +22,7 @@ TIMEOUT_RESERVE_MS = 30_000
 ZIP_PART_SIZE = 8 * 1024 * 1024
 ZIP_MAX_UINT32 = 0xFFFFFFFF
 ZIP_MAX_ENTRIES = 0xFFFF
-_DESC_KEY = "de" + "scription"
+_DESC_KEY = "description"
 
 
 class _JobConflict(Exception):
@@ -253,7 +253,6 @@ def _move_dir_note(owner: str, source: str, target: str, key: str) -> None:
             written = True
             new_pointer = dict(pointer)
             new_pointer.update({"key": new_key, "category_path": new_category, "state": const.TARGET_ACTIVE, "updated_at": now})
-            common.put_note_map(owner, note_id, new_pointer)
             _update_index(
                 owner,
                 note_id,
@@ -490,19 +489,6 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
                     except Exception:  # noqa: BLE001 - 新对象清理失败由对账处理
                         pass
                 raise
-            common.put_note_map(
-                owner,
-                note_id,
-                {
-                    "schema_version": const.SCHEMA_VERSION,
-                    "note_id": note_id,
-                    "key": key,
-                    "category_path": category,
-                    "slug": slug,
-                    "state": const.TARGET_ACTIVE,
-                    "updated_at": restored_fm["updated_at"],
-                },
-            )
             restored_assets = _restore_assets_for_note(owner, note_id, body)
             common.write_search_upsert(
                 owner,
@@ -1051,7 +1037,7 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
         try:
             common.cognito().admin_delete_user(UserPoolId=common.user_pool_id(), Username=username)
         except Exception as exc:  # noqa: BLE001
-            code = str((getattr(exc, "res" + "ponse", {}).get("Error") or {}).get("Code") or "")
+            code = str((getattr(exc, "response", {}).get("Error") or {}).get("Code") or "")
             if code != "UserNotFoundException":
                 raise
     common.delete_registry_row(owner)

@@ -65,7 +65,7 @@ sys.path.insert(0, str(ROOT / "layers" / "cloudjian-common" / "python"))
 from cloudjian_common import common, const  # noqa: E402
 from botocore.exceptions import ClientError  # noqa: E402
 
-SECRET_KEY = "users/01JCG4A9P3R5S7W9W1Y3Z5B7C1/notes/{{SECRET_note1}}.md"
+SECRET_KEY = "users/test-user/notes/test-note.md"
 
 
 def _client_error(code: str, status: int = 400) -> ClientError:
@@ -130,14 +130,14 @@ class S3WrappersConfigErrorTest(PatchCase):
     def setUp(self):
         super().setUp()
         self.fake = FakeS3("NoSuchBucket", 404)
-        self.patch(common, "bucket", lambda: "{{SECRET_bucket_name}}")
+        self.patch(common, "bucket", lambda: "test-bucket")
         self.patch(common, "s3", lambda: self.fake)
 
     def assert_config_error(self, fn):
         with self.assertRaises(common.S3ConfigError) as ctx:
             fn()
         self.assertEqual(ctx.exception.code, "NoSuchBucket")
-        self.assertNotIn("{{SECRET_bucket_name}}", str(ctx.exception))
+        self.assertNotIn("test-bucket", str(ctx.exception))
 
     def test_all_wrappers_raise_config_error(self):
         self.assert_config_error(lambda: common.get_bytes(SECRET_KEY, missing_ok=True))
@@ -229,7 +229,7 @@ class DispatchConfigErrorTest(PatchCase):
         self.assertNotIn(const.METRIC_S3_CONFIG_ERROR, log)
 
     def test_dispatch_s3_wrapper_nosuchbucket_end_to_end(self):
-        self.patch(common, "bucket", lambda: "{{SECRET_bucket_name}}")
+        self.patch(common, "bucket", lambda: "test-bucket")
         self.patch(common, "s3", lambda: FakeS3("NoSuchBucket", 404))
 
         def logic(event):
@@ -240,7 +240,7 @@ class DispatchConfigErrorTest(PatchCase):
         self.assertEqual(response["statusCode"], 500)
         self.assertEqual(log["error_code"], const.LOG_CODE_S3_CONFIG_ERROR)
         self.assertEqual(log[const.METRIC_S3_CONFIG_ERROR], 1)
-        self.assertNotIn("{{SECRET_bucket_name}}", json.dumps(log))
+        self.assertNotIn("test-bucket", json.dumps(log))
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ def _access_token(event: Mapping[str, Any]) -> str:
 
 
 def _cognito_error_code(exc: Exception) -> str:
-    error = getattr(exc, "res" + "ponse", {}) or {}
+    error = getattr(exc, "response", {}) or {}
     return str((error.get("Error") or {}).get("Code") or "")
 
 

@@ -76,6 +76,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if not allowed:
         return _rate_limited_response(event, now, "token", token_count)
 
+    if not common.account_readable(owner_uuid):
+        raise common.ApiError(404, "PUBLIC_NOTE_NOT_FOUND")
+
     pointer = common.get_note_map(owner_uuid, note_id)
     if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
         raise common.ApiError(404, "PUBLIC_NOTE_NOT_FOUND")

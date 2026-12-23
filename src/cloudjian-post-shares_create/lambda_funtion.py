@@ -68,7 +68,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 raise common.job_running_error(conflict)
 
         grantee_row = common.registry_row(grantee_uuid)
-        if not grantee_row:
+        if not grantee_row or grantee_row.get("status") == const.USER_STATUS_DELETING:
             raise common.ApiError(400, "USER_NOT_FOUND")
         if grantee_row.get("status") != const.USER_STATUS_ACTIVE:
             raise common.ApiError(400, "USER_DISABLED")

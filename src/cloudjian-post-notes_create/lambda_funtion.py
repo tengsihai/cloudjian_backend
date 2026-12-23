@@ -19,6 +19,8 @@ def _resolve_owner(caller_uuid: str, category_path: str, share_id: str | None) -
         record = common.get_share_record(owner_uuid, share_id)
         if not isinstance(record, dict) or record.get("status") != const.TARGET_ACTIVE:
             raise common.ApiError(403, "NOTE_FORBIDDEN")
+        if not common.account_readable(owner_uuid):
+            raise common.ApiError(403, "NOTE_FORBIDDEN")
         root = str(record.get("target_dir") or "")
         if (
             record.get("grantee_uuid") != caller_uuid

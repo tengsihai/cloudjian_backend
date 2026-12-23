@@ -41,6 +41,8 @@ def _can_read_file(caller_uuid: str, owner_uuid: str, file_id: str) -> bool:
         return False
     if caller_uuid == owner_uuid:
         return True
+    if not common.account_readable(owner_uuid):
+        return False
     has_share = any(
         record.get("owner_uuid") == owner_uuid and record.get("status") == const.TARGET_ACTIVE
         for record in common.find_incoming_shares(caller_uuid)

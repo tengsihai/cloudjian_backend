@@ -28,7 +28,10 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
 
     pointer_category = str(pointer.get("category_path") or "")
-    detail = common.share_access_detail(caller_uuid, owner_uuid, note_id, pointer_category)
+    readable_cache: dict[str, bool] = {}
+    if caller_uuid != owner_uuid and not common.account_readable(owner_uuid, readable_cache):
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    detail = common.share_access_detail(caller_uuid, owner_uuid, note_id, pointer_category, cache=readable_cache)
     level = detail["level"]
     if level is None:
         raise common.ApiError(403, "SHARE_REVOKED" if detail["revoked"] else "SHARE_FORBIDDEN")
@@ -39,14 +42,17 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     _pointer, frontmatter, body, _text, etag = note
 
     category_path = frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path")
-    registry = common.read_registry() or []
-    names = {str(row.get("user_uuid")): row.get("username") for row in registry}
-    owner_name = names.get(owner_uuid)
     updated_by = frontmatter.get("updated_by")
     updated_by = str(updated_by) if isinstance(updated_by, str) and updated_by else None
     contributor_ids = [str(uid) for uid in (frontmatter.get("contributors") or []) if isinstance(uid, str)]
     if not contributor_ids:
         contributor_ids = [owner_uuid] + ([updated_by] if updated_by and updated_by != owner_uuid else [])
+    names: dict[str, str | None] = {}
+    for uid in [owner_uuid, *([updated_by] if updated_by else []), *contributor_ids]:
+        if uid and uid not in names:
+            row = common.registry_row(uid)
+            names[uid] = row.get("username") if row else None
+    owner_name = names.get(owner_uuid)
     share_link = None
     if level == "owner":
         token = frontmatter.get("public_token")

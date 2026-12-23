@@ -1985,6 +1985,8 @@ def _retry_or_fail(
     is_s3_config = isinstance(exc, common.S3ConfigError)
     failure_reason = "s3_config_error" if is_s3_config else type(exc).__name__
     config_metrics = {const.METRIC_S3_CONFIG_ERROR: 1} if is_s3_config else None
+    failed_metrics = dict(config_metrics or {})
+    failed_metrics[const.METRIC_JOB_FAILED] = 1
     if attempts <= MAX_RUN_RETRIES:
         updated = common.update_job_fields(job, {"attempts": attempts})
         if updated is None:
@@ -2055,7 +2057,7 @@ def _retry_or_fail(
         user_uuid=owner,
         job_id=job_id,
         extra=extra,
-        metrics=config_metrics,
+        metrics=failed_metrics,
     )
     return {"ok": False}
 
@@ -2153,6 +2155,7 @@ def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
             user_uuid=owner,
             job_id=job_id,
             extra={"job_type": job_type or None, "reason": "unknown_job_type"},
+            metrics={const.METRIC_JOB_FAILED: 1},
         )
         return {"ok": False}
 

@@ -864,6 +864,11 @@ def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
         "failed": const.LOG_CODE_S3_CONFIG_ERROR if s3_config_error else const.LOG_CODE_MAINTENANCE_FAILED,
     }[status]
     level = {"done": "INFO", "partial": "WARN", "failed": "ERROR"}[status]
+    metrics: dict[str, int] = {}
+    if s3_config_error:
+        metrics[const.METRIC_S3_CONFIG_ERROR] = 1
+    if status == "failed":
+        metrics[const.METRIC_MAINTENANCE_FAILED] = 1
     common.log_event(
         "EVENT maintenance",
         status=status,
@@ -872,6 +877,6 @@ def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
         error_code=error_code,
         elapsed_ms=_elapsed_ms(started),
         extra={"task": task, "schedule": schedule, **summary},
-        metrics={const.METRIC_S3_CONFIG_ERROR: 1} if s3_config_error else None,
+        metrics=metrics or None,
     )
     return {"ok": status != "failed", "task": task, "status": status, "summary": summary}

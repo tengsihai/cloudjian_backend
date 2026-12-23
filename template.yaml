@@ -12,6 +12,9 @@ Parameters:
   MaintenanceRoleArn:
     Type: String
     Description: 维护函数专用角色，取 SSM /cloudjian/maintenance-role-arn
+  PdfRenderRoleArn:
+    Type: String
+    Description: PDF 渲染函数专用最小权限角色，取 SSM /cloudjian/pdf-render-role-arn
   DataBucket:
     Type: String
     Description: 数据桶，取 SSM /cloudjian/bucket
@@ -27,6 +30,9 @@ Parameters:
   ApiId:
     Type: String
     Description: 已有 HTTP API ID，取 SSM /cloudjian/api-id
+  ApiStage:
+    Type: String
+    Description: HTTP API Stage 名（调用权限 SourceArn 收窄用），取 SSM /cloudjian/api-stage
   JwtAuthorizerId:
     Type: String
     Description: JWT 授权器 ID，取 SSM /cloudjian/jwt-authorizer-id
@@ -61,6 +67,14 @@ Parameters:
   PdfRenderFunction:
     Type: String
     Default: cloudjian-pdf-render-api
+  WorkerReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: 任务/渲染/维护函数的保留并发；0 = 不设置（账号并发配额需 >= 10 + 4×N）
+
+Conditions:
+  HasWorkerReservedConcurrency: !Not [!Equals [!Ref WorkerReservedConcurrency, 0]]
 
 Globals:
   Function:
@@ -172,7 +186,7 @@ Resources:
       FunctionName: !Ref NotesListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/notes"
 
   NotesCreate:
     Type: AWS::Serverless::Function
@@ -225,7 +239,7 @@ Resources:
       FunctionName: !Ref NotesCreateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/notes"
 
   NotesGet:
     Type: AWS::Serverless::Function
@@ -278,7 +292,7 @@ Resources:
       FunctionName: !Ref NotesGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/notes/*"
 
   NotesSave:
     Type: AWS::Serverless::Function
@@ -331,7 +345,7 @@ Resources:
       FunctionName: !Ref NotesSaveAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/PUT/notes/*"
 
   NotesDelete:
     Type: AWS::Serverless::Function
@@ -384,7 +398,7 @@ Resources:
       FunctionName: !Ref NotesDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/DELETE/notes/*"
 
   NotesMove:
     Type: AWS::Serverless::Function
@@ -437,7 +451,7 @@ Resources:
       FunctionName: !Ref NotesMoveAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/notes/*/move"
 
   NotesCopy:
     Type: AWS::Serverless::Function
@@ -490,7 +504,7 @@ Resources:
       FunctionName: !Ref NotesCopyAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/notes/*/copy"
 
   TrashList:
     Type: AWS::Serverless::Function
@@ -543,7 +557,7 @@ Resources:
       FunctionName: !Ref TrashListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/trash"
 
   TrashPurge:
     Type: AWS::Serverless::Function
@@ -596,7 +610,7 @@ Resources:
       FunctionName: !Ref TrashPurgeAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/trash/purge"
 
   NotesPublicLink:
     Type: AWS::Serverless::Function
@@ -649,7 +663,7 @@ Resources:
       FunctionName: !Ref NotesPublicLinkAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/notes/*/public-link"
 
   PublicNoteGet:
     Type: AWS::Serverless::Function
@@ -701,7 +715,7 @@ Resources:
       FunctionName: !Ref PublicNoteGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/public/notes/*"
 
   VersionsList:
     Type: AWS::Serverless::Function
@@ -754,7 +768,7 @@ Resources:
       FunctionName: !Ref VersionsListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/notes/*/versions"
 
   VersionsGet:
     Type: AWS::Serverless::Function
@@ -807,7 +821,7 @@ Resources:
       FunctionName: !Ref VersionsGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/notes/*/versions/*"
 
   VersionsRestore:
     Type: AWS::Serverless::Function
@@ -860,7 +874,7 @@ Resources:
       FunctionName: !Ref VersionsRestoreAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/notes/*/versions/*/restore"
 
   VersionsDelete:
     Type: AWS::Serverless::Function
@@ -913,7 +927,7 @@ Resources:
       FunctionName: !Ref VersionsDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/DELETE/notes/*/versions/*"
 
   SearchQuery:
     Type: AWS::Serverless::Function
@@ -966,7 +980,7 @@ Resources:
       FunctionName: !Ref SearchQueryAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/search"
 
   Graph:
     Type: AWS::Serverless::Function
@@ -1019,7 +1033,7 @@ Resources:
       FunctionName: !Ref GraphAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/graph"
 
   DirsList:
     Type: AWS::Serverless::Function
@@ -1072,7 +1086,7 @@ Resources:
       FunctionName: !Ref DirsListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/dirs"
 
   DirsCreate:
     Type: AWS::Serverless::Function
@@ -1125,7 +1139,7 @@ Resources:
       FunctionName: !Ref DirsCreateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/dirs"
 
   DirsUpdate:
     Type: AWS::Serverless::Function
@@ -1178,7 +1192,7 @@ Resources:
       FunctionName: !Ref DirsUpdateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/PATCH/dirs"
 
   DirsDelete:
     Type: AWS::Serverless::Function
@@ -1231,7 +1245,7 @@ Resources:
       FunctionName: !Ref DirsDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/DELETE/dirs"
 
   DirsMove:
     Type: AWS::Serverless::Function
@@ -1284,7 +1298,7 @@ Resources:
       FunctionName: !Ref DirsMoveAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/dirs/move"
 
   DirsRestore:
     Type: AWS::Serverless::Function
@@ -1337,7 +1351,7 @@ Resources:
       FunctionName: !Ref DirsRestoreAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/dirs/restore"
 
   ShareCandidates:
     Type: AWS::Serverless::Function
@@ -1390,7 +1404,7 @@ Resources:
       FunctionName: !Ref ShareCandidatesAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/share-candidates"
 
   SharesList:
     Type: AWS::Serverless::Function
@@ -1443,7 +1457,7 @@ Resources:
       FunctionName: !Ref SharesListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/shares"
 
   SharesCreate:
     Type: AWS::Serverless::Function
@@ -1496,7 +1510,7 @@ Resources:
       FunctionName: !Ref SharesCreateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/shares"
 
   SharesRevoke:
     Type: AWS::Serverless::Function
@@ -1549,7 +1563,7 @@ Resources:
       FunctionName: !Ref SharesRevokeAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/DELETE/shares/*"
 
   AssetsPresign:
     Type: AWS::Serverless::Function
@@ -1602,7 +1616,7 @@ Resources:
       FunctionName: !Ref AssetsPresignAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/assets/presign"
 
   AssetsRegister:
     Type: AWS::Serverless::Function
@@ -1655,7 +1669,7 @@ Resources:
       FunctionName: !Ref AssetsRegisterAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/assets/register"
 
   AssetsUrl:
     Type: AWS::Serverless::Function
@@ -1708,7 +1722,7 @@ Resources:
       FunctionName: !Ref AssetsUrlAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/assets/*/url"
 
   AssetsBatchUrl:
     Type: AWS::Serverless::Function
@@ -1761,7 +1775,7 @@ Resources:
       FunctionName: !Ref AssetsBatchUrlAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/assets/urls"
 
   AssetsList:
     Type: AWS::Serverless::Function
@@ -1814,7 +1828,7 @@ Resources:
       FunctionName: !Ref AssetsListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/assets"
 
   AssetsDelete:
     Type: AWS::Serverless::Function
@@ -1867,7 +1881,7 @@ Resources:
       FunctionName: !Ref AssetsDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/DELETE/assets/*"
 
   FilesPresign:
     Type: AWS::Serverless::Function
@@ -1920,7 +1934,7 @@ Resources:
       FunctionName: !Ref FilesPresignAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/files/presign"
 
   FilesRegister:
     Type: AWS::Serverless::Function
@@ -1973,7 +1987,7 @@ Resources:
       FunctionName: !Ref FilesRegisterAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/files/register"
 
   FilesList:
     Type: AWS::Serverless::Function
@@ -2026,7 +2040,7 @@ Resources:
       FunctionName: !Ref FilesListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/files"
 
   FilesUrl:
     Type: AWS::Serverless::Function
@@ -2079,7 +2093,7 @@ Resources:
       FunctionName: !Ref FilesUrlAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/files/*/url"
 
   FilesDelete:
     Type: AWS::Serverless::Function
@@ -2132,7 +2146,7 @@ Resources:
       FunctionName: !Ref FilesDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/DELETE/files/*"
 
   AdminUsersList:
     Type: AWS::Serverless::Function
@@ -2185,7 +2199,7 @@ Resources:
       FunctionName: !Ref AdminUsersListAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/admin/users"
 
   AdminUsersCreate:
     Type: AWS::Serverless::Function
@@ -2238,7 +2252,7 @@ Resources:
       FunctionName: !Ref AdminUsersCreateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/admin/users"
 
   AdminUsersUpdate:
     Type: AWS::Serverless::Function
@@ -2291,7 +2305,7 @@ Resources:
       FunctionName: !Ref AdminUsersUpdateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/PATCH/admin/users/*"
 
   AdminUsersDelete:
     Type: AWS::Serverless::Function
@@ -2344,7 +2358,7 @@ Resources:
       FunctionName: !Ref AdminUsersDeleteAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/DELETE/admin/users/*"
 
   AdminUsersReset:
     Type: AWS::Serverless::Function
@@ -2397,7 +2411,7 @@ Resources:
       FunctionName: !Ref AdminUsersResetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/admin/users/*/reset"
 
   AdminIndexRebuild:
     Type: AWS::Serverless::Function
@@ -2450,7 +2464,7 @@ Resources:
       FunctionName: !Ref AdminIndexRebuildAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/admin/index-rebuild"
 
   ExportsCreate:
     Type: AWS::Serverless::Function
@@ -2503,7 +2517,7 @@ Resources:
       FunctionName: !Ref ExportsCreateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/exports"
 
   ExportsGet:
     Type: AWS::Serverless::Function
@@ -2556,7 +2570,7 @@ Resources:
       FunctionName: !Ref ExportsGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/exports/*"
 
   JobsGet:
     Type: AWS::Serverless::Function
@@ -2609,7 +2623,7 @@ Resources:
       FunctionName: !Ref JobsGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/jobs/*"
 
   ProfileGet:
     Type: AWS::Serverless::Function
@@ -2662,7 +2676,7 @@ Resources:
       FunctionName: !Ref ProfileGetAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/profile"
 
   ProfileUpdate:
     Type: AWS::Serverless::Function
@@ -2715,7 +2729,7 @@ Resources:
       FunctionName: !Ref ProfileUpdateAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/PUT/profile"
 
   ProfilePassword:
     Type: AWS::Serverless::Function
@@ -2768,7 +2782,7 @@ Resources:
       FunctionName: !Ref ProfilePasswordAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/profile/password"
 
   ProfileAccessLogs:
     Type: AWS::Serverless::Function
@@ -2821,7 +2835,7 @@ Resources:
       FunctionName: !Ref ProfileAccessLogsAlias
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/profile/access-logs"
 
   JobsRun:
     Type: AWS::Serverless::Function
@@ -2831,6 +2845,10 @@ Resources:
       Role: !Ref LambdaRoleArn
       MemorySize: 1024
       Timeout: 900
+      ReservedConcurrentExecutions: !If
+        - HasWorkerReservedConcurrency
+        - !Ref WorkerReservedConcurrency
+        - !Ref AWS::NoValue
 
   JobsRunLogGroup:
     Type: AWS::Logs::LogGroup
@@ -2859,6 +2877,10 @@ Resources:
       Role: !Ref MaintenanceRoleArn
       MemorySize: 1024
       Timeout: 900
+      ReservedConcurrentExecutions: !If
+        - HasWorkerReservedConcurrency
+        - !Ref WorkerReservedConcurrency
+        - !Ref AWS::NoValue
 
   MaintenanceLogGroup:
     Type: AWS::Logs::LogGroup
@@ -2887,6 +2909,10 @@ Resources:
       Role: !Ref LambdaRoleArn
       MemorySize: 2048
       Timeout: 60
+      ReservedConcurrentExecutions: !If
+        - HasWorkerReservedConcurrency
+        - !Ref WorkerReservedConcurrency
+        - !Ref AWS::NoValue
 
   ExportPdfRunLogGroup:
     Type: AWS::Logs::LogGroup
@@ -2914,7 +2940,7 @@ Resources:
     Properties:
       FunctionName: cloudjian-pdf-render-api
       CodeUri: src/cloudjian-pdf-render/
-      Role: !Ref LambdaRoleArn
+      Role: !Ref PdfRenderRoleArn
       Runtime: nodejs24.x
       Handler: index.handler
       Layers:
@@ -2923,6 +2949,10 @@ Resources:
       Timeout: 60
       EphemeralStorage:
         Size: 1024
+      ReservedConcurrentExecutions: !If
+        - HasWorkerReservedConcurrency
+        - !Ref WorkerReservedConcurrency
+        - !Ref AWS::NoValue
 
   PdfRenderLogGroup:
     Type: AWS::Logs::LogGroup

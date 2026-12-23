@@ -85,6 +85,8 @@ jobs:
             JWT_AUTHORIZER_ID="$(get /cloudjian/jwt-authorizer-id)"
             LAMBDA_ROLE_ARN="$(get /cloudjian/lambda-exec-role-arn)"
             MAINTENANCE_ROLE_ARN="$(get /cloudjian/maintenance-role-arn)"
+            PDF_RENDER_ROLE_ARN="$(get /cloudjian/pdf-render-role-arn)"
+            API_STAGE="$(get /cloudjian/api-stage)"
             LAMBDA_ALIAS="$(get /cloudjian/lambda-alias)"
             NOTES_TABLE="$(get /cloudjian/dynamodb-notes-table)"
             DIRS_TABLE="$(get /cloudjian/dynamodb-dirs-table)"
@@ -100,6 +102,8 @@ jobs:
             echo "JWT_AUTHORIZER_ID=${JWT_AUTHORIZER_ID}"
             echo "LAMBDA_ROLE_ARN=${LAMBDA_ROLE_ARN}"
             echo "MAINTENANCE_ROLE_ARN=${MAINTENANCE_ROLE_ARN}"
+            echo "PDF_RENDER_ROLE_ARN=${PDF_RENDER_ROLE_ARN}"
+            echo "API_STAGE=${API_STAGE}"
             echo "LAMBDA_ALIAS=${LAMBDA_ALIAS}"
             echo "NOTES_TABLE=${NOTES_TABLE}"
             echo "DIRS_TABLE=${DIRS_TABLE}"
@@ -118,7 +122,10 @@ jobs:
         run: sam build
 
       - name: SAM deploy
+        env:
+          WORKER_RESERVED_CONCURRENCY: ${{ vars.WORKER_RESERVED_CONCURRENCY }}
         run: |
+          RESERVED="${WORKER_RESERVED_CONCURRENCY:-0}"
           sam deploy \
             --stack-name "${STACK_NAME}" \
             --region "${AWS_REGION}" \
@@ -130,11 +137,13 @@ jobs:
             --parameter-overrides \
               "LambdaRoleArn=${LAMBDA_ROLE_ARN}" \
               "MaintenanceRoleArn=${MAINTENANCE_ROLE_ARN}" \
+              "PdfRenderRoleArn=${PDF_RENDER_ROLE_ARN}" \
               "DataBucket=${BUCKET}" \
               "CdnDomain=${CDN_DOMAIN}" \
               "UserPoolId=${USER_POOL_ID}" \
               "ClientId=${CLIENT_ID}" \
               "ApiId=${API_ID}" \
+              "ApiStage=${API_STAGE}" \
               "JwtAuthorizerId=${JWT_AUTHORIZER_ID}" \
               "LambdaAlias=${LAMBDA_ALIAS}" \
               "NotesTable=${NOTES_TABLE}" \
@@ -142,6 +151,7 @@ jobs:
               "SharesTable=${SHARES_TABLE}" \
               "JobsTable=${JOBS_TABLE}" \
               "UsersTable=${USERS_TABLE}" \
+              "WorkerReservedConcurrency=${RESERVED}" \
               "CodeVersion=${GITHUB_SHA}"
 
       # 发布后校验：函数存在、别名指向具体版本、日志保留 30 天。

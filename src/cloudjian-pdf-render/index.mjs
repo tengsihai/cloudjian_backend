@@ -13,11 +13,47 @@ import puppeteer from 'puppeteer-core';
 
 const BUCKET = process.env.DATA_BUCKET;
 const REGION = process.env.AWS_REGION || 'ap-northeast-1';
+const CDN_DOMAIN = process.env.CDN_DOMAIN || '';
+const CDN_HOST = (() => {
+  const raw = CDN_DOMAIN.trim();
+  if (!raw) return '';
+  try {
+    return new URL(raw.includes('://') ? raw : `https://${raw}`).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+})();
 const s3 = new S3Client({ region: REGION });
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const WAIT_BUDGET_MS = 15000;
 let coldStart = true;
+
+// 渲染页只允许读取：本次临时 HTML、/opt 层内脚本/样式/字体、CDN 公开图片。
+// 其余请求（外网、内网、其它 file:// 路径、非公开资源）一律中止，作为渲染侧最后一道出站边界。
+function requestAllowed(rawUrl, htmlPath) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'data:' || parsed.protocol === 'about:') return true;
+  if (parsed.protocol === 'file:') {
+    let pathname;
+    try {
+      pathname = decodeURIComponent(parsed.pathname);
+    } catch {
+      return false;
+    }
+    return pathname === htmlPath || pathname.startsWith('/opt/');
+  }
+  if (parsed.protocol === 'https:') {
+    if (!CDN_HOST || parsed.hostname.toLowerCase() !== CDN_HOST) return false;
+    return /^\/users\/[^/]+\/assets\/public\//.test(parsed.pathname);
+  }
+  return false;
+}
 
 function invalidInput(message) {
   const error = new Error(message);
@@ -82,6 +118,7 @@ export const handler = async (event, context) => {
   let errorCode = null;
   let reason;
   let configError = false;
+  let blockedRequests = 0;
   try {
     const ownerUuid = event?.owner_uuid;
     const htmlKey = event?.html_key;
@@ -117,6 +154,15 @@ export const handler = async (event, context) => {
 
     try {
       const page = await browser.newPage();
+      await page.setRequestInterception(true);
+      page.on('request', (request) => {
+        if (requestAllowed(request.url(), tmpHtml)) {
+          request.continue().catch(() => undefined);
+        } else {
+          blockedRequests += 1;
+          request.abort('blockedbyclient').catch(() => undefined);
+        }
+      });
       const waitStarted = Date.now();
       try {
         await page.goto(`file://${tmpHtml}`, { waitUntil: 'domcontentloaded', timeout: 8000 });
@@ -178,15 +224,26 @@ export const handler = async (event, context) => {
     if (reason) {
       line.reason = reason;
     }
+    if (blockedRequests > 0) {
+      line.blocked_requests = blockedRequests;
+    }
+    const metricDefs = [];
     if (configError) {
       line.S3ConfigError = 1;
+      metricDefs.push({ Name: 'S3ConfigError', Unit: 'Count' });
+    }
+    if (status === 'failed') {
+      line.PdfRenderFailed = 1;
+      metricDefs.push({ Name: 'PdfRenderFailed', Unit: 'Count' });
+    }
+    if (metricDefs.length > 0) {
       line._aws = {
         Timestamp: Date.now(),
         CloudWatchMetrics: [
           {
             Namespace: 'cloudjian',
             Dimensions: [[]],
-            Metrics: [{ Name: 'S3ConfigError', Unit: 'Count' }],
+            Metrics: metricDefs,
           },
         ],
       };

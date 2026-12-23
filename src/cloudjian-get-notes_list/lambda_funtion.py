@@ -3,24 +3,45 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Mapping
 
 from cloudjian_common import common, const
 
+SNIPPET_WORKERS = 8
 
-def _excerpt(owner_uuid: str, note_id: str) -> str:
-    """取正文开头作为卡片摘要：折叠空白，最多 160 字。"""
-    note = common.get_note(owner_uuid, note_id)
-    if note is None:
+
+def _excerpt(note_key: str) -> str:
+    """按索引行 key 直接读正文生成摘要：不逐条回查 DynamoDB，折叠空白，最多 160 字。"""
+    if not note_key:
         return ""
-    body = note[2] or ""
-    text = re.sub(r"```[\s\S]*?```", " ", body)
+    obj = common.get_object(note_key, missing_ok=True)
+    if obj is None:
+        return ""
+    try:
+        _frontmatter, body = common.document_from_bytes(obj["body"])
+    except common.ApiError:
+        # 单篇正文损坏不拖垮整页列表，该条摘要留空
+        return ""
+    text = re.sub(r"```[\s\S]*?```", " ", body or "")
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"^\s*#{1,6}\s+", "", text, flags=re.MULTILINE)
     text = re.sub(r"^\s*(?:[-*+]\s+|\d+\.\s+)", "", text, flags=re.MULTILINE)
     text = re.sub(r"[*_~`>]", "", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text[:160]
+
+
+def _excerpts(page_rows: list[dict[str, Any]]) -> list[str]:
+    """并发生成整页摘要；每篇只读 S3 正文，避免逐条回查 DynamoDB。"""
+    if not page_rows:
+        return []
+    keys = [str(row.get("key") or "") for row in page_rows]
+    # 在主线程先初始化共享 S3 客户端，避免工作线程并发创建
+    common.s3()
+    workers = min(SNIPPET_WORKERS, len(keys))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="snippet") as pool:
+        return list(pool.map(_excerpt, keys))
 
 
 def _active_incoming_shares(caller_uuid: str) -> list[dict[str, Any]]:
@@ -238,8 +259,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             page_rows = rows[start : start + page_size]
             has_more = total > page * page_size
 
+    snippets = _excerpts(page_rows) if include_snippet else []
     items = []
-    for row in page_rows:
+    for index, row in enumerate(page_rows):
         note_id = str(row.get("note_id") or "")
         row_category = str(row.get("category_path") or "")
         own_share = note_id in note_share_ids or any(
@@ -262,7 +284,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             "level": row.get("_level"),
         }
         if include_snippet:
-            item["snippet"] = _excerpt(str(row.get("_owner_uuid") or caller_uuid), note_id)
+            item["snippet"] = snippets[index]
         items.append(item)
 
     common.attach_log(

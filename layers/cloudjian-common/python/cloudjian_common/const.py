@@ -255,8 +255,12 @@ LOG_CODE_S3_CONFIG_ERROR = "S3_CONFIG_ERROR"
 
 # 映射：code -> (http status, default message)
 # 文案逐字来自 04-接口文档；同一码在不同路由文案不同时，调用处显式传 message。
+# 修改或新增文案时需同步 cloudjian_frontend 的 i18n 字典与
+# src/lib/__tests__/backendErrorMessages.ts 快照（前端 i18n 完整性测试会校验）。
 ERRORS: dict[str, tuple[int, str]] = {
     # 认证
+    # 两条 401 文案还被前端精确匹配以识别账号状态变更（响应不下发 error_code，见 04-接口文档），
+    # 修改时需同步 cloudjian_frontend/src/lib/errors.ts 的 AUTH_SESSION_STALE_MESSAGE。
     "AUTH_WRONG_TOKEN_TYPE": (401, "会话无效或已过期，请重新登录"),
     "AUTH_TOKEN_STALE": (401, "会话无效或已过期，请重新登录"),
     "ACCOUNT_DISABLED": (403, "账号已禁用"),

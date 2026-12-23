@@ -106,6 +106,17 @@ class IpRegionTest(unittest.TestCase):
         self.assertEqual(common.region_of_ip("192.0.2.1"), "中国 · 北京")
         self.assertEqual(common.region_of_ip("100.64.0.1"), "中国 · 深圳")
 
+    def test_access_log_path_never_calls_public_lookup_and_keeps_backfilled_region(self):
+        self._looked_up.clear()
+        entry = common._access_log_entry({"headers": {}}, 1000, "8.8.8.8")
+        self.assertEqual(entry["location"], "未知地区")
+        self.assertEqual(self._looked_up, [])
+        logs = [{"ip": "8.8.8.8", "location": "日本 · 东京", "accessed_at": 1, "app": "Web", "log_id": "x"}]
+        common._upsert_access_log(logs, {"headers": {}}, 2000, "8.8.8.8")
+        self.assertEqual(logs[0]["location"], "日本 · 东京")
+        self.assertEqual(self._looked_up, [])
+        self.assertEqual(common._access_log_entry({"headers": {}}, 3000, "203.0.113.10")["location"], "日本 · 东京")
+
 
 if __name__ == "__main__":
     unittest.main()

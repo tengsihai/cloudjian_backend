@@ -909,16 +909,28 @@ def revoke_publink(owner_uuid: str, token: str, now: int | None = None) -> None:
         except Exception as exc:  # noqa: BLE001 - 派生索引清理失败由维护对账收敛
             record_soft_log(publink_by_note_clear_failed=type(exc).__name__)
     owner_key = publish_owner_key(owner_uuid)
-    owner_doc, _etag = get_json(owner_key, missing_ok=True)
-    if isinstance(owner_doc, dict):
+    for _attempt in range(3):
+        owner_doc, owner_etag = get_json(owner_key, missing_ok=True)
+        if not isinstance(owner_doc, dict):
+            return
         changed = False
         for entry in owner_doc.get("tokens") or []:
             if isinstance(entry, dict) and entry.get("token") == token:
                 entry["status"] = const.PUBLINK_STATUS_REVOKED
                 changed = True
-        if changed:
-            owner_doc["updated_at"] = now
-            put_json(owner_key, owner_doc)
+        if not changed:
+            return
+        owner_doc["updated_at"] = now
+        try:
+            # 派生 owner 索引有多个写方（创建/撤销/失败回滚），必须条件写 + 冲突重试，避免丢失并发更新。
+            if owner_etag:
+                put_json(owner_key, owner_doc, if_match=owner_etag)
+            else:
+                put_json(owner_key, owner_doc, if_none_match=True)
+            return
+        except S3Conflict:
+            if _attempt == 2:
+                raise
 
 
 def export_single_key(user_uuid: str, note_id: str, ts: str) -> str:
@@ -1676,20 +1688,29 @@ def _lookup_public_region(ip: str) -> str:
     return location
 
 
-def region_of_ip(ip: str | None) -> str:
-    """IP 归属地：本机/内网即时判断，公开 IP 调 ipwho.is 查询。
-
-    结果只作展示，不能用于安全判定；查询失败返回「未知地区」。
-    """
-    value = str(ip or "").strip()
-    if not value:
-        return "未知地区"
+def _local_region_of_ip(value: str) -> str:
+    """仅本地可判定的归属地（规则段 / 本机 / 内网）；公开 IP 返回「未知地区」，不发起外网请求。"""
     for prefix, region in _IP_REGION_RULES:
         if value.startswith(prefix):
             return region
     local_kind = _local_ip_kind(value)
     if local_kind:
         return local_kind
+    return "未知地区"
+
+
+def region_of_ip(ip: str | None) -> str:
+    """IP 归属地：本机/内网即时判断，公开 IP 调 ipwho.is 查询。
+
+    结果只作展示，不能用于安全判定；查询失败返回「未知地区」。
+    仅用于后台异步回填/显式查询；请求鉴权与访问记录路径使用本地判定，不阻塞请求。
+    """
+    value = str(ip or "").strip()
+    if not value:
+        return "未知地区"
+    local = _local_region_of_ip(value)
+    if local != "未知地区":
+        return local
     return _lookup_public_region(value)
 
 
@@ -1711,8 +1732,19 @@ def _access_log_entry(event: Mapping[str, Any], iat_ms: int, ip: str | None) -> 
         "app": client_app(event),
         "accessed_at": int(iat_ms),
         "ip": ip,
-        "location": region_of_ip(ip),
+        "location": _local_region_of_ip(str(ip or "").strip()),
     }
+
+
+def _access_log_location(ip: str | None, previous: Any = None) -> str:
+    """请求路径只做本地归属地判定；已有回填结果不被「未知地区」覆盖。"""
+    local = _local_region_of_ip(str(ip or "").strip())
+    if local != "未知地区":
+        return local
+    previous_text = str(previous or "").strip()
+    if previous_text and previous_text != "未知地区":
+        return previous_text
+    return "未知地区"
 
 
 def _upsert_access_log(
@@ -1725,7 +1757,7 @@ def _upsert_access_log(
                 updated = dict(entry)
                 updated["app"] = client_app(event)
                 updated["accessed_at"] = int(iat_ms)
-                updated["location"] = region_of_ip(ip)
+                updated["location"] = _access_log_location(ip, entry.get("location"))
                 logs.pop(index)
                 logs.insert(0, updated)
                 return
@@ -1756,7 +1788,7 @@ def record_last_login(event: Mapping[str, Any], user_uuid: str, iat_ms: int, ip:
                 new_ip = ip
                 if logs and int(logs[0].get("accessed_at") or 0) == iat_ms:
                     logs[0]["ip"] = ip
-                    logs[0]["location"] = region_of_ip(ip)
+                    logs[0]["location"] = _access_log_location(ip, logs[0].get("location"))
                 else:
                     _upsert_access_log(logs, event, iat_ms, ip)
             else:
@@ -2336,6 +2368,15 @@ def list_dir_meta_paths(owner_uuid: str, category_path: str = "") -> dict[str, i
         for meta in ddbx.query_child_dirs(owner_uuid, category_path)
         if meta.get("path")
     }
+
+
+def list_all_dir_paths(owner_uuid: str) -> list[str]:
+    """一次查询返回 owner 全部 active 目录路径（用于 has_children / 共享根一次聚合，避免 N+1）。"""
+    return [
+        str(meta.get("path") or "")
+        for meta in ddbx.query_all_active_dir_metas(owner_uuid)
+        if meta.get("path")
+    ]
 
 
 def write_dir_meta(

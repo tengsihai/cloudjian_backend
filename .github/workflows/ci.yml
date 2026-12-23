@@ -67,6 +67,9 @@ jobs:
       - name: Parquet 回归（真实 pyarrow）
         run: PYTHONPATH="${PWD}/layers/cloudjian-lib/build/python" python -m unittest discover -s tests -p 'test_p3_20_pyarrow_upgrade.py' -v
 
+      - name: PDF 清洗回归（真实 bleach/markdown）
+        run: PYTHONPATH="${PWD}/layers/cloudjian-lib/build/python" python -m unittest discover -s tests -p 'test_pdf_render_real_sanitization.py' -v
+
       - name: SAM 模板校验
         run: sam validate --lint --region ap-northeast-1
 

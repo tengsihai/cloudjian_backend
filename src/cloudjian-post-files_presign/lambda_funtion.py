@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from cloudjian_common import common, const
+from cloudjian_common import common, const, ddb_domains as ddbx
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -28,18 +28,24 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if size > const.MAX_FILE_BYTES:
         raise common.ApiError(413, "FILE_TOO_LARGE")
 
+    if not common.file_quota_ok(ddbx.query_file_items(user_uuid), size):
+        raise common.ApiError(400, "FILE_QUOTA_EXCEEDED")
+
     file_id = common.new_ulid()
     key = common.file_key(user_uuid, file_id, filename)
-    upload_url = common.presign_put(key, content_type, const.FILE_PRESIGN_SEC)
+    try:
+        presigned = common.presign_post(key, content_type, size, const.FILE_PRESIGN_SEC)
+    except Exception as exc:  # noqa: BLE001
+        raise common.ApiError(500, "INTERNAL_ERROR") from exc
     now = common.now_ms()
     common.attach_log(event, file_id_tail=file_id[-5:], size=size, content_type=content_type)
     return common.ok(
         {
             "file_id": file_id,
             "key": key,
-            "upload_url": upload_url,
-            "method": "PUT",
-            "headers": {"Content-Type": content_type},
+            "upload_url": presigned["upload_url"],
+            "method": "POST",
+            "fields": presigned["fields"],
             "expires_in": const.FILE_PRESIGN_SEC,
             "expires_at": now + const.FILE_PRESIGN_SEC * 1000,
         }

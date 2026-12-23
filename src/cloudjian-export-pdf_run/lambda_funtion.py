@@ -50,6 +50,24 @@ def _log(
     )
 
 
+def _refund_pdf_quotas(owner_uuid: str, job: Mapping[str, Any]) -> None:
+    """任务落 failed 后按创建时记录的窗口退还频率/日配额；冲突（未落终态）不退还。"""
+
+    scope = job.get("scope") if isinstance(job.get("scope"), Mapping) else {}
+    reservation = scope.get("reservation") if isinstance(scope.get("reservation"), Mapping) else {}
+    quota_now = reservation.get("quota_now")
+    if isinstance(quota_now, bool) or not isinstance(quota_now, int):
+        return
+    for bucket, window_sec in (
+        (f"export_pdf_rate:{owner_uuid}", const.EXPORT_PDF_RATE_WINDOW_SEC),
+        (f"export_pdf_daily:{owner_uuid}", const.EXPORT_PDF_DAILY_WINDOW_SEC),
+    ):
+        try:
+            common.refund_rate_limit(bucket, window_sec, now=quota_now)
+        except Exception as exc:  # noqa: BLE001 - 退还失败由窗口 TTL 自然过期
+            common.record_soft_log(export_quota_refund_failed=type(exc).__name__)
+
+
 def _fail(
     owner_uuid: str,
     job: Mapping[str, Any],
@@ -85,6 +103,7 @@ def _fail(
             reason="job_conflict",
         )
         return False
+    _refund_pdf_quotas(owner_uuid, job)
     failed_metrics = dict(metrics or {})
     failed_metrics[const.METRIC_EXPORT_PDF_FAILED] = 1
     common.log_event(

@@ -63,7 +63,17 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         "storage_key": key,
         "created_at": common.now_ms(),
     }
-    ddbx.put_file_item(user_uuid, meta)
+    with common.rebuild_write_guard(user_uuid):
+        existing = ddbx.get_file_item(file_id)
+        if existing is not None:
+            if existing.get("owner_uuid") != user_uuid:
+                raise common.ApiError(409, "FILE_ALREADY_REGISTERED")
+            if existing.get("storage_key") == key and int(existing.get("size") or 0) == size:
+                return common.ok(common.file_view(existing))
+            raise common.ApiError(409, "FILE_ALREADY_REGISTERED")
+        if not common.file_quota_ok(ddbx.query_file_items(user_uuid), size):
+            raise common.ApiError(400, "FILE_QUOTA_EXCEEDED")
+        ddbx.put_file_item(user_uuid, meta)
     common.attach_log(event, file_id_tail=file_id[-5:], size=size, content_type=content_type)
     return common.ok(common.file_view(meta), status=201)
 

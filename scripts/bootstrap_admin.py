@@ -10,6 +10,11 @@
     python scripts/bootstrap_admin.py --username admin --password '指定的临时密码'
     python scripts/bootstrap_admin.py --username admin --credentials-file /secure/admin-credentials.txt
     python scripts/bootstrap_admin.py --username admin --show-credentials
+    python scripts/bootstrap_admin.py --username admin --reset-password
+
+接管既有 Cognito 用户时默认不重置其密码，凭据文件/终端输出会注明"密码为既有用户
+原密码，本文件未包含"；只有显式传入 --reset-password 才会把密码重置为本次指定的
+（或生成的）密码并写入凭据。
 
 密码不传则生成 16 位强随机密码；首次登录会在应用内强制改密（注册表
 `must_change_password=true`），不再走 Cognito NEW_PASSWORD_REQUIRED 挑战。
@@ -80,8 +85,19 @@ def _open_credentials_file(path: str | None) -> tuple[int, str]:
     return fd, resolved
 
 
-def _write_credentials(fd: int, username: str, password: str, user_uuid: str) -> None:
-    payload = f"username: {username}\npassword: {password}\nuser_uuid: {user_uuid}\n".encode("utf-8")
+def _write_credentials(
+    fd: int,
+    username: str,
+    password: str,
+    user_uuid: str,
+    password_applied: bool = True,
+) -> None:
+    password_line = (
+        f"password: {password}"
+        if password_applied
+        else "password: [既有用户原密码，本文件未包含；如需重置请使用 --reset-password]"
+    )
+    payload = f"username: {username}\n{password_line}\nuser_uuid: {user_uuid}\n".encode("utf-8")
     view = memoryview(payload)
     while view:
         written = os.write(fd, view)
@@ -95,6 +111,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--username", default="admin")
     parser.add_argument("--password", default=None)
+    parser.add_argument(
+        "--reset-password",
+        action="store_true",
+        help="接管既有 Cognito 用户时显式把密码重置为本次指定/生成的密码",
+    )
     output = parser.add_mutually_exclusive_group()
     output.add_argument(
         "--credentials-file",
@@ -165,13 +186,17 @@ def main() -> int:
             user = cognito.admin_get_user(UserPoolId=pool_id, Username=args.username)
 
         # 新建时把临时密码改为永久密码：强制改密由注册表驱动，不依赖 Cognito 挑战。
-        # 已存在的用户不动其密码，避免重复执行时覆盖管理员已改过的口令。
-        if created_new:
+        # 已存在的用户默认不动其密码，避免重复执行时覆盖管理员已改过的口令；
+        # 仅在显式 --reset-password 时重置。
+        password_applied = False
+        if created_new or args.reset_password:
             cognito.admin_set_user_password(
                 UserPoolId=pool_id, Username=args.username, Password=password, Permanent=True
             )
+            password_applied = True
 
-        attrs = {item["Name"]: item["Value"] for item in user.get("Attributes", [])}
+        user_attrs = user.get("Attributes") or user.get("UserAttributes") or []
+        attrs = {item["Name"]: item["Value"] for item in user_attrs}
         user_uuid = attrs.get("sub")
         if not user_uuid:
             print("Cognito 用户缺少 sub，无法继续。", file=sys.stderr)
@@ -219,16 +244,21 @@ def main() -> int:
             return 1
 
         if show_credentials:
-            print("admin 已创建")
-            print(f"username: {args.username}")
-            print(f"password: {password}")
+            if password_applied:
+                print("admin 已创建" if created_new else "admin 已接管（已重置密码）")
+                print(f"username: {args.username}")
+                print(f"password: {password}")
+            else:
+                print("admin 已接管（既有 Cognito 用户，未重置密码）")
+                print(f"username: {args.username}")
+                print("password: [既有用户原密码，本文件未包含；如需重置请使用 --reset-password]")
             print(f"user_uuid: {user_uuid}")
             print("首次登录会要求改密。")
             return 0
 
         assert credential_fd is not None and credential_path is not None
         try:
-            _write_credentials(credential_fd, args.username, password, user_uuid)
+            _write_credentials(credential_fd, args.username, password, user_uuid, password_applied=password_applied)
             os.close(credential_fd)
             credential_fd = None
         except OSError as exc:
@@ -238,7 +268,11 @@ def main() -> int:
             )
             return 1
         credential_committed = True
-        print("admin 已创建")
+        if password_applied:
+            print("admin 已创建" if created_new else "admin 已接管（已重置密码）")
+        else:
+            print("admin 已接管（既有 Cognito 用户，未重置密码）")
+            print("凭据文件未包含既有用户原密码；如需重置请使用 --reset-password 后重新执行。")
         print(f"初始凭据已写入（0600）：{credential_path}")
         print("首次登录会要求改密；请立即登录改密并确认后删除该文件。")
         return 0

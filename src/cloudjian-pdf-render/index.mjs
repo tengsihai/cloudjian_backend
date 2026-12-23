@@ -27,6 +27,7 @@ const s3 = new S3Client({ region: REGION });
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const WAIT_BUDGET_MS = 15000;
+const PDF_PRINT_TIMEOUT_MS = 25000;
 let coldStart = true;
 
 // 渲染页只允许读取：本次临时 HTML、/opt 层内脚本/样式/字体、CDN 公开图片。
@@ -177,6 +178,7 @@ export const handler = async (event, context) => {
       }
 
       const pdf = await page.pdf({
+        timeout: PDF_PRINT_TIMEOUT_MS,
         format: 'A4',
         printBackground: true,
         preferCSSPageSize: true,

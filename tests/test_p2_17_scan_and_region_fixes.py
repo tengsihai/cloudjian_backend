@@ -294,8 +294,7 @@ class DirsSharedRootsTest(PatchCase):
                 }
             },
         )
-        setattr(common, "list_all_dir_paths", lambda owner: dir_calls.append(owner) or ["D/E"])
-        self.addCleanup(lambda: delattr(common, "list_all_dir_paths"))
+        self.patch(common, "list_all_dir_paths", lambda owner: dir_calls.append(owner) or ["D/E"])
         self.patch(common, "get_note_row", lambda owner, note_id: {"state": const.TARGET_ACTIVE, "slug": "shared", "category_path": "A", "title": "Shared", "created_at": 3, "updated_at": 4})
         self.patch(common, "get_note", lambda *a, **k: (_ for _ in ()).throw(AssertionError("body read")))
         self.patch(common, "get_note_map", lambda *a, **k: (_ for _ in ()).throw(AssertionError("pointer read")))

@@ -36,17 +36,20 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.ApiError(400, "SHARE_PARAM_INVALID")
     page, page_size = common.parse_paging(query, code="SHARE_PARAM_INVALID")
 
+    readable_cache: dict[str, bool] = {}
     if scope == "incoming":
         records = [
             record
             for record in common.list_incoming_shares(user_uuid)
             if record.get("status") == const.TARGET_ACTIVE
+            and common.account_readable(str(record.get("owner_uuid") or ""), readable_cache)
         ]
     else:
         records = [
             record
             for record in common.list_outgoing_shares(user_uuid)
             if record.get("status") == const.TARGET_ACTIVE
+            and common.account_readable(str(record.get("grantee_uuid") or ""), readable_cache)
         ]
 
     # 过滤（复核后、分页前）：共享面板按目标查询

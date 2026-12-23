@@ -298,6 +298,7 @@ class ConcurrencyTestBase(PatchCase):
         self.patch(common, "write_public_search_upsert", lambda *a, **k: None)
         self.patch(common, "read_refs", lambda owner, generation=None: {"refs": {}})
         self.patch(common, "write_refs", lambda *a, **k: None)
+        self.patch(common, "sync_note_asset_refs", lambda *a, **k: True)
         self.patch(common, "asset_placeholders", lambda body: [])
         self.patch(common, "parse_wiki_links", lambda body: [])
         self.patch(common, "parse_file_refs", lambda body: [])

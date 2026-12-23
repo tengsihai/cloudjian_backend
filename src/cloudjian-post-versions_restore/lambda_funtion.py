@@ -162,6 +162,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 generation=public_generation,
             )
 
+        # 与保存共用同一引用校正逻辑（条件写 + 冲突重试）；失败不影响回滚结果，由维护任务对账兜底。
+        try:
+            common.sync_note_asset_refs(owner_uuid, note_id, target_body, generation=generation)
+        except Exception as exc:  # noqa: BLE001 - 引用索引可重建，失败不影响回滚
+            common.record_soft_log(refs_correction_failed=type(exc).__name__)
+
         common.attach_log(
             event,
             version_from=current_version,

@@ -209,6 +209,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if public_postings:
         public_links = _public_links(set(public_postings))
         owner_rows_cache: dict[str, dict[str, dict[str, Any]]] = {}
+        readable_cache: dict[str, bool] = {}
         for note_id, fields in public_postings.items():
             if note_id in candidates:
                 continue
@@ -216,6 +217,8 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             if not entry:
                 continue
             owner_uuid = entry["owner_uuid"]
+            if not common.account_readable(owner_uuid, readable_cache):
+                continue
             owner_rows = owner_rows_cache.get(owner_uuid)
             if owner_rows is None:
                 owner_rows = common.read_index_rows(owner_uuid, missing_ok=True)

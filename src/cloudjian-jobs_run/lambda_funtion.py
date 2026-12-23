@@ -168,14 +168,9 @@ def _restore_assets_for_note(
     user_uuid: str,
     note_id: str,
     body: str,
-    generation: str | None = None,
-) -> int:
-    # 图片一律存公开区。
-    gen = generation if generation is not None else common.active_index_generation(user_uuid)
-    refs_doc = common.read_refs(user_uuid, generation=gen)
-    refs = refs_doc.get("refs") or {}
-    restored = 0
-    changed = False
+) -> list[str]:
+    """恢复回收站图片；返回本次恢复的 asset_id 列表，引用合并由批末条件写完成。"""
+    restored_ids: list[str] = []
     for asset_id in dict.fromkeys(common.asset_placeholders(body)):
         meta, _etag = common.asset_meta(user_uuid, asset_id)
         if not meta or meta.get("state") != "trashed" or meta.get("note_id") != note_id:
@@ -191,17 +186,20 @@ def _restore_assets_for_note(
         updated["state"] = "active"
         updated["updated_at"] = common.now_ms()
         common.put_json(common.asset_meta_key(user_uuid, asset_id), updated)
-        note_ids = [str(v) for v in (refs.get(asset_id) or [])]
-        if note_id not in note_ids:
-            note_ids.append(note_id)
-        refs[asset_id] = note_ids
-        changed = True
-        restored += 1
-    if changed:
-        refs_doc["refs"] = refs
-        refs_doc["updated_at"] = common.now_ms()
-        common.write_refs(user_uuid, refs_doc, generation=gen)
-    return restored
+        restored_ids.append(asset_id)
+    return restored_ids
+
+
+def _merge_restored_asset_refs(
+    owner: str,
+    note_id: str,
+    asset_ids: Sequence[str],
+    generation: str | None = None,
+) -> None:
+    try:
+        common.merge_note_asset_refs(owner, note_id, asset_ids, generation=generation)
+    except Exception as exc:  # noqa: BLE001 - refs 可重建，失败记软字段由对账兜底
+        common.record_soft_log(refs_merge_failed=type(exc).__name__)
 
 
 def _ensure_dir(user_uuid: str, category_path: str, created_by: str) -> None:
@@ -373,19 +371,22 @@ def _job_delete_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Bu
     freed = 0
     if pending:
         batch = pending[:BATCH]
-        refs_doc = common.read_refs(owner, generation)
         done_ids: list[str] = []
+        releases: dict[str, list[str]] = {}
         for note_id in batch:
             if budget.expired():
                 break
             try:
-                freed += _purge_one(owner, note_id, refs_doc, generation)
+                note_freed, asset_ids = _purge_one(owner, note_id, generation)
+                freed += note_freed
+                if asset_ids:
+                    releases[note_id] = asset_ids
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
             processed += 1
             done_ids.append(note_id)
-        if done_ids:
-            common.write_refs(owner, refs_doc, generation=generation)
+        if releases:
+            freed += _purge_released_assets(owner, releases, generation)
         _mark(attempts, done_ids)
         if _pending(note_ids, attempts):
             return processed, failed, False, {"cursor": {"attempts": attempts}}
@@ -433,16 +434,16 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
     processed = 0
     failed: list[str] = []
 
-    def _restore_one(note_id: str, base_path: str | None, dest_base: str | None = None) -> None:
+    def _restore_one(note_id: str, base_path: str | None, dest_base: str | None = None) -> tuple[list[str], str | None]:
         trash_key = common.trash_key(owner, note_id)
         obj = common.get_object(trash_key, missing_ok=True)
         if obj is None:
-            return
+            return [], None
         with common.note_write_lock(owner, note_id, conflict_error=lambda: RuntimeError("note_lock_busy")):
             note_generation = common.active_index_generation(owner)
             obj = common.get_object(trash_key, missing_ok=True)
             if obj is None:
-                return
+                return [], None
             frontmatter, body = common.document_from_bytes(obj["body"])
             old_version = int(frontmatter.get("version") or 1)
             original_category = str(frontmatter.get("original_category") or frontmatter.get("category") or "")
@@ -502,7 +503,7 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
                     "updated_at": restored_fm["updated_at"],
                 },
             )
-            _restore_assets_for_note(owner, note_id, body, generation=note_generation)
+            restored_assets = _restore_assets_for_note(owner, note_id, body)
             common.write_search_upsert(
                 owner,
                 note_id,
@@ -519,21 +520,29 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
                     body,
                 )
             common.delete(trash_key)
+            return restored_assets, note_generation
+        return [], None
 
     if kind == "note":
         note_ids = [str(v) for v in (scope.get("note_ids") or [])]
         pending = _pending(note_ids, attempts)
         batch = pending[:BATCH]
         done_ids: list[str] = []
+        restored_refs: list[tuple[str, list[str], str | None]] = []
         for note_id in batch:
             if budget.expired():
                 break
             try:
-                _restore_one(note_id, None)
+                asset_ids, note_gen = _restore_one(note_id, None)
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
+            else:
+                if asset_ids:
+                    restored_refs.append((note_id, asset_ids, note_gen))
             processed += 1
             done_ids.append(note_id)
+        for note_id, asset_ids, note_gen in restored_refs:
+            _merge_restored_asset_refs(owner, note_id, asset_ids, note_gen)
         _mark(attempts, done_ids)
         done = not _pending(note_ids, attempts)
         return processed, failed, done, {"cursor": {"attempts": attempts, "phase": "note"}}
@@ -565,15 +574,21 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
     if pending:
         batch = pending[:BATCH]
         done_ids = []
+        restored_refs: list[tuple[str, list[str], str | None]] = []
         for note_id in batch:
             if budget.expired():
                 break
             try:
-                _restore_one(note_id, path, restore_base)
+                asset_ids, note_gen = _restore_one(note_id, path, restore_base)
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
+            else:
+                if asset_ids:
+                    restored_refs.append((note_id, asset_ids, note_gen))
             processed += 1
             done_ids.append(note_id)
+        for note_id, asset_ids, note_gen in restored_refs:
+            _merge_restored_asset_refs(owner, note_id, asset_ids, note_gen)
         _mark(attempts, done_ids)
         remaining = [note_id for note_id in trash_notes if common.head(common.trash_key(owner, note_id)) is not None]
         if _pending(remaining, attempts):
@@ -648,20 +663,22 @@ def _purge_note_ids(owner: str, job: Mapping[str, Any]) -> list[str]:
 def _purge_one(
     owner: str,
     note_id: str,
-    refs_doc: dict[str, Any],
     generation: str | None = None,
-) -> int:
-    """彻底删除与同步写路径共用单篇笔记写锁，避免与保存/移动/删除/公开链接交错。"""
+) -> tuple[int, list[str]]:
+    """彻底删除与同步写路径共用单篇笔记写锁，避免与保存/移动/删除/公开链接交错。
+
+    返回 (本批释放的字节数, 正文引用的 asset_id 列表)；引用移除与引用归零图片的
+    对象/元数据删除由批末条件写完成后统一执行。
+    """
     with common.note_write_lock(owner, note_id, conflict_error=lambda: RuntimeError("note_lock_busy")):
-        return _purge_one_locked(owner, note_id, refs_doc, generation)
+        return _purge_one_locked(owner, note_id, generation)
 
 
 def _purge_one_locked(
     owner: str,
     note_id: str,
-    refs_doc: dict[str, Any],
     generation: str | None = None,
-) -> int:
+) -> tuple[int, list[str]]:
     gen = generation if generation is not None else const.DEFAULT_INDEX_GENERATION
     freed = 0
     # 先删版本批：delete_many 响应 Errors 非空会抛 S3BatchDeleteError；
@@ -727,14 +744,48 @@ def _purge_one_locked(
     public_token = str(purge_fm.get("public_token") or active_fm.get("public_token") or "")
     if public_token:
         common.revoke_publink(owner, public_token)
-    refs = refs_doc.setdefault("refs", {})
-    for asset_id in dict.fromkeys(common.asset_placeholders(body_text)):
-        note_ids = [str(value) for value in (refs.get(asset_id) or []) if value != note_id]
-        if note_ids:
-            refs[asset_id] = note_ids
-            continue
-        meta, _etag = common.asset_meta(owner, asset_id)
-        if meta:
+    asset_ids = list(dict.fromkeys(common.asset_placeholders(body_text)))
+    for item in common.list_all(common.user_key(owner, f"{const.ASSETS_TRASH}{note_id}/")):
+        common.delete(item["key"])
+    common.delete_note_map(owner, note_id)
+    common.mark_index_deleted(owner, note_id, generation=gen)
+    return freed, asset_ids
+
+
+def _release_note_asset_refs(owner: str, releases: Mapping[str, Sequence[str]], generation: str | None = None) -> list[str]:
+    """批末以条件写移除本批已删笔记的图片引用；返回引用列表归零的 asset_id。"""
+    empty: list[str] = []
+
+    def _mutate(refs: dict[str, Any]) -> bool:
+        empty.clear()
+        changed = False
+        for note_id, asset_ids in releases.items():
+            for asset_id in asset_ids:
+                raw = refs.get(asset_id)
+                if not isinstance(raw, list) or note_id not in raw:
+                    continue
+                remaining = [str(value) for value in raw if value != note_id]
+                if remaining:
+                    refs[asset_id] = remaining
+                else:
+                    refs.pop(asset_id, None)
+                    if asset_id not in empty:
+                        empty.append(asset_id)
+                changed = True
+        return changed
+
+    common.update_refs(owner, _mutate, generation=generation)
+    return list(empty)
+
+
+def _delete_released_assets(owner: str, asset_ids: Sequence[str]) -> int:
+    """删除引用归零的图片对象与 _meta；单张失败记软字段，由重建/对账兜底。"""
+    freed = 0
+    for asset_id in asset_ids:
+        try:
+            meta, _etag = common.asset_meta(owner, asset_id)
+            if not meta:
+                continue
             storage_key = str(meta.get("storage_key") or "")
             if storage_key:
                 head = common.head(storage_key)
@@ -742,12 +793,18 @@ def _purge_one_locked(
                     freed += int(head.get("content_length") or 0)
                 common.delete(storage_key)
             common.delete(common.asset_meta_key(owner, asset_id))
-        refs.pop(asset_id, None)
-    for item in common.list_all(common.user_key(owner, f"{const.ASSETS_TRASH}{note_id}/")):
-        common.delete(item["key"])
-    common.delete_note_map(owner, note_id)
-    common.mark_index_deleted(owner, note_id, generation=gen)
+        except Exception as exc:  # noqa: BLE001 - 单张清理失败不阻断批收尾
+            common.record_soft_log(asset_purge_failed=type(exc).__name__)
     return freed
+
+
+def _purge_released_assets(owner: str, releases: Mapping[str, Sequence[str]], generation: str | None = None) -> int:
+    try:
+        released = _release_note_asset_refs(owner, releases, generation=generation)
+    except Exception as exc:  # noqa: BLE001 - refs 可重建，失败保留条目由对账兜底
+        common.record_soft_log(refs_release_failed=type(exc).__name__)
+        return 0
+    return _delete_released_assets(owner, released)
 
 
 def _revoke_shares_for_purge(owner: str, job: Mapping[str, Any]) -> int:
@@ -790,19 +847,22 @@ def _job_purge(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget)
     generation = common.active_index_generation(owner)
     if pending:
         batch = pending[:BATCH]
-        refs_doc = common.read_refs(owner, generation)
         done_ids: list[str] = []
+        releases: dict[str, list[str]] = {}
         for note_id in batch:
             if budget.expired():
                 break
             try:
-                freed += _purge_one(owner, note_id, refs_doc, generation)
+                note_freed, asset_ids = _purge_one(owner, note_id, generation)
+                freed += note_freed
+                if asset_ids:
+                    releases[note_id] = asset_ids
             except Exception:  # noqa: BLE001
                 failed.append(note_id)
             processed += 1
             done_ids.append(note_id)
-        if done_ids:
-            common.write_refs(owner, refs_doc, generation=generation)
+        if releases:
+            freed += _purge_released_assets(owner, releases, generation)
         _mark(attempts, done_ids)
     remaining = [
         note_id for note_id in _purge_note_ids(owner, job)
@@ -1515,12 +1575,19 @@ def _rebuild_flush_batch(
 ) -> None:
     gen = str(generation)
     if refs_acc:
-        refs_doc = common.read_refs(owner, gen)
-        merged = refs_doc.setdefault("refs", {})
-        for asset_id, note_ids in refs_acc.items():
-            merged[asset_id] = list(dict.fromkeys(list(merged.get(asset_id) or []) + list(note_ids)))
-        refs_doc["updated_at"] = common.now_ms()
-        common.write_refs(owner, refs_doc, generation=gen)
+
+        def _merge_refs(refs: dict[str, Any]) -> bool:
+            changed = False
+            for asset_id, note_ids in refs_acc.items():
+                raw = refs.get(asset_id)
+                existing = [str(v) for v in raw] if isinstance(raw, list) else []
+                merged_ids = list(dict.fromkeys(existing + [str(v) for v in note_ids]))
+                if not isinstance(raw, list) or merged_ids != existing:
+                    refs[asset_id] = merged_ids
+                    changed = True
+            return changed
+
+        common.update_refs(owner, _merge_refs, generation=gen)
     for value in dirs_acc.values():
         if not isinstance(value, Mapping):
             continue

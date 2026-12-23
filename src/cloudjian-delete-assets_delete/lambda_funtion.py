@@ -55,10 +55,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         except Exception as exc:  # noqa: BLE001
             raise common.ApiError(500, "INTERNAL_ERROR") from exc
         try:
-            refs.pop(asset_id, None)
-            refs_doc["refs"] = refs
-            refs_doc["updated_at"] = common.now_ms()
-            common.write_refs(owner_uuid, refs_doc, generation)
+            common.update_refs(owner_uuid, lambda refs_map: refs_map.pop(asset_id, None) is not None, generation=generation)
         except Exception:  # noqa: BLE001 - 可重建索引，失败只记待对账
             refs_cleaned = False
 

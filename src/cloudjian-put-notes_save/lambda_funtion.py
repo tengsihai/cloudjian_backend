@@ -191,28 +191,11 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 generation=public_generation,
             )
 
-        # 保存后按正文校正图片引用索引：删掉正文里的图片引用后，ref_count 归零才能物理删除。
+        # 保存后按正文校正图片引用索引（条件写 + 冲突重试）：删掉正文里的图片引用后，ref_count 归零才能物理删除。
         try:
-            referenced = set(common.asset_placeholders(content))
-            refs_doc = common.read_refs(owner_uuid, generation=generation)
-            refs = refs_doc.get("refs") or {}
-            changed = False
-            for asset_id, note_ids in list(refs.items()):
-                ids = [value for value in (note_ids or []) if value]
-                if asset_id in referenced:
-                    if note_id not in ids:
-                        ids.append(note_id)
-                        changed = True
-                elif note_id in ids:
-                    ids = [value for value in ids if value != note_id]
-                    changed = True
-                refs[asset_id] = ids
-            if changed:
-                refs_doc["refs"] = refs
-                refs_doc["updated_at"] = now
-                common.write_refs(owner_uuid, refs_doc, generation=generation)
-        except Exception:  # noqa: BLE001 - 引用索引可重建，失败不影响保存
-            pass
+            common.sync_note_asset_refs(owner_uuid, note_id, content, generation=generation)
+        except Exception as exc:  # noqa: BLE001 - 引用索引可重建，失败不影响保存
+            common.record_soft_log(refs_correction_failed=type(exc).__name__)
 
         common.attach_log(
             event,

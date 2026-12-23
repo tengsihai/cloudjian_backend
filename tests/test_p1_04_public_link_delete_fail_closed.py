@@ -514,6 +514,7 @@ class PublicLinkFailClosedTest(PatchCase):
         }
         self.json_store.seed(common.publish_key(token), record)
         self.patch(common, "is_public_token", lambda value: bool(value))
+        self.patch(common, "account_readable", lambda owner_uuid, cache=None: True)
 
         reached_note_map = {"count": 0}
 
@@ -546,6 +547,25 @@ class PublicLinkFailClosedTest(PatchCase):
         response, _log, _lines = fetch()
         self.assertEqual(response["statusCode"], 404)
         self.assertEqual(reached_note_map["count"], 1)
+
+    def test_deleting_owner_public_link_is_denied_immediately(self):
+        self.seed_active_link(TOKEN)
+        self.patch(common, "account_readable", lambda owner_uuid, cache=None: False)
+        reached_note_map = {"count": 0}
+
+        def fake_get_note_map(_owner_uuid, _note_id):
+            reached_note_map["count"] += 1
+            return copy.deepcopy(self.pointer)
+
+        self.patch(common, "get_note_map", fake_get_note_map)
+        event = {
+            "pathParameters": {"public_token": TOKEN},
+            "requestContext": {"http": {"method": "GET", "sourceIp": "1.2.3.4"}},
+        }
+        response, _log, _lines = invoke_module(PUBLIC_NOTE_MOD, event)
+        self.assertEqual(response["statusCode"], 404)
+        self.assertEqual(response_body(response)["error_message"], const.ERRORS["PUBLIC_NOTE_NOT_FOUND"][1])
+        self.assertEqual(reached_note_map["count"], 0)
 
     def test_renew_active_link_keeps_token_and_updates_expiry(self):
         old_expires = self.clock.value + 60_000

@@ -21,11 +21,10 @@ def _trash_document(frontmatter: Mapping[str, Any], body: str, now: int, deleted
 def _move_assets(owner_uuid: str, note_id: str, body: str, generation: str | None = None) -> tuple[int, int, str | None]:
     gen = generation if generation is not None else common.active_index_generation(owner_uuid)
     refs_doc = common.read_refs(owner_uuid, generation=gen)
-    refs = refs_doc.get("refs") or {}
     moved = 0
     failed = 0
     failed_reason: str | None = None
-    changed_refs = False
+    moved_ids: list[str] = []
     for asset_id in dict.fromkeys(common.asset_placeholders(body)):
         try:
             meta, _etag = common.asset_meta(owner_uuid, asset_id)
@@ -46,17 +45,32 @@ def _move_assets(owner_uuid: str, note_id: str, body: str, generation: str | Non
             meta["updated_at"] = common.now_ms()
             common.put_json(common.asset_meta_key(owner_uuid, asset_id), meta)
             common.delete(storage_key)
-            refs.pop(asset_id, None)
-            changed_refs = True
+            moved_ids.append(asset_id)
             moved += 1
         except Exception as exc:  # noqa: BLE001 - 单张失败不阻断删除
             failed += 1
             if failed_reason is None:
                 failed_reason = type(exc).__name__
-    if changed_refs:
-        refs_doc["refs"] = refs
-        refs_doc["updated_at"] = common.now_ms()
-        common.write_refs(owner_uuid, refs_doc, generation=gen)
+    if moved_ids:
+
+        def _mutate(refs_map: dict[str, Any]) -> bool:
+            changed = False
+            for asset_id in moved_ids:
+                raw = refs_map.get(asset_id)
+                if not isinstance(raw, list) or note_id not in raw:
+                    continue
+                remaining = [str(value) for value in raw if value != note_id]
+                if remaining:
+                    refs_map[asset_id] = remaining
+                else:
+                    refs_map.pop(asset_id, None)
+                changed = True
+            return changed
+
+        try:
+            common.update_refs(owner_uuid, _mutate, generation=gen)
+        except Exception:  # noqa: BLE001 - 引用索引可重建，失败由对账兜底
+            common.record_soft_log(refs_cleaned=False)
     return moved, failed, failed_reason
 
 

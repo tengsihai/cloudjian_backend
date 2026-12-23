@@ -109,16 +109,16 @@ class SearchRouteTestBase(PatchCase):
         self.patch(common, "find_incoming_shares", lambda user_uuid: [])
         self.patch(common, "registry_row", lambda owner_uuid: {"username": "alice"})
 
-    def invoke(self, page: int = 1, page_size: int = 20):
+    def invoke(self, page: int = 1, page_size: int = 20, q: str = QUERY):
         event = {
             "headers": {},
-            "queryStringParameters": {"q": QUERY, "page": str(page), "page_size": str(page_size)},
+            "queryStringParameters": {"q": q, "page": str(page), "page_size": str(page_size)},
         }
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             response = SEARCH.handler(event, None)
         lines = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()]
-        return response, lines[-1], json.loads(response["body"])["body"]
+        return response, lines[-1], json.loads(response["body"]).get("body")
 
 
 class SearchVerificationTest(SearchRouteTestBase):
@@ -182,6 +182,42 @@ class SearchVerificationTest(SearchRouteTestBase):
         self.assertEqual(len(body["items"]), 20)
         self.assertTrue(body["has_more"])
         self.assertEqual(log["verified"], 21)
+
+    def test_fullwidth_space_query_matches_body_after_normalization(self):
+        self._setup_candidates(total=1, first_matching_index=0)
+        self.patch(
+            common,
+            "get_note",
+            lambda owner, note_id: (None, {"title": "title"}, "need\u3000le", "", '"e"'),
+        )
+        response, _log, body = self.invoke(q="need\u3000le")
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(len(body["items"]), 1)
+        self.assertIn("need le", body["items"][0]["snippet"])
+
+    def test_nfd_body_matches_nfc_query(self):
+        self._setup_candidates(total=1, first_matching_index=0)
+        self.patch(
+            common,
+            "get_note",
+            lambda owner, note_id: (None, {"title": "cafe\u0301"}, "cafe\u0301", "", '"e"'),
+        )
+        response, _log, body = self.invoke(q="caf\u00e9")
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(len(body["items"]), 1)
+        self.assertIn("caf\u00e9", body["items"][0]["snippet"])
+
+    def test_page_over_limit_rejected(self):
+        self._setup_candidates(total=1, first_matching_index=0)
+        response, log, _body = self.invoke(page=101)
+        self.assertEqual(response["statusCode"], 400)
+        self.assertEqual(log["error_code"], "SEARCH_PARAM_INVALID")
+
+    def test_page_at_limit_allowed(self):
+        self._setup_candidates(total=1, first_matching_index=0)
+        response, _log, body = self.invoke(page=100)
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(body["items"], [])
 
     def test_uncompacted_segments_emits_metric(self):
         self._setup_candidates(total=1, first_matching_index=0)

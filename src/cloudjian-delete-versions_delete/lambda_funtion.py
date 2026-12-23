@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from cloudjian_common import common
+from cloudjian_common import common, const
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -27,7 +27,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         raise common.job_running_error(conflict)
     with common.rebuild_write_guard(owner_uuid):
         pointer = common.get_note_map(owner_uuid, note_id, generation=common.active_index_generation(owner_uuid))
-        if not pointer:
+        if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
             raise common.ApiError(404, "NOTE_NOT_FOUND")
 
         key = common.version_key(owner_uuid, note_id, ts)

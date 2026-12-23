@@ -12,13 +12,18 @@ from typing import Any, Mapping
 from cloudjian_common import common, const
 
 _PAGE_SIZE = 20
+_MAX_PAGE = 100
 _RESP_BYTES = 512 * 1024
+
+
+def _normalize_match_text(value: str) -> str:
+    return common.normalize_text(value).replace("　", " ").lower()
 
 
 def _normalize_query(value: Any) -> str:
     if not isinstance(value, str):
         raise common.ApiError(400, "SEARCH_QUERY_TOO_SHORT")
-    normalized = common.normalize_text(value).replace("　", " ").strip().lower()
+    normalized = _normalize_match_text(value).strip()
     if len(normalized) < 2:
         raise common.ApiError(400, "SEARCH_QUERY_TOO_SHORT")
     return normalized
@@ -136,9 +141,11 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if page_raw is None or page_raw == "":
         page = 1
     else:
-        if not page_raw.isdigit() or int(page_raw) < 1:
+        if not page_raw.isdigit() or len(page_raw) > 3:
             raise common.ApiError(400, "SEARCH_PARAM_INVALID")
         page = int(page_raw)
+        if not 1 <= page <= _MAX_PAGE:
+            raise common.ApiError(400, "SEARCH_PARAM_INVALID")
     size_raw = query.get("page_size")
     if size_raw is None or size_raw == "":
         page_size = _PAGE_SIZE
@@ -260,7 +267,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             continue
         _pointer, frontmatter, body, _text, _etag = note
         title = str(frontmatter.get("title") or "")
-        if q not in (title + "\n" + body).lower():
+        if q not in _normalize_match_text(title + "\n" + body):
             continue
         verified.append(
             {
@@ -272,7 +279,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 "share_id": access.get("share_id"),
                 "level": access.get("level"),
                 "public_token": access.get("public_token"),
-                "snippet": common.search_snippet(body, q),
+                "snippet": common.search_snippet(common.normalize_text(body).replace("　", " "), q),
                 "origin": origin,
                 "owner_name": owner_name,
                 "updated_at": row.get("updated_at"),

@@ -75,6 +75,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         new_fm["version"] = current_version + 1
         new_fm["updated_at"] = now
         new_fm["updated_by"] = caller_uuid
+        contributors = [str(uid) for uid in (current_fm.get("contributors") or []) if isinstance(uid, str)]
+        if owner_uuid not in contributors:
+            contributors.insert(0, owner_uuid)
+        if caller_uuid not in contributors:
+            contributors.append(caller_uuid)
+        new_fm["contributors"] = contributors
         new_fm["content_sha256"] = common.sha256_text(target_body)
         new_fm["schema_version"] = const.SCHEMA_VERSION
         document = common.render_document(new_fm, target_body)

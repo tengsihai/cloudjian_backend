@@ -1090,7 +1090,7 @@ def find_global_lock(scope: str) -> dict[str, Any] | None:
 
 
 def _client_error_code(exc: ClientError) -> str:
-    return str((getattr(exc, "res" + "ponse", {}).get("Error") or {}).get("Code") or "")
+    return str((getattr(exc, "response", {}).get("Error") or {}).get("Code") or "")
 
 
 def _is_bucket_missing(exc: ClientError) -> bool:
@@ -1101,12 +1101,12 @@ def _is_not_found(exc: ClientError) -> bool:
     if _is_bucket_missing(exc):
         return False
     code = _client_error_code(exc)
-    return code in ("404", "NoSuchKey", "NotFound") or str(getattr(exc, "res" + "ponse", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")) == "404"
+    return code in ("404", "NoSuchKey", "NotFound") or str(getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")) == "404"
 
 
 def _is_precondition(exc: ClientError) -> bool:
     code = _client_error_code(exc)
-    return code in ("412", "PreconditionFailed") or str(getattr(exc, "res" + "ponse", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")) == "412"
+    return code in ("412", "PreconditionFailed") or str(getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")) == "412"
 
 
 def get_bytes(key: str, missing_ok: bool = False) -> bytes | None:
@@ -2061,7 +2061,11 @@ def put_note_map(
     if_match: str | None = None,
     if_none_match: bool = False,
 ) -> None:
-    """note_map 由 DynamoDB 笔记项承载，不单独写。"""
+    """Deprecated no-op：note_map 由 DynamoDB 笔记项承载，不单独写。
+
+    仅为兼容滚动发布期间尚未升级的 src 调用方保留；调用点已移除，
+    下一次 Layer 变更可删除本函数。
+    """
 
 
 def delete_note_map(owner_uuid: str, note_id: str) -> None:

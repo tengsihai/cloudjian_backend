@@ -327,7 +327,7 @@ class PurgeAndRebuildFailClosedTest(PatchCase):
         ):
             self.patch(common, name, lambda *a, _n=name, **k: calls.append(_n))
         with self.assertRaises(common.S3BatchDeleteError):
-            JOBS_MOD._purge_one_locked(OWNER_UUID, NOTE_ID, {"refs": {}})
+            JOBS_MOD._purge_one_locked(OWNER_UUID, NOTE_ID, "0")
         self.assertEqual(calls, [])
 
     def test_rebuild_reset_user_deletes_search_first_and_keeps_ddb_on_s3_error(self):

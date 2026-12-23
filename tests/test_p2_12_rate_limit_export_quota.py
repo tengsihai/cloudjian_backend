@@ -173,6 +173,7 @@ class PublicRateLimitTest(PatchCase):
         self.patch(common, "now_ms", lambda: NOW)
         self.patch(common, "client_ip", lambda event: "203.0.113.7")
         self.patch(common, "path_params", lambda event: {"public_token": TOKEN})
+        self.patch(common, "account_readable", lambda owner_uuid, cache=None: True)
 
     def event(self):
         return {"headers": {}, "pathParameters": {"public_token": TOKEN}}

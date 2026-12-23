@@ -729,8 +729,7 @@ class OnlineWriteGenerationTest(PatchCase):
             "update_index_row": [],
             "write_search_update": [],
             "write_public_search_update": [],
-            "read_refs": [],
-            "write_refs": [],
+            "sync_note_asset_refs": [],
         }
         self.patch(common, "auth_guard", lambda event, **kw: {"user_uuid": OWNER_UUID})
         self.patch(common, "find_note_owner", lambda caller, note_id: OWNER_UUID)
@@ -786,15 +785,9 @@ class OnlineWriteGenerationTest(PatchCase):
         self.patch(common, "asset_placeholders", lambda content: ["ASSET1"])
         self.patch(
             common,
-            "read_refs",
-            lambda owner, generation=None: calls["read_refs"].append({"owner": owner, "generation": generation})
-            or {"refs": {"ASSET1": ["OTHER-NOTE"]}},
-        )
-        self.patch(
-            common,
-            "write_refs",
-            lambda owner, doc, generation=None: calls["write_refs"].append(
-                {"owner": owner, "generation": generation}
+            "sync_note_asset_refs",
+            lambda owner, note_id, content, generation=None: calls["sync_note_asset_refs"].append(
+                {"owner": owner, "note_id": note_id, "generation": generation}
             ),
         )
 
@@ -805,8 +798,7 @@ class OnlineWriteGenerationTest(PatchCase):
         self.assertEqual(calls["update_index_row"][-1]["generation"], GENERATION)
         self.assertEqual(calls["write_search_update"][-1]["generation"], GENERATION)
         self.assertEqual(calls["write_public_search_update"][-1]["generation"], "PGEN")
-        self.assertEqual(calls["read_refs"][-1]["generation"], GENERATION)
-        self.assertEqual(calls["write_refs"][-1]["generation"], GENERATION)
+        self.assertEqual(calls["sync_note_asset_refs"][-1]["generation"], GENERATION)
 
     def test_save_and_dir_create_reject_when_rebuild_target_lock_held(self):
         conflict = {"lock": {"job": {"job_id": JOB_ID, "type": "rebuild_index"}}, "job": {"job_id": JOB_ID, "type": "rebuild_index"}}

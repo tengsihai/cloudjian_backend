@@ -175,6 +175,20 @@ def query_child_dirs(owner_uuid: str, parent_path: str = "") -> list[dict[str, A
     return [dir_meta_from_item(item) for item in rows]
 
 
+def query_all_active_dir_metas(owner_uuid: str) -> list[dict[str, Any]]:
+    """一次 ByParent begins_with 查询返回 owner 的全部 active 目录（含嵌套历史数据）。"""
+    table = _table_for(const.ENV_DIRS_TABLE)
+    rows = _query_pages(
+        table,
+        IndexName="ByParent",
+        KeyConditionExpression=Key("gsi_parent_pk").begins_with(
+            f"OWNER#{owner_uuid}#PARENT#"
+        ),
+        ScanIndexForward=True,
+    )
+    return [dir_meta_from_item(item) for item in rows]
+
+
 def _trashed_dir_rows(owner_uuid: str, generation: str | None = None) -> list[dict[str, Any]]:
     gen = _dir_generation(generation if generation is not None else get_active_generation(owner_uuid))
     table = _table_for(const.ENV_DIRS_TABLE)

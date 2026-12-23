@@ -737,6 +737,12 @@ def increment_counter(counter_key: str, ttl_sec: int, amount: int = 1, now_ms: i
     return int(attributes.get("count") or 0)
 
 
+def decrement_counter(counter_key: str, ttl_sec: int, now_ms: int | None = None) -> int:
+    """原子退还 1 次共享计数器（供失败路径退回已扣减配额），返回退还后的计数值。"""
+
+    return increment_counter(counter_key, ttl_sec, amount=-1, now_ms=now_ms)
+
+
 def get_lock(lock_key: str) -> dict[str, Any] | None:
     response = _table_for(const.ENV_JOBS_TABLE).get_item(
         Key={"pk": f"LOCK#{lock_key}", "sk": _META_SK},
@@ -1236,6 +1242,33 @@ def query_file_items(owner_uuid: str) -> list[dict[str, Any]]:
             break
         kwargs["ExclusiveStartKey"] = last
     return items
+
+
+def query_file_items_page(owner_uuid: str, page: int, page_size: int) -> tuple[list[dict[str, Any]], bool]:
+    """按 FILE# SK 倒序取一页文件（ULID 倒序即创建时间倒序），返回 (items, has_more)。"""
+
+    size = max(1, int(page_size))
+    offset = max(0, (max(1, int(page)) - 1) * size)
+    needed = offset + size + 1
+    table = _table_for(const.ENV_USERS_TABLE)
+    kwargs: dict[str, Any] = {
+        "KeyConditionExpression": Key("pk").eq(f"USER#{owner_uuid}") & Key("sk").begins_with("FILE#"),
+        "ScanIndexForward": False,
+    }
+    items: list[dict[str, Any]] = []
+    while len(items) < needed:
+        kwargs["Limit"] = needed - len(items)
+        response = table.query(**kwargs)
+        items.extend(
+            _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
+            for item in response.get("Items") or []
+            if isinstance(item, dict)
+        )
+        last = response.get("LastEvaluatedKey")
+        if not last:
+            break
+        kwargs["ExclusiveStartKey"] = last
+    return items[offset : offset + size], len(items) > offset + size
 
 
 def delete_file_item(owner_uuid: str, file_id: str) -> None:

@@ -330,6 +330,12 @@ class PdfExportQuotaTest(PatchCase):
             "release_pdf_export_reservation",
             lambda owner, job_id, slot=None: self.releases.append((owner, job_id, slot)),
         )
+        self.refunds: list[tuple[str, int, int]] = []
+        self.patch(
+            common,
+            "refund_rate_limit",
+            lambda bucket, window_sec, now=None: self.refunds.append((bucket, window_sec, now)),
+        )
 
     def event(self):
         return {"headers": {}, "body": json.dumps({"note_id": NOTE_ID, "format": "pdf"})}
@@ -414,6 +420,7 @@ class PdfExportQuotaTest(PatchCase):
             ],
         )
         self.assertEqual(self.releases, [(USER, JOB_ID, 1)])
+        self.assertEqual(self.refunds, [])
 
     def test_quota_store_failure_releases_reservation_and_returns_500(self):
         self.patch(common, "acquire_lock", lambda *a, **k: None)
@@ -428,6 +435,7 @@ class PdfExportQuotaTest(PatchCase):
         self.assertEqual(log["error_code"], "INTERNAL_ERROR")
         self.assertEqual(log["quota_store_failed"], "RuntimeError")
         self.assertEqual(self.releases, [(USER, JOB_ID, 3)])
+        self.assertEqual(self.refunds, [])
 
     def test_success_reserves_slot_and_embeds_in_job_scope(self):
         lock_calls: list[tuple[Any, ...]] = []
@@ -474,7 +482,7 @@ class PdfExportQuotaTest(PatchCase):
         )
         self.assertEqual(created[0]["type"], "export_pdf")
         self.assertEqual(created[0]["job_id"], JOB_ID)
-        self.assertEqual(created[0]["scope"]["reservation"], {"slot": 2})
+        self.assertEqual(created[0]["scope"]["reservation"], {"slot": 2, "quota_now": NOW})
         self.assertEqual(created[0]["scope"]["note_id"], NOTE_ID)
         self.assertEqual(invoked, [(JOB_ID, USER)])
         self.assertEqual(log["export_slot"], 2)
@@ -490,6 +498,13 @@ class PdfExportQuotaTest(PatchCase):
         response, _log = self.invoke(EXPORTS, self.event())
         self.assertEqual(response["statusCode"], 500)
         self.assertEqual(self.releases, [(USER, JOB_ID, 1)])
+        self.assertEqual(
+            self.refunds,
+            [
+                (f"export_pdf_rate:{USER}", const.EXPORT_PDF_RATE_WINDOW_SEC, NOW),
+                (f"export_pdf_daily:{USER}", const.EXPORT_PDF_DAILY_WINDOW_SEC, NOW),
+            ],
+        )
 
     def test_invoke_worker_failure_deletes_job_and_releases_reservation(self):
         deleted: list[tuple[str, str]] = []
@@ -503,6 +518,13 @@ class PdfExportQuotaTest(PatchCase):
         self.assertEqual(response["statusCode"], 500)
         self.assertEqual(deleted, [(USER, JOB_ID)])
         self.assertEqual(self.releases, [(USER, JOB_ID, 1)])
+        self.assertEqual(
+            self.refunds,
+            [
+                (f"export_pdf_rate:{USER}", const.EXPORT_PDF_RATE_WINDOW_SEC, NOW),
+                (f"export_pdf_daily:{USER}", const.EXPORT_PDF_DAILY_WINDOW_SEC, NOW),
+            ],
+        )
 
 
 class ExportSlotHelperTest(PatchCase):
@@ -560,8 +582,17 @@ class PdfWorkerReleaseTest(PatchCase):
             lambda owner, job_id, slot=None: self.releases.append((owner, job_id, slot)),
         )
         self.patch(common, "is_ulid", lambda value: isinstance(value, str) and len(value) == 26)
+        self.worker_refunds: list[tuple[str, int, int]] = []
+        self.patch(
+            common,
+            "refund_rate_limit",
+            lambda bucket, window_sec, now=None: self.worker_refunds.append((bucket, window_sec, now)),
+        )
 
-    def _job(self, status: str = const.JOB_STATUS_RUNNING, slot: Any = 2):
+    def _job(self, status: str = const.JOB_STATUS_RUNNING, slot: Any = 2, quota_now: Any = NOW):
+        reservation: dict[str, Any] = {"slot": slot}
+        if quota_now is not None:
+            reservation["quota_now"] = quota_now
         return {
             "job_id": JOB_ID,
             "type": "export_pdf",
@@ -572,7 +603,7 @@ class PdfWorkerReleaseTest(PatchCase):
                 "key": f"exports/{OWNER}/{NOTE_ID}.pdf",
                 "filename": "x.pdf",
                 "title": "t",
-                "reservation": {"slot": slot},
+                "reservation": reservation,
             },
         }
 
@@ -583,6 +614,7 @@ class PdfWorkerReleaseTest(PatchCase):
             result = PDF_WORKER.logic({"job_id": JOB_ID, "user_uuid": OWNER})
         self.assertEqual(result, {"ok": True})
         self.assertEqual(self.releases, [(OWNER, JOB_ID, 2)])
+        self.assertEqual(self.worker_refunds, [])
         log = json.loads(buf.getvalue().splitlines()[-1])
         self.assertEqual(log["status"], "skipped")
 
@@ -618,9 +650,36 @@ class PdfWorkerReleaseTest(PatchCase):
         self.assertEqual(result, {"ok": False})
         self.assertEqual(self.releases, [(OWNER, JOB_ID, 2)])
         self.assertEqual(updated[0]["status"], const.JOB_STATUS_FAILED)
+        self.assertEqual(
+            self.worker_refunds,
+            [
+                (f"export_pdf_rate:{OWNER}", const.EXPORT_PDF_RATE_WINDOW_SEC, NOW),
+                (f"export_pdf_daily:{OWNER}", const.EXPORT_PDF_DAILY_WINDOW_SEC, NOW),
+            ],
+        )
         log = json.loads(buf.getvalue().splitlines()[-1])
         self.assertEqual(log["status"], "failed")
         self.assertEqual(log["reason"], "RuntimeError")
+
+    def test_failure_without_quota_reservation_does_not_refund(self):
+        self.patch(common, "get_job", lambda owner, job_id: self._job(quota_now=None))
+        self.patch(common, "get_note", lambda owner, note_id: (_ for _ in ()).throw(RuntimeError("boom")))
+        self.patch(common, "update_job_fields", lambda job, fields: {"job_id": JOB_ID})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            result = PDF_WORKER.logic({"job_id": JOB_ID, "user_uuid": OWNER})
+        self.assertEqual(result, {"ok": False})
+        self.assertEqual(self.worker_refunds, [])
+
+    def test_failure_conflict_does_not_refund(self):
+        self.patch(common, "get_job", lambda owner, job_id: self._job())
+        self.patch(common, "get_note", lambda owner, note_id: (_ for _ in ()).throw(RuntimeError("boom")))
+        self.patch(common, "update_job_fields", lambda job, fields: None)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            result = PDF_WORKER.logic({"job_id": JOB_ID, "user_uuid": OWNER})
+        self.assertEqual(result, {"ok": False})
+        self.assertEqual(self.worker_refunds, [])
 
 
 if __name__ == "__main__":

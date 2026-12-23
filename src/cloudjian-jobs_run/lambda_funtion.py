@@ -545,6 +545,26 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
         has_root_dir = any(str(value.get("path") or "") == path for value in trashed_dirs)
         restore_base = _unique_restore_base(owner, desired_base) if has_root_dir else desired_base
 
+    # 记录恢复开始前已经存在的 active 子目录：这些目录可能已被用户重建并修改元数据，
+    # 恢复旧目录只合并笔记，绝不用回收站旧元数据覆盖它们；仅对本次恢复新建的目录写回收站元数据。
+    candidate_paths: set[str] = set()
+    for value in trashed_dirs:
+        original = str(value.get("path") or "")
+        relative = original[len(path) :].strip("/") if path and _under(original, path) else ""
+        candidate_paths.add(f"{restore_base}/{relative}" if relative else restore_base)
+    if isinstance(cursor, dict) and isinstance(cursor.get("preexisting_dirs"), list):
+        preexisting_dirs = {str(value) for value in (cursor.get("preexisting_dirs") or [])}
+    else:
+        preexisting_dirs = candidate_paths & set(common.list_all_dir_paths(owner))
+
+    def _dir_cursor(phase: str) -> dict[str, Any]:
+        return {
+            "attempts": attempts,
+            "phase": phase,
+            "restore_base": restore_base,
+            "preexisting_dirs": sorted(preexisting_dirs),
+        }
+
     trash_notes: list[str] = []
     for item in common.list_all(common.user_key(owner, const.TRASH)):
         if not item["key"].endswith(".md"):
@@ -578,11 +598,11 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
         _mark(attempts, done_ids)
         remaining = [note_id for note_id in trash_notes if common.head(common.trash_key(owner, note_id)) is not None]
         if _pending(remaining, attempts):
-            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes", "restore_base": restore_base}}
+            return processed, failed, False, {"cursor": _dir_cursor("notes")}
         if budget.expired():
-            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "notes", "restore_base": restore_base}}
+            return processed, failed, False, {"cursor": _dir_cursor("notes")}
     elif trash_notes:
-        return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "notes", "restore_base": restore_base}}
+        return processed, failed, True, {"cursor": _dir_cursor("notes")}
 
     pending_dirs = _pending([str(value.get("path") or "") for value in trashed_dirs], attempts)
     if pending_dirs:
@@ -599,13 +619,14 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
             new_path = f"{restore_base}/{relative}" if relative else restore_base
             done_dirs.append(original)
             try:
-                _ensure_dir(owner, new_path, owner)
-                restored = dict(value)
-                restored["path"] = new_path
-                restored["name"] = new_path.rsplit("/", 1)[-1]
-                restored["updated_at"] = common.now_ms()
-                restored["schema_version"] = const.SCHEMA_VERSION
-                common.write_dir_meta(owner, new_path, restored, state=const.TARGET_ACTIVE)
+                if new_path not in preexisting_dirs:
+                    _ensure_dir(owner, new_path, owner)
+                    restored = dict(value)
+                    restored["path"] = new_path
+                    restored["name"] = new_path.rsplit("/", 1)[-1]
+                    restored["updated_at"] = common.now_ms()
+                    restored["schema_version"] = const.SCHEMA_VERSION
+                    common.write_dir_meta(owner, new_path, restored, state=const.TARGET_ACTIVE)
                 if generation != const.DEFAULT_INDEX_GENERATION or original != new_path:
                     common.delete_trashed_dir_meta(owner, original, generation)
             except Exception:  # noqa: BLE001
@@ -619,10 +640,10 @@ def _job_restore_dir(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
             if str(value.get("path") or "") and _under(str(value.get("path") or ""), path)
         ]
         if _pending(remaining_dirs, attempts):
-            return processed, failed, False, {"cursor": {"attempts": attempts, "phase": "dirs", "restore_base": restore_base}}
+            return processed, failed, False, {"cursor": _dir_cursor("dirs")}
         if remaining_dirs:
-            return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs", "restore_base": restore_base}}
-    return processed, failed, True, {"cursor": {"attempts": attempts, "phase": "dirs", "restore_base": restore_base}}
+            return processed, failed, True, {"cursor": _dir_cursor("dirs")}
+    return processed, failed, True, {"cursor": _dir_cursor("dirs")}
 
 
 
@@ -1210,18 +1231,23 @@ def _export_finalize(
             if common.head(bundle_key) is None:
                 raise
 
-    manifest_entries = int(state.get("plan_len") or 0)
-    if manifest_entries <= 0:
+    planned = int(state.get("plan_len") or 0)
+    if planned <= 0:
         plan_doc, _etag = common.get_json(f"{zip_prefix}plan.json", missing_ok=True)
         if isinstance(plan_doc, list):
-            manifest_entries = len(plan_doc)
+            planned = len(plan_doc)
+    exported = int(state.get("exported") or 0)
+    skipped = int(state.get("skipped") or 0)
+    failed_count = int(state.get("failed") or 0)
     common.put_json(
         manifest_key,
         {
             "schema_version": const.SCHEMA_VERSION,
-            "entries": manifest_entries,
+            "planned": planned,
+            "entries": exported,
+            "skipped": skipped,
+            "failed": failed_count,
             "total_bytes": int(state.get("bytes") or 0),
-            "failed": 0,
             "created_at": common.now_ms(),
         },
         tags=tags,
@@ -1233,7 +1259,13 @@ def _export_finalize(
             common.delete_many(leftover)
     except Exception as exc:  # noqa: BLE001 - 临时对象由生命周期兜底清理
         common.record_soft_log(export_cleanup_failed=type(exc).__name__)
-    return 0, [], True, {"exported": int(state.get("exported") or 0), "bytes": int(state.get("bytes") or 0)}
+    return 0, [], True, {
+        "planned": planned,
+        "exported": exported,
+        "skipped": skipped,
+        "failed": failed_count,
+        "bytes": int(state.get("bytes") or 0),
+    }
 
 
 def _job_export(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget) -> tuple[int, list[str], bool, dict[str, Any]]:
@@ -1271,6 +1303,8 @@ def _job_export(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget
                 "seq": 0,
                 "index": 0,
                 "exported": 0,
+                "skipped": 0,
+                "failed": 0,
                 "bytes": 0,
                 "assets_seq": 0,
                 "plan_len": len(note_ids),
@@ -1289,6 +1323,8 @@ def _job_export(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget
         seq = int(state.get("seq") or 0)
         index = int(state.get("index") or 0)
         exported = int(state.get("exported") or 0)
+        skipped = int(state.get("skipped") or 0)
+        failed_count = int(state.get("failed") or 0)
         total_bytes = int(state.get("bytes") or 0)
         offset = int(state.get("offset") or 0)
         parts = [[int(part[0]), str(part[1])] for part in (state.get("parts") or [])]
@@ -1328,10 +1364,14 @@ def _job_export(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget
             processed += 1
             note = common.get_note(owner, note_id)
             if note is None:
+                skipped += 1
                 continue
             _pointer, frontmatter, body, _text, _etag = note
             category = str(frontmatter.get("category") or "")
-            depth = len(category.split("/")) if category else 0
+            relative = category[len(root_path) + 1 :] if root_path and category.startswith(root_path + "/") else category
+            # 图片相对路径基于 archive 内路径深度（relative 的目录层数），而不是完整
+            # category；否则导出嵌套目录子树时 archive_path 与 ../ 层数失配导致图片断链。
+            depth = len([part for part in relative.split("/") if part])
             files: list[tuple[str, str]] = []
 
             def resolver(asset_id: str) -> str | None:
@@ -1344,7 +1384,6 @@ def _job_export(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget
                 return f"{'../' * depth}public/{rel}"
 
             content = common.replace_asset_placeholders(body, resolver)
-            relative = category[len(root_path) + 1 :] if root_path and category.startswith(root_path + "/") else category
             slug = str(frontmatter.get("slug") or note_id)
             archive_path = f"{relative}/{slug}.md" if relative else f"{slug}.md"
             # 导出只写正文，不带 YAML Frontmatter。
@@ -1388,11 +1427,20 @@ def _job_export(owner: str, job: Mapping[str, Any], cursor: Any, budget: _Budget
             "seq": seq,
             "index": index,
             "exported": exported,
+            "skipped": skipped,
+            "failed": failed_count,
             "bytes": total_bytes,
             "assets_seq": assets_seq,
             "plan_len": len(note_ids),
         }
-        return processed, [], False, {"cursor": new_state, "exported": exported, "bytes": total_bytes}
+        return processed, [], False, {
+            "cursor": new_state,
+            "planned": len(note_ids),
+            "exported": exported,
+            "skipped": skipped,
+            "failed": failed_count,
+            "bytes": total_bytes,
+        }
     except Exception:
         if upload_id:
             try:

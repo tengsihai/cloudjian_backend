@@ -10,10 +10,12 @@ from cloudjian_common import common, ddb_domains as ddbx
 def logic(event: Mapping[str, Any]) -> common.Response:
     caller = common.auth_guard(event)
     user_uuid = caller["user_uuid"]
-    items = [common.file_view(item) for item in ddbx.query_file_items(user_uuid)]
-    items.sort(key=lambda item: (-item["created_at"], item["file_id"]))
-    common.attach_log(event, items=len(items))
-    return common.ok({"items": items})
+    query = common.parse_query(event, code="FILE_PARAM_INVALID")
+    page, page_size = common.parse_paging(query, code="FILE_PARAM_INVALID")
+    raw_items, has_more = ddbx.query_file_items_page(user_uuid, page, page_size)
+    items = [common.file_view(item) for item in raw_items]
+    common.attach_log(event, items=len(items), page=page, page_size=page_size, has_more=has_more)
+    return common.ok({"items": items, "page": page, "page_size": page_size, "has_more": has_more})
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

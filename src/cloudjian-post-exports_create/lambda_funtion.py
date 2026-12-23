@@ -29,8 +29,21 @@ def _reject_pdf_quota(event: Mapping[str, Any], reason: str, retry_after: int) -
     )
 
 
-def _reserve_pdf_export(event: Mapping[str, Any], user_uuid: str) -> tuple[str, int, int, int]:
-    """占用用户并发锁、全局槽位并扣减限流/日配额；返回 (job_id, slot, rate_count, daily_count)。"""
+def _refund_pdf_quotas(user_uuid: str, quota_now: int) -> None:
+    """任务创建/投递/执行失败时按扣减时间窗口退还 PDF 频率与日配额。"""
+
+    for bucket, window_sec in (
+        (f"export_pdf_rate:{user_uuid}", const.EXPORT_PDF_RATE_WINDOW_SEC),
+        (f"export_pdf_daily:{user_uuid}", const.EXPORT_PDF_DAILY_WINDOW_SEC),
+    ):
+        try:
+            common.refund_rate_limit(bucket, window_sec, now=quota_now)
+        except Exception as exc:  # noqa: BLE001 - 退还失败由窗口 TTL 自然过期
+            common.record_soft_log(export_quota_refund_failed=type(exc).__name__)
+
+
+def _reserve_pdf_export(event: Mapping[str, Any], user_uuid: str) -> tuple[str, int, int, int, int]:
+    """占用用户并发锁、全局槽位并扣减限流/日配额；返回 (job_id, slot, rate_count, daily_count, quota_now)。"""
 
     job_id = common.new_ulid()
     busy = common.acquire_lock(
@@ -83,7 +96,7 @@ def _reserve_pdf_export(event: Mapping[str, Any], user_uuid: str) -> tuple[str, 
             "daily_quota",
             common.rate_limit_retry_after(const.EXPORT_PDF_DAILY_WINDOW_SEC, now),
         )
-    return job_id, slot, rate_count, daily_count
+    return job_id, slot, rate_count, daily_count, now
 
 
 def _collect_dir_notes(user_uuid: str, category_path: str, recursive: bool) -> list[dict[str, Any]]:
@@ -198,14 +211,14 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             ts = common.ts13(common.now_ms())
             key = common.export_pdf_key(user_uuid, note_id, ts)
             filename = f"{common.safe_filename(title)}.pdf"
-            job_id, slot, rate_count, daily_count = _reserve_pdf_export(event, user_uuid)
+            job_id, slot, rate_count, daily_count, quota_now = _reserve_pdf_export(event, user_uuid)
             scope = {
                 "kind": "note",
                 "note_id": note_id,
                 "key": key,
                 "filename": filename,
                 "title": title,
-                "reservation": {"slot": slot},
+                "reservation": {"slot": slot, "quota_now": quota_now},
             }
             try:
                 common.create_job(
@@ -218,12 +231,17 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 )
             except Exception as exc:  # noqa: BLE001
                 common.release_pdf_export_reservation(user_uuid, job_id, slot)
+                _refund_pdf_quotas(user_uuid, quota_now)
                 raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
             try:
                 common.invoke_pdf_worker(job_id, user_uuid)
             except Exception as exc:  # noqa: BLE001
-                common.delete_job(user_uuid, job_id)
+                try:
+                    common.delete_job(user_uuid, job_id)
+                except Exception as cleanup_exc:  # noqa: BLE001 - 任务记录由 TTL 兜底，仍须释放并退配额
+                    common.record_soft_log(export_delete_job_failed=type(cleanup_exc).__name__)
                 common.release_pdf_export_reservation(user_uuid, job_id, slot)
+                _refund_pdf_quotas(user_uuid, quota_now)
                 raise common.ApiError(500, "EXPORT_JOB_FAILED") from exc
             common.attach_log(
                 event,

@@ -92,12 +92,19 @@ class FakeSSM:
 
 
 class FakeCognito:
-    def __init__(self):
+    def __init__(self, existing: bool = False):
+        self.existing = existing
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def admin_create_user(self, **kwargs):
         self.calls.append(("create", kwargs))
+        if self.existing:
+            raise BOOTSTRAP.ClientError({"Error": {"Code": "UsernameExistsException"}})
         return {"User": {"Attributes": [{"Name": "sub", "Value": USER_UUID}]}}
+
+    def admin_get_user(self, **kwargs):
+        self.calls.append(("get", kwargs))
+        return {"Username": kwargs.get("Username"), "UserAttributes": [{"Name": "sub", "Value": USER_UUID}]}
 
     def admin_set_user_password(self, **kwargs):
         self.calls.append(("set_password", kwargs))
@@ -177,6 +184,52 @@ class BootstrapCredentialsTest(unittest.TestCase):
             self.assertNotIn(PASSWORD, err)
             self.assertIn(str(path), out)
             self.assertEqual(len(self.cognito.calls), 3)
+
+    def test_takeover_existing_user_does_not_write_unset_password(self):
+        self.cognito = FakeCognito(existing=True)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "credentials.txt"
+            code, out, err = self._run(
+                "--username", "admin",
+                "--password", PASSWORD,
+                "--credentials-file", str(path),
+            )
+            self.assertEqual(code, 0, err)
+            content = path.read_text(encoding="utf-8")
+            self.assertIn("username: admin", content)
+            self.assertIn(f"user_uuid: {USER_UUID}", content)
+            self.assertNotIn(PASSWORD, content)
+            self.assertIn("既有用户原密码", content)
+            self.assertIn("本文件未包含", content)
+            self.assertNotIn(PASSWORD, out)
+            self.assertNotIn(PASSWORD, err)
+            self.assertEqual(
+                [name for name, _ in self.cognito.calls],
+                ["create", "get", "add_group"],
+            )
+
+    def test_takeover_with_reset_flag_applies_and_writes_password(self):
+        self.cognito = FakeCognito(existing=True)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "credentials.txt"
+            code, out, err = self._run(
+                "--username", "admin",
+                "--password", PASSWORD,
+                "--reset-password",
+                "--credentials-file", str(path),
+            )
+            self.assertEqual(code, 0, err)
+            content = path.read_text(encoding="utf-8")
+            self.assertIn(f"password: {PASSWORD}", content)
+            self.assertIn(f"user_uuid: {USER_UUID}", content)
+            self.assertNotIn(PASSWORD, out)
+            self.assertEqual(
+                [name for name, _ in self.cognito.calls],
+                ["create", "get", "set_password", "add_group"],
+            )
+            set_call = dict(self.cognito.calls)["set_password"]
+            self.assertEqual(set_call["Password"], PASSWORD)
+            self.assertTrue(set_call["Permanent"])
 
     def test_explicit_credentials_file_is_0600_and_not_echoed(self):
         with tempfile.TemporaryDirectory() as tmpdir:

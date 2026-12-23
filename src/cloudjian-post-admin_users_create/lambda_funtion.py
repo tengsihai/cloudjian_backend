@@ -109,6 +109,10 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     }
     try:
         created_records = common.create_user_records(row)
+    except common.ApiError:
+        # 并发开号撞 username_lower 唯一项等 409 业务冲突：回滚 Cognito 后原样透传错误码。
+        _rollback_cognito(cognito, username)
+        raise
     except Exception as exc:  # noqa: BLE001 - 回滚 Cognito
         _rollback_cognito(cognito, username)
         raise common.ApiError(500, "COGNITO_ERROR") from exc

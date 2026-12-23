@@ -80,7 +80,7 @@ WORKERS = [
     # (文件夹, 函数名, 内存, 超时, 保留并发, 是否维护角色, 运行时, 层, Handler, 临时存储)
     ("cloudjian-jobs_run", "cloudjian-jobs-run-api", 1024, 900, "WorkerReservedConcurrency", False, None, None, None, None),
     ("cloudjian-maintenance", "cloudjian-maintenance-api", 1024, 900, "WorkerReservedConcurrency", True, None, None, None, None),
-    ("cloudjian-export-pdf_run", "cloudjian-export-pdf-run-api", 2048, 60, "WorkerReservedConcurrency", False, None, None, None, None),
+    ("cloudjian-export-pdf_run", "cloudjian-export-pdf-run-api", 2048, 90, "WorkerReservedConcurrency", False, None, None, None, None),
     ("cloudjian-pdf-render", "cloudjian-pdf-render-api", 2048, 60, "WorkerReservedConcurrency", False, "nodejs24.x", ["PdfLayer"], "index.handler", 1024),
 ]
 

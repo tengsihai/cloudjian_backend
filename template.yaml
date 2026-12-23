@@ -2908,7 +2908,7 @@ Resources:
       CodeUri: src/cloudjian-export-pdf_run/
       Role: !Ref LambdaRoleArn
       MemorySize: 2048
-      Timeout: 60
+      Timeout: 90
       ReservedConcurrentExecutions: !If
         - HasWorkerReservedConcurrency
         - !Ref WorkerReservedConcurrency

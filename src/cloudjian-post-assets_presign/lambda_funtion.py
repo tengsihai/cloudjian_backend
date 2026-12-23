@@ -52,7 +52,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     asset_id = common.new_ulid()
     key = common.asset_object_key(owner_uuid, note_id, asset_id, filename)
     try:
-        upload_url = common.presign_put(key, str(content_type), const.ASSET_PRESIGN_SEC)
+        presigned = common.presign_post(key, str(content_type), size, const.ASSET_PRESIGN_SEC)
     except Exception as exc:  # noqa: BLE001
         raise common.ApiError(500, "INTERNAL_ERROR") from exc
 
@@ -61,9 +61,9 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         {
             "asset_id": asset_id,
             "key": key,
-            "upload_url": upload_url,
-            "method": "PUT",
-            "headers": {"Content-Type": content_type},
+            "upload_url": presigned["upload_url"],
+            "method": "POST",
+            "fields": presigned["fields"],
             "expires_in": const.ASSET_PRESIGN_SEC,
             "expires_at": common.now_ms() + const.ASSET_PRESIGN_SEC * 1000,
         }

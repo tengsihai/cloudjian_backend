@@ -467,7 +467,7 @@ class RebuildWorkerGenerationTest(PatchCase):
         self.patch(
             JOBS_MOD,
             "_rebuild_write_publish_owner",
-            lambda owner, generation: state["calls"].append(("publish_owner", owner, generation)),
+            lambda owner, generation, *_args: state["calls"].append(("publish_owner", owner, generation)),
         )
         self.patch(
             JOBS_MOD,

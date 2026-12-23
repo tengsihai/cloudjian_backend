@@ -4,17 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from cloudjian_common import common, const
-
-
-def _find_meta_owner(asset_id: str) -> str | None:
-    for prefix in common.list_common_prefixes(const.USERS):
-        owner = prefix[len(const.USERS) :].rstrip("/")
-        if not owner or owner.startswith("_"):
-            continue
-        if common.head(common.asset_meta_key(owner, asset_id)) is not None:
-            return owner
-    return None
+from cloudjian_common import common
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -28,9 +18,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     meta, _etag = common.asset_meta(user_uuid, asset_id)
     owner_uuid = user_uuid
     if meta is None:
-        found = _find_meta_owner(asset_id)
-        if found and found != user_uuid:
-            raise common.ApiError(403, "ASSET_FORBIDDEN", "没有该图片的删除权限")
+        # 只按当前用户前缀读取 _meta：非 owner 与不存在统一 404，避免全量前缀探测与存在性 oracle。
         raise common.ApiError(404, "ASSET_NOT_FOUND")
     if meta.get("owner_uuid") != user_uuid:
         raise common.ApiError(403, "ASSET_FORBIDDEN", "没有该图片的删除权限")

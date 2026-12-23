@@ -16,12 +16,50 @@ def _basename(path: str) -> str:
     return path.rsplit("/", 1)[-1]
 
 
+def _all_dir_paths(owner_uuid: str) -> list[str]:
+    """一次查询取 owner 全部目录路径；旧 Layer 回退为逐层 ByParent 遍历。"""
+
+    loader = getattr(common, "list_all_dir_paths", None)
+    if callable(loader):
+        return [str(path) for path in loader(owner_uuid) if path]
+    paths: set[str] = set()
+    queue = [""]
+    scanned: set[str] = set()
+    while queue:
+        parent = queue.pop()
+        if parent in scanned:
+            continue
+        scanned.add(parent)
+        for meta in common.list_dir_metas(owner_uuid, parent):
+            path = str(meta.get("path") or "")
+            if path and path not in paths:
+                paths.add(path)
+                queue.append(path)
+    return sorted(paths)
+
+
 def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any]]:
     """按 owner 数据推导树（与 mine 同一套逻辑，可作用于任意 owner）。"""
 
     dir_metas = common.list_dir_metas(user_uuid, path)
     rows = common.read_index_rows(user_uuid, missing_ok=True)
     note_rows = [row for row in rows.values() if row.get("state") == const.TARGET_ACTIVE]
+    # 有更深层 category 的目录（例如存在 A/B 笔记则 A 有子项），预先一次算好避免逐目录扫描。
+    note_child_prefixes: set[str] = set()
+    for row in note_rows:
+        category = str(row.get("category_path") or "")
+        while "/" in category:
+            category = category.rsplit("/", 1)[0]
+            note_child_prefixes.add(category)
+    dir_paths_cache: list[str] | None = None
+
+    def _has_children(target: str) -> bool:
+        if target in note_child_prefixes:
+            return True
+        nonlocal dir_paths_cache
+        if dir_paths_cache is None:
+            dir_paths_cache = _all_dir_paths(user_uuid)
+        return any(dir_path.startswith(target + "/") for dir_path in dir_paths_cache)
 
     if path:
         exists = bool(dir_metas) or common.dir_exists(user_uuid, path) or any(
@@ -29,11 +67,6 @@ def _raw_tree_items(user_uuid: str, path: str, depth: int) -> list[dict[str, Any
         )
         if not exists:
             raise common.ApiError(404, "DIR_NOT_FOUND")
-
-    def _has_children(target: str) -> bool:
-        if common.list_dir_metas(user_uuid, target):
-            return True
-        return any(str(row.get("category_path") or "").startswith(target + "/") for row in note_rows)
 
     items: list[dict[str, Any]] = []
     for meta in sorted(dir_metas, key=lambda item: str(item.get("path") or "")):
@@ -122,6 +155,22 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
     """不传 path：各笔记本共享根 + note 级共享条目。"""
 
     items: list[dict[str, Any]] = []
+    rows_cache: dict[str, list[dict[str, Any]]] = {}
+    dir_paths_cache: dict[str, list[str]] = {}
+
+    def _active_rows(owner: str) -> list[dict[str, Any]]:
+        if owner not in rows_cache:
+            rows = common.read_index_rows(owner, missing_ok=True)
+            rows_cache[owner] = [
+                row for row in rows.values() if row.get("state") == const.TARGET_ACTIVE
+            ]
+        return rows_cache[owner]
+
+    def _dir_paths(owner: str) -> list[str]:
+        if owner not in dir_paths_cache:
+            dir_paths_cache[owner] = _all_dir_paths(owner)
+        return dir_paths_cache[owner]
+
     for share in common.find_incoming_shares(user_uuid):
         if share.get("status") != const.TARGET_ACTIVE:
             continue
@@ -143,21 +192,15 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
             root_name = target_dir.rsplit("/", 1)[-1]
             root_meta, _ = common.dir_meta(owner_uuid, target_dir)
             root_icon = root_meta.get("icon") if root_meta else None
-            # 根节点的 has_children：owner 树里是否存在更深条目
-            deeper = False
-            rows = common.read_index_rows(owner_uuid, missing_ok=True)
-            for row in rows.values():
-                if row.get("state") != const.TARGET_ACTIVE:
-                    continue
-                category = str(row.get("category_path") or "")
-                if category.startswith(target_dir + "/"):
-                    deeper = True
-                    break
+            # 根节点的 has_children：owner 树里是否存在更深条目（同 owner 多次共享复用聚合结果）。
+            deeper = any(
+                str(row.get("category_path") or "").startswith(target_dir + "/")
+                for row in _active_rows(owner_uuid)
+            )
             if not deeper:
-                for dir_path in common.list_dir_meta_paths(owner_uuid):
-                    if dir_path.startswith(target_dir + "/"):
-                        deeper = True
-                        break
+                deeper = any(
+                    dir_path.startswith(target_dir + "/") for dir_path in _dir_paths(owner_uuid)
+                )
             items.append(
                 {
                     "path": target_dir,
@@ -178,17 +221,11 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
             )
         elif record.get("target_type") == "note" and record.get("target_note_id"):
             note_id = str(record["target_note_id"])
-            pointer = common.get_note_map(owner_uuid, note_id)
-            if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
+            row = common.get_note_row(owner_uuid, note_id)
+            if not row or row.get("state") != const.TARGET_ACTIVE:
                 continue
-            note = common.get_note(owner_uuid, note_id)
-            if note is None:
-                continue
-            _p, frontmatter, _body, _text, _etag = note
-            slug = str(frontmatter.get("slug") or pointer.get("slug") or note_id)
-            category = str(
-                frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path") or ""
-            )
+            slug = str(row.get("slug") or note_id)
+            category = str(row.get("category_path") or "")
             note_path = f"{category}/{slug}.md" if category else f"{slug}.md"
             items.append(
                 {
@@ -201,11 +238,11 @@ def _shared_roots(user_uuid: str) -> list[dict[str, Any]]:
                     "level": level,
                     "name": f"{slug}.md",
                     "icon": None,
-                    "title": str(frontmatter.get("title") or ""),
+                    "title": str(row.get("title") or ""),
                     "type": "note",
                     "note_id": note_id,
-                    "created_at": frontmatter.get("created_at"),
-                    "updated_at": frontmatter.get("updated_at"),
+                    "created_at": row.get("created_at"),
+                    "updated_at": row.get("updated_at"),
                     "has_children": False,
                 }
             )

@@ -14,6 +14,9 @@ from cloudjian_common import common, const, ddb_domains as ddbx
 from contract_manifest import FUNCTION_LAYERS, FUNCTIONS, ROUTES
 
 TASKS = ("daily_reconcile", "daily_index_check", "weekly_contract", "repair_ttl")
+AUTH_PENDING_STALE_MS = 10 * 60 * 1000
+STUCK_JOB_AGE_MS = 30 * 60 * 1000
+IP_REGION_BACKFILL_LIMIT = 50
 
 def _queue_expired_trash_purges() -> dict[str, int]:
     """回收站超过 14 天的笔记交给 purge_notes 任务彻底删除。"""
@@ -64,21 +67,76 @@ def _queue_expired_trash_purges() -> dict[str, int]:
     return {"users": users, "notes": notes}
 
 
+def _reconcile_owner_index(owner_uuid: str, tokens: list[dict[str, str]], now: int) -> bool:
+    """按真源重建单个 owner 索引；内容一致跳过，写入用条件写 + 冲突重试。"""
+
+    owner_key = common.publish_owner_key(owner_uuid)
+    for attempt in range(3):
+        owner_doc, etag = common.get_json(owner_key, missing_ok=True)
+        if isinstance(owner_doc, dict):
+            raw_tokens = owner_doc.get("tokens")
+            if isinstance(raw_tokens, list):
+                existing = sorted(
+                    (
+                        {
+                            "token": str(entry.get("token") or ""),
+                            "note_id": str(entry.get("note_id") or ""),
+                            "status": str(entry.get("status") or ""),
+                        }
+                        for entry in raw_tokens
+                        if isinstance(entry, dict)
+                    ),
+                    key=lambda entry: entry["token"],
+                )
+                if existing == tokens:
+                    return False
+        else:
+            owner_doc = {
+                "schema_version": const.SCHEMA_VERSION,
+                "owner_uuid": owner_uuid,
+                "updated_at": now,
+                "tokens": [],
+            }
+        owner_doc["tokens"] = tokens
+        owner_doc["updated_at"] = now
+        try:
+            if etag:
+                common.put_json(owner_key, owner_doc, if_match=etag)
+            else:
+                common.put_json(owner_key, owner_doc, if_none_match=True)
+            return True
+        except common.S3Conflict:
+            if attempt == 2:
+                raise
+    return False
+
+
 def _reconcile_publish_by_note_index() -> dict[str, int]:
-    """回填/修复 publinks/_by_note/{note_id}.json 反查索引并写就绪标记（供搜索避免全量扫描）。"""
+    """回填/修复 publinks/_by_note/{note_id}.json 与 _owners 索引并写就绪标记。"""
 
     now = common.now_ms()
     active: dict[str, tuple[str, str]] = {}
+    owner_tokens: dict[str, dict[str, dict[str, str]]] = {}
     for item in common.list_all(const.PUBLINKS):
         key = item["key"]
         if "/_owners/" in key or "/_by_note/" in key or not key.endswith(".json"):
             continue
         value, _etag = common.get_json(key, missing_ok=True)
-        if not isinstance(value, dict) or value.get("status") != const.TARGET_ACTIVE or "expires_at" not in value:
+        if not isinstance(value, dict):
+            continue
+        raw_owner = str(value.get("owner_uuid") or "")
+        raw_token = str(value.get("token") or "")
+        if raw_owner and raw_token:
+            owner_tokens.setdefault(raw_owner, {})[raw_token] = {
+                "token": raw_token,
+                "note_id": str(value.get("note_id") or ""),
+                "status": str(value.get("status") or ""),
+            }
+        if value.get("status") != const.TARGET_ACTIVE or "expires_at" not in value:
             continue
         note_id = str(value.get("note_id") or "")
-        owner_uuid = str(value.get("owner_uuid") or "")
-        token = str(value.get("token") or "")
+        owner_uuid = raw_owner
+        token = raw_token
         if not note_id or not owner_uuid or not token:
             continue
         expires_at = value.get("expires_at")
@@ -143,6 +201,18 @@ def _reconcile_publish_by_note_index() -> dict[str, int]:
         except Exception as exc:  # noqa: BLE001
             common.record_soft_log(publink_by_note_reconcile_failed=type(exc).__name__)
 
+    owners_indexed = 0
+    owners_skipped = 0
+    for owner_uuid, token_map in sorted(owner_tokens.items()):
+        tokens = sorted(token_map.values(), key=lambda entry: entry["token"])
+        try:
+            if _reconcile_owner_index(owner_uuid, tokens, now):
+                owners_indexed += 1
+            else:
+                owners_skipped += 1
+        except Exception as exc:  # noqa: BLE001 - 派生 owner 索引失败由下一轮对账收敛
+            common.record_soft_log(publink_owner_reconcile_failed=type(exc).__name__)
+
     marker_written = True
     try:
         common.put_json(
@@ -161,17 +231,145 @@ def _reconcile_publish_by_note_index() -> dict[str, int]:
         "indexed": indexed,
         "skipped": skipped,
         "stale_removed": removed,
+        "owners_indexed": owners_indexed,
+        "owners_skipped": owners_skipped,
         "marker_written": 1 if marker_written else 0,
     }
 
 
+def _auth_pending_stats(rows: list[dict[str, Any]], now: int) -> tuple[int, int]:
+    pending = 0
+    stale = 0
+    for row in rows:
+        if not row.get("auth_pending"):
+            continue
+        pending += 1
+        try:
+            pending_at = int(row.get("auth_pending_at") or 0)
+        except (TypeError, ValueError):
+            pending_at = 0
+        if pending_at <= 0 or now - pending_at > AUTH_PENDING_STALE_MS:
+            stale += 1
+    return pending, stale
+
+
+def _backfill_ip_regions(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """异步回填公开 IP 归属地：请求路径只记 IP，维护任务按批补 location，失败不影响主流程。"""
+    now = common.now_ms()
+    lookups = 0
+    backfilled = 0
+    users_updated = 0
+    failed = 0
+    for row in rows:
+        owner = str(row.get("user_uuid") or "")
+        raw_logs = row.get("access_logs")
+        if not owner or not isinstance(raw_logs, list):
+            continue
+        logs = [dict(entry) for entry in raw_logs if isinstance(entry, dict)]
+        changed = False
+        for entry in logs:
+            ip = str(entry.get("ip") or "").strip()
+            if not ip:
+                continue
+            location = str(entry.get("location") or "").strip()
+            if location and location != "未知地区":
+                continue
+            if lookups >= IP_REGION_BACKFILL_LIMIT:
+                break
+            lookups += 1
+            resolved = common.region_of_ip(ip)
+            if resolved and resolved != "未知地区":
+                entry["location"] = resolved
+                changed = True
+                backfilled += 1
+        if not changed:
+            continue
+        try:
+            expected_updated = int(row.get("updated_at") or 0)
+            if common.update_registry_fields(
+                owner,
+                {"access_logs": logs, "updated_at": now},
+                expected_updated_at=expected_updated,
+            ):
+                users_updated += 1
+            else:
+                # 与鉴权/管理写入并发冲突，下一轮对账再回填，不覆盖新数据。
+                common.record_soft_log(ip_region_backfill_conflict=1)
+        except Exception as exc:  # noqa: BLE001 - 归属地只作展示
+            failed += 1
+            common.record_soft_log(ip_region_backfill_failed=type(exc).__name__)
+    return {
+        "ip_regions_backfilled": backfilled,
+        "ip_region_users": users_updated,
+        "ip_region_failed": failed,
+    }
+
+
+def _scan_stuck_jobs(cutoff_ms: int) -> list[dict[str, Any]]:
+    table = ddbx._table_for(const.ENV_JOBS_TABLE)
+    rows: list[dict[str, Any]] = []
+    kwargs: dict[str, Any] = {
+        "FilterExpression": "#status = :running AND #updated_at < :cutoff",
+        "ExpressionAttributeNames": {"#status": "status", "#updated_at": "updated_at"},
+        "ExpressionAttributeValues": {
+            ":running": const.JOB_STATUS_RUNNING,
+            ":cutoff": int(cutoff_ms),
+        },
+    }
+    while True:
+        response = table.scan(**kwargs)
+        for item in response.get("Items") or []:
+            if isinstance(item, dict):
+                rows.append(ddbx.job_doc_from_item(item))
+        start = response.get("LastEvaluatedKey")
+        if not start:
+            return rows
+        kwargs["ExclusiveStartKey"] = start
+
+
+def _requeue_stuck_jobs() -> dict[str, int]:
+    """运行中但长时间无推进的任务（如异步事件重试耗尽/OOM）重新投递续跑，避免永久卡住。"""
+    now = common.now_ms()
+    try:
+        jobs = _scan_stuck_jobs(now - STUCK_JOB_AGE_MS)
+    except Exception as exc:  # noqa: BLE001 - 扫描失败不影响其他对账
+        common.record_soft_log(stuck_job_scan_failed=type(exc).__name__)
+        return {"stuck_jobs": 0, "stuck_jobs_requeued": 0, "stuck_job_requeue_failed": 0}
+    requeued = 0
+    failed = 0
+    for job in jobs:
+        job_id = str(job.get("job_id") or "")
+        owner = str(job.get("owner_uuid") or "")
+        if not job_id or not owner:
+            continue
+        expires_at = int(job.get("expires_at") or 0)
+        if expires_at and expires_at <= now:
+            continue
+        try:
+            common.invoke_job_worker(job_id, "continue", owner)
+            requeued += 1
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            common.record_soft_log(stuck_job_requeue_failed=type(exc).__name__)
+    return {"stuck_jobs": len(jobs), "stuck_jobs_requeued": requeued, "stuck_job_requeue_failed": failed}
+
+
 def _daily_reconcile() -> dict[str, Any]:
-    users = len(common.read_registry() or [])
+    registry_rows = common.read_registry() or []
+    now = common.now_ms()
+    auth_pending_users, auth_pending_stale = _auth_pending_stats(registry_rows, now)
+    geo = _backfill_ip_regions(registry_rows)
     records = ddbx.scan_all_shares()
     purge = _queue_expired_trash_purges()
     publinks = _reconcile_publish_by_note_index()
+    stuck = _requeue_stuck_jobs()
     return {
-        "users": users,
+        "users": len(registry_rows),
+        "auth_pending_users": auth_pending_users,
+        "auth_pending_stale": auth_pending_stale,
+        "ip_regions_backfilled": geo["ip_regions_backfilled"],
+        "ip_region_users": geo["ip_region_users"],
+        "ip_region_failed": geo["ip_region_failed"],
         "shares_indexed": len(records),
         "revoked_skipped": sum(1 for record in records if record.get("status") != const.TARGET_ACTIVE),
         "trash_purge_users": purge["users"],
@@ -179,7 +377,11 @@ def _daily_reconcile() -> dict[str, Any]:
         "publinks_active": publinks["active_links"],
         "publinks_indexed": publinks["indexed"],
         "publinks_stale_removed": publinks["stale_removed"],
+        "publinks_owners_indexed": publinks.get("owners_indexed", 0),
         "publinks_index_ready": bool(publinks["marker_written"]),
+        "stuck_jobs": stuck["stuck_jobs"],
+        "stuck_jobs_requeued": stuck["stuck_jobs_requeued"],
+        "stuck_job_requeue_failed": stuck["stuck_job_requeue_failed"],
     }
 
 
@@ -869,6 +1071,13 @@ def _handle(event: dict[str, Any], context: Any) -> dict[str, Any]:
         metrics[const.METRIC_S3_CONFIG_ERROR] = 1
     if status == "failed":
         metrics[const.METRIC_MAINTENANCE_FAILED] = 1
+    if task == "daily_index_check" and int(summary.get("diffs") or 0) > 0:
+        metrics["IndexDrift"] = 1
+    if task == "daily_reconcile":
+        if int(summary.get("auth_pending_stale") or 0) > 0:
+            metrics["AuthPendingStale"] = 1
+        if int(summary.get("stuck_jobs_requeued") or 0) > 0:
+            metrics["StuckJobs"] = 1
     common.log_event(
         "EVENT maintenance",
         status=status,

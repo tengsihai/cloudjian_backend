@@ -1663,16 +1663,39 @@ def _validate_rebuild_user(owner: str, generation: str, expected_rows: int) -> i
     return len(items)
 
 
-def _rebuild_write_publish_owner(owner: str, generation: str) -> None:
-    gen = str(generation)
-    tokens: list[dict[str, Any]] = []
+def _scan_publish_tokens_by_owner() -> dict[str, list[dict[str, Any]]]:
+    """一次遍历 publinks 真源，按 owner 归集 token 清单；重建多个用户时复用同一轮扫描。"""
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for item in common.list_all(const.PUBLINKS):
         key = item["key"]
         if "/_owners/" in key or "/_by_note/" in key or not key.endswith(".json"):
             continue
         value, _etag = common.get_json(key, missing_ok=True)
-        if isinstance(value, dict) and value.get("owner_uuid") == owner:
-            tokens.append({"token": value.get("token"), "note_id": value.get("note_id"), "status": value.get("status")})
+        if not isinstance(value, dict):
+            continue
+        owner = str(value.get("owner_uuid") or "")
+        if not owner:
+            continue
+        grouped.setdefault(owner, []).append(
+            {"token": value.get("token"), "note_id": value.get("note_id"), "status": value.get("status")}
+        )
+    return grouped
+
+
+def _rebuild_write_publish_owner(
+    owner: str,
+    generation: str,
+    cache: dict[str, Any] | None = None,
+) -> None:
+    gen = str(generation)
+    grouped: Mapping[str, Sequence[Mapping[str, Any]]] | None = None
+    if cache is not None:
+        grouped = cache.get("by_owner")
+    if grouped is None:
+        grouped = _scan_publish_tokens_by_owner()
+        if cache is not None:
+            cache["by_owner"] = grouped
+    tokens = [dict(entry) for entry in (grouped.get(owner) or [])]
     common.put_json(
         common.publish_owner_key(owner, gen),
         {"schema_version": const.SCHEMA_VERSION, "owner_uuid": owner, "updated_at": common.now_ms(), "tokens": tokens},
@@ -1726,6 +1749,7 @@ def _job_rebuild_index_inner(
     scope = job.get("scope") or {}
     kind = str(scope.get("kind") or "all")
     cursor = dict(cursor) if isinstance(cursor, dict) else {}
+    publish_owner_cache: dict[str, Any] = {}
 
     users = cursor.get("users")
     if not isinstance(users, list):
@@ -1890,7 +1914,7 @@ def _job_rebuild_index_inner(
                 continue
 
         _validate_rebuild_user(uuid, job_id, user_scanned)
-        _rebuild_write_publish_owner(uuid, job_id)
+        _rebuild_write_publish_owner(uuid, job_id, publish_owner_cache)
         switched = common.switch_index_generation(uuid, job_id, str(user_base_generation))
         if not switched:
             latest_active = common.active_index_generation(uuid)

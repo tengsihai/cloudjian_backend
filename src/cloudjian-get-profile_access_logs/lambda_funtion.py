@@ -27,10 +27,16 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     items = deduped
 
     ip = common.client_ip(event)
+    current_location = "未知地区"
+    if ip:
+        for entry in items:
+            if str(entry.get("ip") or "") == ip and entry.get("location"):
+                current_location = str(entry["location"])
+                break
     common.attach_log(event, items=len(items[: const.ACCESS_LOG_LIMIT]), has_ip=bool(ip))
     return common.ok(
         {
-            "current": {"ip": ip, "location": common.region_of_ip(ip)},
+            "current": {"ip": ip, "location": current_location},
             "items": items[: const.ACCESS_LOG_LIMIT],
         },
         headers={"Cache-Control": "private, no-store"},

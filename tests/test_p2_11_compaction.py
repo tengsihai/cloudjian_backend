@@ -1,6 +1,7 @@
 """P2-11 搜索压缩墓碑回归测试。
 
-确保压缩不会丢弃 delete 墓碑：
+确保压缩不会丢弃 delete 墓碑，且默认阈值下存在未合并段即合并（段为 1d 生命周期）：
+- 默认阈值（1）：只有 1 个段也会合并进 base，无段时不写任何对象；
 - upsert→delete：删除旧 base posting；
 - 纯 delete 分片：仍重写受影响的 base 分片；
 - delete→upsert：以最后 upsert 为准；
@@ -141,7 +142,6 @@ class CompactionTest(unittest.TestCase):
     def setUp(self):
         self._patches: list[tuple[Any, str, Any]] = []
         self.store = FakeIndexStore()
-        self.patch(MAINT, "SEARCH_COMPACT_THRESHOLD", 1)
         self.patch(common, "search_shard", lambda term: 0)
         self.patch(common, "list_all", self.store.list_all)
         self.patch(common, "read_parquet", self.store.read_parquet)
@@ -170,6 +170,20 @@ class CompactionTest(unittest.TestCase):
 
     def base_terms(self):
         return {(r["term"], r["note_id"]): r["tf"] for r in self.store.base_rows.get(BASE_KEY, [])}
+
+    def test_default_threshold_compacts_single_segment(self):
+        # 段为 1d 生命周期：即使只有 1 个段，daily_index_check 也必须合并进 base
+        self.assertEqual(MAINT.SEARCH_COMPACT_THRESHOLD, 1)
+        self.store.add_segment(1, [{"term": "alpha", "note_id": "n1", "field": "body", "tf": 1, "op": "upsert"}])
+        cleaned = self.compact()
+        self.assertEqual(cleaned, 1)
+        self.assertEqual(self.base_terms(), {("alpha", "n1"): 1})
+        self.assertFalse(any(k.startswith(SEG_PREFIX) for k in self.store.objects))
+        self.assertIn(COMPACTION_KEY, self.store.objects)
+
+    def test_no_segments_is_noop(self):
+        self.assertEqual(self.compact(), 0)
+        self.assertEqual(self.store.write_order, [])
 
     def test_upsert_then_delete_removes_stale_base_posting(self):
         self.store.set_base(BASE_KEY, [{"term": "alpha", "note_id": "n1", "field": "body", "tf": 2}])

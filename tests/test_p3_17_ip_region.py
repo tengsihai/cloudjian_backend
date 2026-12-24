@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -116,6 +118,42 @@ class IpRegionTest(unittest.TestCase):
         self.assertEqual(logs[0]["location"], "日本 · 东京")
         self.assertEqual(self._looked_up, [])
         self.assertEqual(common._access_log_entry({"headers": {}}, 3000, "203.0.113.10")["location"], "日本 · 东京")
+
+    def test_to_simplified_zh_converts_place_names(self):
+        self.assertEqual(common.to_simplified_zh("日本 · 東京都"), "日本 · 东京都")
+        self.assertEqual(common.to_simplified_zh("日本 · 神奈川縣 · 橫濱"), "日本 · 神奈川县 · 横滨")
+        self.assertEqual(common.to_simplified_zh("美国 · 聖荷西"), "美国 · 圣荷西")
+        self.assertEqual(common.to_simplified_zh("澳大利亚 · 昆士蘭州"), "澳大利亚 · 昆士兰州")
+        self.assertEqual(common.to_simplified_zh("未知地区"), "未知地区")
+        self.assertEqual(common.to_simplified_zh(""), "")
+
+    def test_access_log_location_normalizes_previous_value(self):
+        self.assertEqual(common._access_log_location("8.8.8.8", "日本 · 東京都"), "日本 · 东京都")
+
+    def test_lookup_public_region_normalizes_ipwhois_zh_cn_output(self):
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit=-1):
+                return json.dumps(
+                    {
+                        "success": True,
+                        "country": "美国",
+                        "region": "加利福尼亞州",
+                        "city": "聖荷西",
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+
+        common._IP_REGION_CACHE.pop("8.8.8.8", None)
+        with mock.patch.object(common.urllib.request, "urlopen", lambda req, timeout=None: _Response()):
+            location = self._original_lookup("8.8.8.8")
+        common._IP_REGION_CACHE.pop("8.8.8.8", None)
+        self.assertEqual(location, "美国 · 圣荷西")
 
 
 if __name__ == "__main__":

@@ -154,6 +154,35 @@ class RegionLookupTest(PatchCase):
         result = ACCESS_MOD.logic({"headers": {}})
         self.assertEqual(result["body"]["current"]["location"], "未知地区")
 
+    def test_admin_last_login_region_normalizes_legacy_traditional_text(self):
+        row = {
+            "last_login_ip": "8.8.8.8",
+            "access_logs": [{"ip": "8.8.8.8", "location": "日本 · 東京都"}],
+        }
+        self.assertEqual(ADMIN_MOD._last_login_region(row), "日本 · 东京都")
+
+    def test_profile_access_logs_normalizes_legacy_traditional_text_without_mutating_row(self):
+        row = {
+            "access_logs": [
+                {
+                    "log_id": "x",
+                    "app": "Web",
+                    "accessed_at": 10,
+                    "ip": "8.8.8.8",
+                    "location": "美国 · 聖荷西",
+                }
+            ]
+        }
+        self.patch(common, "auth_guard", lambda event: {"user_uuid": "u1"})
+        self.patch(common, "registry_row", lambda owner: row)
+        self.patch(common, "client_ip", lambda event: "8.8.8.8")
+        self.patch(common, "attach_log", lambda *a, **k: None)
+        self.patch(common, "ok", lambda body, **k: {"body": body})
+        result = ACCESS_MOD.logic({"headers": {}})
+        self.assertEqual(result["body"]["current"]["location"], "美国 · 圣荷西")
+        self.assertEqual(result["body"]["items"][0]["location"], "美国 · 圣荷西")
+        self.assertEqual(row["access_logs"][0]["location"], "美国 · 聖荷西")
+
 
 class AssetsDeleteLookupTest(PatchCase):
     def test_missing_meta_is_uniform_404_without_prefix_scan(self):

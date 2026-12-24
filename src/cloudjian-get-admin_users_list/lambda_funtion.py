@@ -23,7 +23,7 @@ def _last_login_region(row: Mapping[str, Any]) -> str | None:
         if isinstance(entry, Mapping) and str(entry.get("ip") or "").strip() == ip:
             location = str(entry.get("location") or "").strip()
             if location:
-                return location
+                return common.to_simplified_zh(location)
     return "未知地区"
 
 

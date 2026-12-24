@@ -176,17 +176,39 @@ def query_child_dirs(owner_uuid: str, parent_path: str = "") -> list[dict[str, A
 
 
 def query_all_active_dir_metas(owner_uuid: str) -> list[dict[str, Any]]:
-    """一次 ByParent begins_with 查询返回 owner 的全部 active 目录（含嵌套历史数据）。"""
+    """从 ByParent 根层逐层等值查询 owner 的 active 目录（含历史嵌套数据）。
+
+    DynamoDB Query 的分区键只支持等值条件，不能对 gsi_parent_pk 用 begins_with；
+    按已发现的 path 作为父路径队列逐层查询，每个父级一次 Query。
+    """
+
     table = _table_for(const.ENV_DIRS_TABLE)
-    rows = _query_pages(
-        table,
-        IndexName="ByParent",
-        KeyConditionExpression=Key("gsi_parent_pk").begins_with(
-            f"OWNER#{owner_uuid}#PARENT#"
-        ),
-        ScanIndexForward=True,
-    )
-    return [dir_meta_from_item(item) for item in rows]
+    metas: list[dict[str, Any]] = []
+    queue = [""]
+    seen_parents: set[str] = set()
+    seen_paths: set[str] = set()
+    while queue:
+        parent = queue.pop()
+        if parent in seen_parents:
+            continue
+        seen_parents.add(parent)
+        rows = _query_pages(
+            table,
+            IndexName="ByParent",
+            KeyConditionExpression=Key("gsi_parent_pk").eq(
+                f"OWNER#{owner_uuid}#PARENT#{parent}"
+            ),
+            ScanIndexForward=True,
+        )
+        for item in rows:
+            meta = dir_meta_from_item(item)
+            path = str(meta.get("path") or "")
+            if not path or path in seen_paths:
+                continue
+            seen_paths.add(path)
+            metas.append(meta)
+            queue.append(path)
+    return sorted(metas, key=lambda meta: str(meta.get("path") or ""))
 
 
 def _trashed_dir_rows(owner_uuid: str, generation: str | None = None) -> list[dict[str, Any]]:

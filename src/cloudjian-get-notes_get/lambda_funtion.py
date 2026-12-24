@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from cloudjian_common import common, const
+from cloudjian_common import common, const, ddb
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -20,26 +20,43 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     if include not in ("content", "meta"):
         raise common.ApiError(400, "NOTE_PATH_INVALID")
 
-    owner_uuid = common.find_note_owner(caller_uuid, note_id)
+    # 一次定位到笔记索引行（route → active generation → 行），不再经
+    # find_note_owner + get_note_map + get_note 重复读同一行两遍。
+    item = ddb.get_note_item(note_id)
+    if not item:
+        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    owner_uuid = str(item.get("owner_uuid") or "")
     if not owner_uuid:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
-    pointer = common.get_note_map(owner_uuid, note_id)
-    if not pointer or pointer.get("state") != const.TARGET_ACTIVE:
+    pointer = ddb.note_pointer_from_item(item)
+    if pointer.get("state") != const.TARGET_ACTIVE:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
 
     pointer_category = str(pointer.get("category_path") or "")
     readable_cache: dict[str, bool] = {}
-    if caller_uuid != owner_uuid and not common.account_readable(owner_uuid, readable_cache):
-        raise common.ApiError(404, "NOTE_NOT_FOUND")
+    # auth_guard 已读过当前用户注册表行，直接复用用户名，避免再按 owner_uuid 读一次。
+    names: dict[str, str | None] = {caller_uuid: caller.get("username")}
+    if caller_uuid != owner_uuid:
+        # 与 common.account_readable 同口径读取 owner 注册表行，同时复用用户名，
+        # 并把可读性写入 cache 供 share_access_detail 跳过重复 GetItem。
+        owner_row = common.registry_row(owner_uuid)
+        readable = isinstance(owner_row, dict) and str(owner_row.get("status") or "") != const.USER_STATUS_DELETING
+        readable_cache[owner_uuid] = readable
+        if not readable:
+            raise common.ApiError(404, "NOTE_NOT_FOUND")
+        names[owner_uuid] = owner_row.get("username") if owner_row else None
     detail = common.share_access_detail(caller_uuid, owner_uuid, note_id, pointer_category, cache=readable_cache)
     level = detail["level"]
     if level is None:
         raise common.ApiError(403, "SHARE_REVOKED" if detail["revoked"] else "SHARE_FORBIDDEN")
 
-    note = common.get_note(owner_uuid, note_id)
-    if note is None:
+    obj = common.get_object(str(pointer.get("key") or ""), missing_ok=True)
+    if obj is None:
         raise common.ApiError(404, "NOTE_NOT_FOUND")
-    _pointer, frontmatter, body, _text, etag = note
+    frontmatter, body = common.document_from_bytes(obj["body"])
+    if not frontmatter.get("note_id"):
+        frontmatter["note_id"] = note_id
+    etag = obj.get("etag")
 
     category_path = frontmatter.get("category") if frontmatter.get("category") is not None else pointer.get("category_path")
     updated_by = frontmatter.get("updated_by")
@@ -47,7 +64,6 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     contributor_ids = [str(uid) for uid in (frontmatter.get("contributors") or []) if isinstance(uid, str)]
     if not contributor_ids:
         contributor_ids = [owner_uuid] + ([updated_by] if updated_by and updated_by != owner_uuid else [])
-    names: dict[str, str | None] = {}
     for uid in [owner_uuid, *([updated_by] if updated_by else []), *contributor_ids]:
         if uid and uid not in names:
             row = common.registry_row(uid)

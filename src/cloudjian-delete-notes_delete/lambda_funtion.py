@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from cloudjian_common import common, const, ddb
+from cloudjian_common import common, const
 
 
 def _trash_document(frontmatter: Mapping[str, Any], body: str, now: int, deleted_by: str) -> str:
@@ -101,23 +101,15 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if conflict:
             raise common.job_running_error(conflict)
         generation = common.active_index_generation(owner_uuid)
-        item = ddb.get_note_item(note_id, owner_uuid=owner_uuid, generation=generation)
-        if not item:
+        note = common.get_note(owner_uuid, note_id, generation=generation)
+        if note is None:
+            # 仅在读不到可删除笔记时再查状态，区分已删除（409）与不存在（404）。
+            pointer = common.get_note_map(owner_uuid, note_id, generation=generation)
+            if pointer and pointer.get("state") == const.TARGET_TRASHED:
+                raise common.ApiError(409, "DELETE_CONFLICT")
             raise common.ApiError(404, "NOTE_NOT_FOUND")
-        pointer = ddb.note_pointer_from_item(item)
-        if pointer.get("state") == const.TARGET_TRASHED:
-            raise common.ApiError(409, "DELETE_CONFLICT")
-        if pointer.get("state") != const.TARGET_ACTIVE:
-            raise common.ApiError(404, "NOTE_NOT_FOUND")
-        # 直接按索引行指针读正文，避免 get_note 再重读同一条笔记行。
-        obj = common.get_object(str(pointer.get("key") or ""), missing_ok=True)
-        if obj is None:
-            raise common.ApiError(404, "NOTE_NOT_FOUND")
-        raw_body = obj["body"]
-        frontmatter, body = common.document_from_bytes(raw_body)
-        if not frontmatter.get("note_id"):
-            frontmatter["note_id"] = note_id
-        etag = obj.get("etag")
+        pointer, frontmatter, body, raw_text, etag = note
+        raw_body = raw_text.encode("utf-8")
         if if_match and if_match.strip() and if_match != etag and if_match.strip('"') != str(etag or "").strip('"'):
             raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": etag})
 

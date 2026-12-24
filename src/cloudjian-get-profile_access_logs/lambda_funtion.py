@@ -24,7 +24,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
                 continue
             seen_ips.add(ip)
         deduped.append(entry)
-    items = deduped
+    items = []
+    for entry in deduped:
+        normalized = dict(entry)
+        if "location" in normalized:
+            normalized["location"] = common.to_simplified_zh(str(normalized.get("location") or ""))
+        items.append(normalized)
 
     ip = common.client_ip(event)
     current_location = "未知地区"

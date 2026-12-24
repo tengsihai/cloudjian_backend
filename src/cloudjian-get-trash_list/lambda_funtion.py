@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Mapping
 
 from cloudjian_common import common, const, ddb_domains as ddbx
+
+TRASH_READ_WORKERS = 8
 
 
 def _days_left(purge_after: int | None, now: int) -> int:
@@ -13,6 +16,34 @@ def _days_left(purge_after: int | None, now: int) -> int:
         return 0
     days = math.ceil((int(purge_after) - now) / const.MS_PER_DAY)
     return max(0, min(const.TRASH_RETENTION_DAYS, int(days)))
+
+
+def _read_trash_note(key: str) -> tuple[str, dict[str, Any] | None]:
+    """并发读取单个回收站副本的 Frontmatter；返回 (状态, 条目)。"""
+    obj = common.get_object(key, missing_ok=True)
+    if obj is None:
+        return "missing", None
+    try:
+        frontmatter, _body = common.document_from_bytes(obj["body"])
+    except common.ApiError:
+        return "corrupt", None
+    category = frontmatter.get("original_category")
+    slug = frontmatter.get("original_slug") or frontmatter.get("slug")
+    if category is None or not slug:
+        return "corrupt", None
+    full_path = f"{category}/{slug}" if category else str(slug)
+    purge_after = frontmatter.get("purge_after")
+    if purge_after is None and frontmatter.get("trashed_at"):
+        purge_after = int(frontmatter["trashed_at"]) + const.TRASH_RETENTION_MS
+    return "ok", {
+        "type": "note",
+        "path": full_path,
+        "name": str(slug),
+        "note_id": frontmatter.get("note_id") or key.rsplit("/", 1)[-1][:-3],
+        "deleted_at": int(frontmatter.get("trashed_at") or 0),
+        "deleted_by": str(frontmatter.get("deleted_by") or ""),
+        "purge_after": int(purge_after or 0),
+    }
 
 
 def logic(event: Mapping[str, Any]) -> common.Response:
@@ -36,37 +67,26 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     corrupt = 0
     note_total = 0
     prefix = common.user_key(user_uuid, const.TRASH)
-    for item in common.list_all(prefix):
-        key = item["key"]
-        if not key.endswith(".md"):
-            continue
-        obj = common.get_object(key, missing_ok=True)
-        if obj is None:
-            continue
-        frontmatter, _body = common.document_from_bytes(obj["body"])
-        category = frontmatter.get("original_category")
-        slug = frontmatter.get("original_slug") or frontmatter.get("slug")
-        if category is None or not slug:
+    md_keys = [str(item["key"]) for item in common.list_all(prefix) if str(item.get("key") or "").endswith(".md")]
+    if md_keys:
+        # 在主线程先初始化共享 S3 客户端，避免工作线程并发创建；同时让目录查询与笔记读取重叠。
+        common.s3()
+        workers = min(TRASH_READ_WORKERS, len(md_keys))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="trash-list") as pool:
+            futures = [pool.submit(_read_trash_note, key) for key in md_keys]
+            dir_rows = ddbx.query_trashed_dirs(user_uuid)
+            results = [future.result() for future in futures]
+    else:
+        dir_rows = ddbx.query_trashed_dirs(user_uuid)
+        results = []
+    for status, entry in results:
+        if status == "corrupt":
             corrupt += 1
-            continue
-        note_total += 1
-        full_path = f"{category}/{slug}" if category else str(slug)
-        purge_after = frontmatter.get("purge_after")
-        if purge_after is None and frontmatter.get("trashed_at"):
-            purge_after = int(frontmatter["trashed_at"]) + const.TRASH_RETENTION_MS
-        entries.append(
-            {
-                "type": "note",
-                "path": full_path,
-                "name": str(slug),
-                "note_id": frontmatter.get("note_id") or key.rsplit("/", 1)[-1][:-3],
-                "deleted_at": int(frontmatter.get("trashed_at") or 0),
-                "deleted_by": str(frontmatter.get("deleted_by") or ""),
-                "purge_after": int(purge_after or 0),
-            }
-        )
+        elif status == "ok" and entry is not None:
+            note_total += 1
+            entries.append(entry)
 
-    for value in ddbx.query_trashed_dirs(user_uuid):
+    for value in dir_rows:
         dir_path = str(value.get("path") or "")
         if not dir_path:
             continue
@@ -106,8 +126,12 @@ def logic(event: Mapping[str, Any]) -> common.Response:
     entries.extend(synthetic)
 
     operator_names: dict[str, str] = {}
+    caller_name = str(caller.get("username") or "")
     for value in {str(entry.get("deleted_by") or "") for entry in entries}:
         if not value:
+            continue
+        if value == user_uuid and caller_name:
+            operator_names[value] = caller_name
             continue
         row = common.registry_row(value) or {}
         operator_names[value] = str(row.get("username") or "")
@@ -120,6 +144,14 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         exists = any(entry["path"] == path or str(entry["path"]).startswith(path + "/") for entry in entries)
         if not exists:
             raise common.ApiError(404, "TRASH_PATH_NOT_FOUND")
+
+    parent_paths: set[str] = set()
+    for entry in entries:
+        entry_path = str(entry["path"])
+        index = entry_path.rfind("/")
+        while index > 0:
+            parent_paths.add(entry_path[:index])
+            index = entry_path.rfind("/", 0, index)
 
     selected: list[dict[str, Any]] = []
     for entry in entries:
@@ -135,10 +167,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         relative_depth = relative.count("/") + 1
         if relative_depth > depth:
             continue
-        has_children = any(
-            str(other["path"]).startswith(entry_path + "/") and other is not entry
-            for other in entries
-        )
+        has_children = entry_path in parent_paths
         selected.append(
             {
                 "type": entry["type"],

@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+import random
 import struct
 import time
 import zlib
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence, TypeVar
 from urllib.parse import quote
+
+from botocore.exceptions import ClientError
 
 from cloudjian_common import common, const, ddb, ddb_domains as ddbx
 
@@ -23,6 +26,17 @@ ZIP_PART_SIZE = 8 * 1024 * 1024
 ZIP_MAX_UINT32 = 0xFFFFFFFF
 ZIP_MAX_ENTRIES = 0xFFFF
 _DESC_KEY = "description"
+DDB_THROTTLE_CODES = frozenset({
+    "ProvisionedThroughputExceededException",
+    "RequestLimitExceeded",
+    "SlowDown",
+    "Throttling",
+    "ThrottlingException",
+})
+DDB_THROTTLE_MAX_ATTEMPTS = 20
+DDB_THROTTLE_BASE_DELAY_SEC = 0.25
+DDB_THROTTLE_MAX_DELAY_SEC = 2.0
+_T = TypeVar("_T")
 
 
 class _JobConflict(Exception):
@@ -49,6 +63,22 @@ class _Budget:
             self.yielded = True
             return True
         return False
+
+
+def _retry_ddb_throttle(fn: Callable[[], _T]) -> _T:
+    """低预置容量下 DynamoDB 限流按指数退避重试；非限流异常原样抛出。"""
+    attempt = 0
+    while True:
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001 - 仅重试明确的 DynamoDB 限流错误
+            code = str(((getattr(exc, "response", None) or {}).get("Error") or {}).get("Code") or "")
+            if not isinstance(exc, ClientError) or code not in DDB_THROTTLE_CODES or attempt >= DDB_THROTTLE_MAX_ATTEMPTS - 1:
+                raise
+            delay = min(DDB_THROTTLE_MAX_DELAY_SEC, DDB_THROTTLE_BASE_DELAY_SEC * (2 ** attempt))
+            attempt += 1
+            if delay > 0:
+                time.sleep(delay + random.uniform(0, delay * 0.25))
 
 
 def _attempts(cursor: Any) -> dict[str, int]:
@@ -1468,6 +1498,23 @@ def _rebuild_note_keys(owner: str) -> list[str]:
     return keys
 
 
+def _rebuild_distinct_note_ids(owner: str) -> set[str]:
+    """有效对象去重后的 note_id 集合；同一 note_id 多对象时 shadow 只有一行。"""
+    note_ids: set[str] = set()
+    for key in _rebuild_note_keys(owner):
+        obj = common.get_object(key, missing_ok=True)
+        if obj is None:
+            continue
+        try:
+            frontmatter, _body = common.document_from_bytes(obj["body"])
+        except Exception:  # noqa: BLE001 - 与扫描阶段相同的损坏跳过口径
+            continue
+        note_id = str(frontmatter.get("note_id") or "")
+        if note_id:
+            note_ids.add(note_id)
+    return note_ids
+
+
 def _rebuild_reset_user(owner: str, generation: str, kind: str = "user") -> None:
     """scan 起点：只清该用户 shadow 代际的搜索索引、staging、DDB 行、refs 与回收站目录行。
 
@@ -1485,7 +1532,7 @@ def _rebuild_reset_user(owner: str, generation: str, kind: str = "user") -> None
         ]
         if staging_keys:
             common.delete_many(staging_keys)
-    common.clear_ddb_notes(owner, gen)
+    _retry_ddb_throttle(lambda: common.clear_ddb_notes(owner, gen))
     common.write_refs(
         owner,
         {"schema_version": const.SCHEMA_VERSION, "updated_at": common.now_ms(), "refs": {}},
@@ -1571,7 +1618,7 @@ def _rebuild_scan_batch(
             links=common.parse_wiki_links(body),
             files=common.parse_file_refs(body),
         )
-        common.append_index_row(owner, row, generation=gen)
+        _retry_ddb_throttle(lambda: common.append_index_row(owner, row, generation=gen))
         for asset_id in dict.fromkeys(common.asset_placeholders(body)):
             note_ids = refs_acc.setdefault(asset_id, [])
             if note_id not in note_ids:
@@ -1671,9 +1718,13 @@ def _rebuild_flush_batch(
 def _validate_rebuild_user(owner: str, generation: str, expected_rows: int) -> int:
     """校验 shadow 代际：全分页读取 DDB 行，核对归属/代际/状态/行数。"""
     gen = str(generation)
-    items = ddb.query_all_notes(owner, gen)
+    items = _retry_ddb_throttle(lambda: ddb.query_all_notes(owner, gen))
     if len(items) != int(expected_rows):
-        raise RuntimeError("rebuild_validation_count")
+        # 同一 note_id 的历史重复对象会折叠为同一 shadow 行；按有效对象去重集合核对。
+        row_ids = {str(item.get("note_id") or "") for item in items}
+        row_ids.discard("")
+        if row_ids != _rebuild_distinct_note_ids(owner):
+            raise RuntimeError("rebuild_validation_count")
     owner_key = f"USER#{owner}#GEN#{gen}"
     expected_sk = f"GEN#{gen}"
     for item in items:
@@ -1850,7 +1901,7 @@ def _job_rebuild_index_inner(
                 if budget.expired():
                     return 0, [], False, {"cursor": _cursor_out(False)}
                 _reset_public_index(job_id)
-                public_base_generation = common.begin_public_index_build(job_id)
+                public_base_generation = _retry_ddb_throttle(lambda: common.begin_public_index_build(job_id))
         updated = common.update_job_fields(job, {"total": total})
         if updated is None:
             raise _JobConflict()
@@ -1949,7 +2000,7 @@ def _job_rebuild_index_inner(
 
         _validate_rebuild_user(uuid, job_id, user_scanned)
         _rebuild_write_publish_owner(uuid, job_id, publish_owner_cache)
-        switched = common.switch_index_generation(uuid, job_id, str(user_base_generation))
+        switched = _retry_ddb_throttle(lambda: common.switch_index_generation(uuid, job_id, str(user_base_generation)))
         if not switched:
             latest_active = common.active_index_generation(uuid)
             if latest_active != job_id:
@@ -1972,9 +2023,11 @@ def _job_rebuild_index_inner(
             for uuid in users:
                 if common.active_index_generation(uuid) != job_id:
                     raise RuntimeError("rebuild_public_validation_failed")
-            switched_public = common.switch_public_index_generation(
-                job_id,
-                str(public_base_generation if public_base_generation is not None else const.DEFAULT_INDEX_GENERATION),
+            switched_public = _retry_ddb_throttle(
+                lambda: common.switch_public_index_generation(
+                    job_id,
+                    str(public_base_generation if public_base_generation is not None else const.DEFAULT_INDEX_GENERATION),
+                )
             )
             if not switched_public and common.public_index_active_generation() != job_id:
                 raise RuntimeError("public_generation_switch_conflict")

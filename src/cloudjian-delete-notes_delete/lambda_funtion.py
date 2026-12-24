@@ -19,13 +19,17 @@ def _trash_document(frontmatter: Mapping[str, Any], body: str, now: int, deleted
 
 
 def _move_assets(owner_uuid: str, note_id: str, body: str, generation: str | None = None) -> tuple[int, int, str | None]:
+    asset_ids = list(dict.fromkeys(common.asset_placeholders(body)))
+    if not asset_ids:
+        # 正文没有图片引用时无需读取 assets/_refs.msgpack。
+        return 0, 0, None
     gen = generation if generation is not None else common.active_index_generation(owner_uuid)
     refs_doc = common.read_refs(owner_uuid, generation=gen)
     moved = 0
     failed = 0
     failed_reason: str | None = None
     moved_ids: list[str] = []
-    for asset_id in dict.fromkeys(common.asset_placeholders(body)):
+    for asset_id in asset_ids:
         try:
             meta, _etag = common.asset_meta(owner_uuid, asset_id)
             if not meta:
@@ -97,28 +101,30 @@ def logic(event: Mapping[str, Any]) -> common.Response:
         if conflict:
             raise common.job_running_error(conflict)
         generation = common.active_index_generation(owner_uuid)
-        public_generation = common.public_index_write_generation()
-        pointer = common.get_note_map(owner_uuid, note_id, generation=generation)
-        if not pointer:
-            raise common.ApiError(404, "NOTE_NOT_FOUND")
-        if pointer.get("state") == const.TARGET_TRASHED:
-            raise common.ApiError(409, "DELETE_CONFLICT")
         note = common.get_note(owner_uuid, note_id, generation=generation)
         if note is None:
+            # 仅在读不到可删除笔记时再查状态，区分已删除（409）与不存在（404）。
+            pointer = common.get_note_map(owner_uuid, note_id, generation=generation)
+            if pointer and pointer.get("state") == const.TARGET_TRASHED:
+                raise common.ApiError(409, "DELETE_CONFLICT")
             raise common.ApiError(404, "NOTE_NOT_FOUND")
-        _pointer, frontmatter, body, text, etag = note
+        pointer, frontmatter, body, raw_text, etag = note
+        raw_body = raw_text.encode("utf-8")
         if if_match and if_match.strip() and if_match != etag and if_match.strip('"') != str(etag or "").strip('"'):
             raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": etag})
 
+        public_token = frontmatter.get("public_token")
+        public_generation = common.public_index_write_generation() if public_token else None
         old_version = int(frontmatter.get("version") or 1)
         old_key = str(pointer.get("key") or "")
         now = common.now_ms()
         trash_document = _trash_document(frontmatter, body, now, caller_uuid)
-        trash_fm, _trash_body = common.document_from_bytes(trash_document.encode("utf-8"))
+        trash_document_bytes = trash_document.encode("utf-8")
+        trash_fm, _trash_body = common.document_from_bytes(trash_document_bytes)
         trash_key = common.trash_key(owner_uuid, note_id)
         common.put_bytes(
             trash_key,
-            trash_document.encode("utf-8"),
+            trash_document_bytes,
             const.MARKDOWN_CONTENT_TYPE,
             if_none_match=True,
             tags={const.TAG_RETENTION_KEY: const.TAG_RETENTION_30D},
@@ -129,7 +135,7 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             owner_uuid,
             pointer,
             trash_fm,
-            len(text.encode("utf-8")),
+            len(raw_body),
             state=const.TARGET_TRASHED,
             trashed_at=now,
             links=common.parse_wiki_links(body),
@@ -159,22 +165,18 @@ def logic(event: Mapping[str, Any]) -> common.Response:
             raise common.ApiError(412, "NOTE_CONFLICT", headers={"ETag": (latest or {}).get("etag")})
 
         moved, failed, failed_reason = _move_assets(owner_uuid, note_id, body, generation=generation)
-        common.write_search_delete(
-            owner_uuid,
+        # 私有与公开搜索删除段共用同一份分词结果，避免有公开链接时重复分词/编码。
+        search_rows = common.search_postings_rows(
             note_id,
+            "delete",
             str(frontmatter.get("title") or ""),
             list(frontmatter.get("tags") or []),
             body,
-            generation=generation,
         )
-        if frontmatter.get("public_token"):
-            common.write_public_search_delete(
-                note_id,
-                str(frontmatter.get("title") or ""),
-                list(frontmatter.get("tags") or []),
-                body,
-                generation=public_generation,
-            )
+        if search_rows:
+            common.write_search_segment(owner_uuid, search_rows, generation=generation)
+            if public_token:
+                common.write_public_search_segment(search_rows, generation=public_generation)
 
         if old_key:
             try:

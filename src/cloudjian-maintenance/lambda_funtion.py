@@ -401,7 +401,10 @@ def _repair_ttl() -> dict[str, Any]:
     }
 
 
-SEARCH_COMPACT_THRESHOLD = 50
+# 段对象打 cj:retention=1d，生命周期会在创建后 1–2 天内删除；若等待段数阈值，
+# 低写入用户（尤其重建后只有少量段的用户）的段会在合并前过期，导致 base 缺 posting。
+# daily_index_check 每日运行，存在未合并段即合并进 base（1 段也合并）。
+SEARCH_COMPACT_THRESHOLD = 1
 
 
 def _compaction_pending_key(compaction_key: str) -> str:

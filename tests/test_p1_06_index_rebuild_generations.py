@@ -424,6 +424,7 @@ class RebuildWorkerGenerationTest(PatchCase):
         item = ddb.note_item_from_row(make_note_row(), GENERATION)
         self.patch(ddb, "query_all_notes", lambda owner, generation: [copy.deepcopy(item)])
         self.assertEqual(JOBS_MOD._validate_rebuild_user(OWNER_UUID, GENERATION, 1), 1)
+        self.patch(JOBS_MOD, "_rebuild_distinct_note_ids", lambda owner: {NOTE_ID, "OTHER"})
         with self.assertRaises(RuntimeError):
             JOBS_MOD._validate_rebuild_user(OWNER_UUID, GENERATION, 2)
         bad = copy.deepcopy(item)
@@ -431,6 +432,72 @@ class RebuildWorkerGenerationTest(PatchCase):
         self.patch(ddb, "query_all_notes", lambda owner, generation: [bad])
         with self.assertRaises(RuntimeError):
             JOBS_MOD._validate_rebuild_user(OWNER_UUID, GENERATION, 1)
+
+    def test_validate_rebuild_user_accepts_duplicate_note_ids(self):
+        item1 = ddb.note_item_from_row(make_note_row(note_id="N1", key="k1.md"), GENERATION)
+        item2 = ddb.note_item_from_row(make_note_row(note_id="N2", key="k2.md"), GENERATION)
+        self.patch(ddb, "query_all_notes", lambda owner, generation: [copy.deepcopy(item1), copy.deepcopy(item2)])
+        self.patch(JOBS_MOD, "_rebuild_note_keys", lambda owner: ["a.md", "b.md", "c.md"])
+        self.patch(common, "get_object", lambda key, missing_ok=True: {"body": key.encode("utf-8")})
+        self.patch(
+            common,
+            "document_from_bytes",
+            lambda body: ({"note_id": {"a.md": "N1", "b.md": "N1", "c.md": "N2"}[body.decode("utf-8")]}, ""),
+        )
+        self.assertEqual(JOBS_MOD._validate_rebuild_user(OWNER_UUID, GENERATION, 3), 2)
+        self.patch(ddb, "query_all_notes", lambda owner, generation: [copy.deepcopy(item1)])
+        with self.assertRaises(RuntimeError):
+            JOBS_MOD._validate_rebuild_user(OWNER_UUID, GENERATION, 3)
+
+    def test_rebuild_scan_retries_ddb_throttle(self):
+        err_cls = sys.modules["botocore.exceptions"].ClientError
+        self.patch(JOBS_MOD, "DDB_THROTTLE_BASE_DELAY_SEC", 0)
+        self.patch(JOBS_MOD, "DDB_THROTTLE_MAX_DELAY_SEC", 0)
+        self.patch(common, "list_outgoing_shares", lambda owner: [])
+        self.patch(common, "get_object", lambda key, missing_ok=True: {"body": b"hello"})
+        self.patch(
+            common,
+            "document_from_bytes",
+            lambda body: (
+                {
+                    "note_id": NOTE_ID,
+                    "title": "Hello",
+                    "slug": "hello",
+                    "category": "cat",
+                    "tags": [],
+                    "lang": "en",
+                    "version": 1,
+                    "created_at": 1,
+                    "updated_at": 2,
+                },
+                "hello",
+            ),
+        )
+        calls: list[Any] = []
+
+        def append(owner, row, generation=None):
+            calls.append((owner, row["note_id"], generation))
+            if len(calls) < 3:
+                raise err_cls({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "PutItem")
+
+        self.patch(common, "append_index_row", append)
+        scanned, _refs, _dirs, search_rows, _public, corrupt, _keys, consumed = JOBS_MOD._rebuild_scan_batch(
+            OWNER_UUID, [NOTE_KEY], JOBS_MOD._Budget(None), GENERATION
+        )
+        self.assertEqual(len(calls), 3)
+        self.assertEqual((scanned, corrupt, consumed), (1, 0, 1))
+        self.assertTrue(search_rows)
+
+        calls.clear()
+
+        def conflict(owner, row, generation=None):
+            calls.append(1)
+            raise RuntimeError("note_route_conflict")
+
+        self.patch(common, "append_index_row", conflict)
+        with self.assertRaises(RuntimeError):
+            JOBS_MOD._rebuild_scan_batch(OWNER_UUID, [NOTE_KEY], JOBS_MOD._Budget(None), GENERATION)
+        self.assertEqual(len(calls), 1)
 
     def _base_worker_patches(self, state: dict[str, Any]):
         self.patch(common, "active_index_generation", lambda owner: state["active"])

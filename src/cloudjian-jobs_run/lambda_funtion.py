@@ -1080,6 +1080,7 @@ def _job_delete_user(owner: str, job: Mapping[str, Any], cursor: Any, budget: _B
     username = str(row.get("username") or "")
     username_lower = str(row.get("username_lower") or username.lower())
     ddbx.delete_all_file_items(owner)
+    ddbx.delete_api_keys_for_user(owner)
     ddbx.delete_profile_item(owner)
     ddb.delete_index_generation_state(owner)
     if username_lower:

@@ -65,6 +65,11 @@ ROUTES = [
     ("cloudjian-put-profile_update", "cloudjian-profile-update-api", "PUT /profile", "JWT", []),
     ("cloudjian-post-profile_password", "cloudjian-profile-password-api", "POST /profile/password", "JWT", []),
     ("cloudjian-get-profile_access_logs", "cloudjian-profile-access-logs-api", "GET /profile/access-logs", "JWT", []),
+    ("cloudjian-get-profile_api_keys", "cloudjian-profile-api-keys-list-api", "GET /profile/api-keys", "JWT", []),
+    ("cloudjian-post-profile_api_keys", "cloudjian-profile-api-keys-create-api", "POST /profile/api-keys", "JWT", []),
+    ("cloudjian-patch-profile_api_keys", "cloudjian-profile-api-keys-update-api", "PATCH /profile/api-keys/{key_id}", "JWT", []),
+    ("cloudjian-delete-profile_api_keys", "cloudjian-profile-api-keys-delete-api", "DELETE /profile/api-keys/{key_id}", "JWT", []),
+    ("cloudjian-post-mcp", "cloudjian-mcp-invoke-api", "POST /mcp", "NONE", []),
 ]
 
 # template.yaml 中 Layer 逻辑 ID -> Lambda Layer 名

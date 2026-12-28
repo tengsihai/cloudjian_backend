@@ -36,6 +36,7 @@ ERROR_METRICS = {
     "JOB_RUNNING": "JobRunning",
     "SHARE_REVOKED": "ShareRevoked",
     "PUBLIC_RATE_LIMITED": "PublicRateLimited",
+    "API_KEY_RATE_LIMITED": "ApiKeyRateLimited",
 }
 
 # 时间
@@ -155,6 +156,40 @@ EXPORT_PDF_RATE_LIMIT = 10
 EXPORT_PDF_RATE_WINDOW_SEC = 600
 EXPORT_PDF_DAILY_LIMIT = 50
 EXPORT_PDF_DAILY_WINDOW_SEC = 86400
+
+# API Key 与 MCP 接入（04-接口文档 v1.2）
+API_KEY_PREFIX = "cjmcp_"
+API_KEY_ID_LEN = 16
+API_KEY_SECRET_BYTES = 24
+API_KEY_MAX_PER_USER = 20
+API_KEY_NAME_MAX_LEN = 64
+API_KEY_SCOPES = ("read", "write")
+API_KEY_SCOPE_READ = "read"
+API_KEY_SCOPE_WRITE = "write"
+API_KEY_SCOPE_ORDER = {"read": 0, "write": 1}
+API_KEY_EXPIRY_DAYS = {"7d": 7, "30d": 30, "90d": 90, "180d": 180, "365d": 365}
+API_KEY_EXPIRY_NEVER = "never"
+API_KEY_RATE_LIMIT = 120
+API_KEY_RATE_WINDOW_SEC = 60
+API_KEY_LAST_USED_UPDATE_MS = 60_000
+
+MCP_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
+MCP_PROTOCOL_LATEST = "2025-06-18"
+MCP_SERVER_NAME = "cloudjian"
+MCP_SERVER_VERSION = "1.0.0"
+MCP_SERVER_INSTRUCTIONS = (
+    "Access the current user's CloudJian notes. Use get_note before update_note "
+    "and pass the returned version as expected_version."
+)
+MCP_PAGE_SIZE_DEFAULT = 20
+MCP_PAGE_SIZE_MAX = 100
+MCP_SEARCH_LIMIT_DEFAULT = 10
+MCP_SEARCH_LIMIT_MAX = 20
+MCP_JSONRPC_PARSE_ERROR = -32700
+MCP_JSONRPC_INVALID_REQUEST = -32600
+MCP_JSONRPC_METHOD_NOT_FOUND = -32601
+MCP_JSONRPC_INVALID_PARAMS = -32602
+MCP_JSONRPC_INTERNAL_ERROR = -32603
 # 搜索：段数超过阈值不截断，记录告警指标；由维护任务合并
 SEARCH_COMPACTION_ALERT_THRESHOLD = 500
 # 维护任务游标与轮转预算（持久化游标，跨轮覆盖全部用户/笔记）
@@ -370,6 +405,15 @@ ERRORS: dict[str, tuple[int, str]] = {
     # 个人设置
     "PROFILE_FIELD_INVALID": (400, "设置项不合法"),
     "PROFILE_CONFLICT": (412, "设置已被修改，请刷新"),
+    # API Key / MCP
+    "API_KEY_INVALID": (401, "API Key 无效"),
+    "API_KEY_EXPIRED": (401, "API Key 已过期"),
+    "API_KEY_FORBIDDEN": (403, "API Key 权限不足"),
+    "API_KEY_NOT_FOUND": (404, "API Key 不存在"),
+    "API_KEY_FIELD_INVALID": (400, "API Key 设置不合法"),
+    "API_KEY_LIMIT_EXCEEDED": (409, "API Key 数量已达上限"),
+    "API_KEY_RATE_LIMITED": (429, "请求过于频繁，请稍后再试"),
+    "VERSION_CONFLICT": (412, "笔记已被修改，请重新读取后再保存"),
     # 通用
     "INTERNAL_ERROR": (500, "服务器内部错误"),
     # 内部码：只进日志与指标，响应统一 INTERNAL_ERROR

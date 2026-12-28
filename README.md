@@ -1,6 +1,6 @@
 # cloudjian_backend
 
-云笺 CloudJian 后端：**55 个 Lambda 函数**——51 条 HTTP 路由各一个函数，另有 4 个无路由函数（`cloudjian-jobs-run-api` 异步任务 worker、`cloudjian-export-pdf-run-api` PDF 导出任务、`cloudjian-pdf-render-api` Node.js 24 PDF 渲染、`cloudjian-maintenance-api` 定时维护）；**3 个共享 Layer**（`cloudjian-common`、`cloudjian-lib`、`cloudjian-pdf`），以及在既有 HTTP API 上注册的路由与调用权限。
+云笺 CloudJian 后端：**60 个 Lambda 函数**——56 条 HTTP 路由各一个函数，另有 4 个无路由函数（`cloudjian-jobs-run-api` 异步任务 worker、`cloudjian-export-pdf-run-api` PDF 导出任务、`cloudjian-pdf-render-api` Node.js 24 PDF 渲染、`cloudjian-maintenance-api` 定时维护）；**3 个共享 Layer**（`cloudjian-common`、`cloudjian-lib`、`cloudjian-pdf`），以及在既有 HTTP API 上注册的路由与调用权限。
 
 > 项目状态：**准备上线**。`release` 分支合并即上线。
 
@@ -28,12 +28,12 @@ cloudjian_backend/
 │   ├── cloudjian-common/python/cloudjian_common/   # const.py、common.py、ddb.py、ddb_domains.py
 │   ├── cloudjian-lib/                              # pyarrow、msgpack、markdown、pygments、bleach、defusedxml（固定版本）
 │   └── cloudjian-pdf/                              # Puppeteer + 无头 Chromium + 字体与图表资产（Node 24，仅挂 pdf-render）
-├── src/cloudjian-<method>-<action>/lambda_funtion.py   # 51 条路由各一个函数
+├── src/cloudjian-<method>-<action>/lambda_funtion.py   # 56 条路由各一个函数
 ├── src/cloudjian-jobs_run/                          # 异步任务 worker
 ├── src/cloudjian-export-pdf_run/                    # PDF 导出任务（Markdown → HTML）
 ├── src/cloudjian-pdf-render/index.mjs               # PDF 渲染（Node.js 24）
 ├── src/cloudjian-maintenance/                       # 定时维护（无 HTTP 路由）+ 生成的 contract_manifest.py
-├── routes.json                                      # 55 个函数：51 条路由 + 4 个无路由函数（由生成器产出）
+├── routes.json                                      # 60 个函数：56 条路由 + 4 个无路由函数（由生成器产出）
 ├── template.yaml                                    # 由 scripts/generate_template.py 生成，勿手改
 ├── scripts/
 │   ├── generate_template.py                         # ROUTES / WORKERS → template.yaml + routes.json + maintenance/contract_manifest.py
@@ -45,11 +45,11 @@ cloudjian_backend/
 
 ## 函数清单
 
-55 个函数见 `routes.json`，编号与 `cloudjian_docs/backend/功能设计/00-功能设计文档清单.md` 一致：
+60 个函数见 `routes.json`，编号与 `cloudjian_docs/backend/功能设计/00-功能设计文档清单.md` 一致：
 
 | 类型 | 数量 | 说明 |
 |-|-|-|
-| HTTP 路由 | 51 条 | 一条路由一个函数；50 条挂 JWT 授权器，`GET /public/notes/{public_token}` 是唯一的 `AuthorizationType=NONE` |
+| HTTP 路由 | 56 条 | 一条路由一个函数；54 条挂 JWT 授权器，2 条为 `AuthorizationType=NONE`：`GET /public/notes/{public_token}` 与 `POST /mcp`（后者函数内校验 API Key） |
 | 无路由函数 | 4 个 | `cloudjian-jobs-run-api`（Event 异步 worker，每批约 100 条并自续调）、`cloudjian-export-pdf-run-api`（PDF 导出任务，同步调用渲染函数）、`cloudjian-pdf-render-api`（Node.js 24 + Puppeteer）、`cloudjian-maintenance-api`（EventBridge Scheduler：`daily_reconcile` / `daily_index_check` / `weekly_contract`；一次性手动任务 `repair_ttl`） |
 
 模板中的 IntegrationUri 使用 `<函数名>:live`；每个函数有独立的 `AWS::Lambda::Version` + `live` 别名（`CodeVersion`=commit sha 驱动版本替换）、30 天日志保留与调用权限。异步任务通过 DynamoDB 锁避免并发写（冲突返回 409 `JOB_RUNNING`）；`export-pdf-run` 同步调用 `cloudjian-pdf-render-api` 生成 PDF。

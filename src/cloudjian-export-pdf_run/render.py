@@ -33,6 +33,10 @@ _HIGHLIGHT_RE = (
     r"(?P<text>(?:\\.|[^=\n])+?)==(?!==)"
 )
 _HIGHLIGHT_CLASSES = {"mark-green", "mark-blue", "mark-purple", "mark-red"}
+_LIST_ITEM_RE = re.compile(r"^( *)(\d{1,9}[.)]|[-*+])(?:[ \t]+.*)?$")
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_FENCE_CLOSE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
+_THEMATIC_BREAK_RE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}$")
 _CALLOUT_HEADER_RE = re.compile(
     r"^[ \t]{0,3}>[ \t]?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.*)$",
     re.I,
@@ -569,9 +573,55 @@ def _attr_allowed(tag: str, name: str, value: str) -> bool:
     return True
 
 
+def _normalize_list_indent(text: str) -> str:
+    """按缩进层级把嵌套列表项归一化为每级 4 空格，供 python-markdown 识别嵌套。
+
+    前端预览允许子列表相对父项多缩进即可（如 `1. ` 下缩进 2 空格）；python-markdown
+    要求每级至少 4 空格，这里按原始缩进层级重排为 4 空格 / 级。围栏代码块内不处理。
+    """
+    result: list[str] = []
+    # (原始缩进, 归一化后缩进)
+    stack: list[tuple[int, int]] = []
+    fence: tuple[str, int] | None = None
+    for line in text.split("\n"):
+        if fence is not None:
+            result.append(line)
+            close = _FENCE_CLOSE_RE.match(line)
+            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= fence[1]:
+                fence = None
+            continue
+        fence_open = _FENCE_OPEN_RE.match(line)
+        if fence_open:
+            marker = fence_open.group(1)
+            fence = (marker[0], len(marker))
+            indent = len(line) - len(line.lstrip(" "))
+            while stack and stack[-1][0] >= indent:
+                stack.pop()
+            result.append(line)
+            continue
+        if not line.strip():
+            result.append(line)
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        # 顶层缩进 ≥4 空格是缩进代码块；分隔线不按列表项处理。
+        if _THEMATIC_BREAK_RE.match(line) or (not stack and indent >= 4):
+            result.append(line)
+            continue
+        if not _LIST_ITEM_RE.match(line):
+            result.append(line)
+            continue
+        out_indent = stack[-1][1] + 4 if stack else indent
+        stack.append((indent, out_indent))
+        result.append(" " * out_indent + line[indent:])
+    return "\n".join(result)
+
+
 def build_html(title: str, source: str, cdn_domain: str) -> str:
     cdn_host = _cdn_host(cdn_domain)
     text, blocks = _extract_blocks(source or "")
+    text = _normalize_list_indent(text)
     text = _WIKI_RE.sub(lambda m: f'<span class="wikilink">{html_lib.escape(m.group(1))}</span>', text)
 
     rendered = markdown.markdown(

@@ -189,6 +189,32 @@ class RealSanitizationTest(unittest.TestCase):
         for token in ("<script", "onerror", "onload", "<svg", "<img src=1"):
             self.assertNotIn(token, lower, f"混合/畸形标记绕过清洗：{token}\n{article}")
 
+    def test_colored_highlight_and_sup_sub(self):
+        source = """
+==默认== =={green}绿== =={blue}**蓝**== =={purple}紫== =={red}红== =={yellow}黄==
+
+=={pink}未知==
+
+H<sub>2</sub>O 与 x<sup>2</sup>
+
+<mark class="mark-green" onclick="alert(1)">safe</mark>
+<mark class="evil">stripped</mark>
+"""
+        article = self._article(source)
+        self.assertIn("<mark>默认</mark>", article)
+        self.assertIn('<mark class="mark-green">绿</mark>', article)
+        self.assertIn('<mark class="mark-blue"><strong>蓝</strong></mark>', article)
+        self.assertIn('<mark class="mark-purple">紫</mark>', article)
+        self.assertIn('<mark class="mark-red">红</mark>', article)
+        self.assertIn("<mark>黄</mark>", article)
+        self.assertIn("<mark>{pink}未知</mark>", article)
+        self.assertIn("H<sub>2</sub>O", article)
+        self.assertIn("x<sup>2</sup>", article)
+        self.assertIn('<mark class="mark-green">safe</mark>', article)
+        self.assertIn("<mark>stripped</mark>", article)
+        self.assertNotIn("onclick", article.lower())
+        self.assertNotIn('class="evil"', article)
+
 
 if __name__ == "__main__":
     unittest.main()

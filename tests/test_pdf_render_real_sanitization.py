@@ -215,6 +215,39 @@ H<sub>2</sub>O 与 x<sup>2</sup>
         self.assertNotIn("onclick", article.lower())
         self.assertNotIn('class="evil"', article)
 
+    def test_nested_lists_render_as_nested(self):
+        source = """
+### 有序列表
+1. Node.js
+  1. Express
+  2. Koa
+  3. Sails
+2. Go
+3. Java
+
+- A
+  - B
+    - C
+- D
+
+```text
+1. a
+  1. b
+```
+"""
+        article = self._article(source)
+        self.assertIn("<li>Node.js<ol>", article)
+        self.assertIn("<li>Express</li>", article)
+        self.assertIn("<li>Sails</li>", article)
+        self.assertIn("<li>Go</li>", article)
+        self.assertIn("<li>Java</li>", article)
+        self.assertIn("<li>A<ul>", article)
+        self.assertIn("<li>B<ul>", article)
+        self.assertIn("<li>C</li>", article)
+        self.assertIn("<li>D</li>", article)
+        # 围栏代码块内的缩进列表样式文本保持原样，不被归一化或渲染为列表
+        self.assertIn("1. a\n  1. b", article)
+
 
 if __name__ == "__main__":
     unittest.main()

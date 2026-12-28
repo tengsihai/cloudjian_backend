@@ -29,10 +29,23 @@ _SRC_RE = re.compile(r'\bsrc\s*=\s*"([^"]*)"', re.I)
 _ALT_RE = re.compile(r'\balt\s*=\s*"([^"]*)"', re.I)
 _TASK_RE = re.compile(r"<li>\s*\[([ xX])\]\s*")
 _HIGHLIGHT_RE = (
-    r"==(?!=)(?:\{(?P<color>yellow|green|blue|purple|red)\})?"
+    r"==(?!=)(?:\{(?P<color>yellow|green|blue|purple|red|orange|pink|cyan|teal|lime|indigo|brown|gray)\})?"
     r"(?P<text>(?:\\.|[^=\n])+?)==(?!==)"
 )
-_HIGHLIGHT_CLASSES = {"mark-green", "mark-blue", "mark-purple", "mark-red"}
+_HIGHLIGHT_CLASSES = {
+    "mark-green",
+    "mark-blue",
+    "mark-purple",
+    "mark-red",
+    "mark-orange",
+    "mark-pink",
+    "mark-cyan",
+    "mark-teal",
+    "mark-lime",
+    "mark-indigo",
+    "mark-brown",
+    "mark-gray",
+}
 _LIST_ITEM_RE = re.compile(r"^( *)(\d{1,9}[.)]|[-*+])(?:[ \t]+.*)?$")
 _FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _FENCE_CLOSE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
@@ -390,6 +403,14 @@ mark.mark-green { background: rgba(52, 199, 89, 0.3); }
 mark.mark-blue { background: rgba(0, 122, 255, 0.25); }
 mark.mark-purple { background: rgba(137, 68, 171, 0.25); }
 mark.mark-red { background: rgba(255, 59, 48, 0.25); }
+mark.mark-orange { background: rgba(255, 107, 0, 0.25); }
+mark.mark-pink { background: rgba(255, 105, 180, 0.25); }
+mark.mark-cyan { background: rgba(0, 188, 212, 0.25); }
+mark.mark-teal { background: rgba(0, 168, 150, 0.25); }
+mark.mark-lime { background: rgba(154, 205, 50, 0.25); }
+mark.mark-indigo { background: rgba(88, 86, 214, 0.25); }
+mark.mark-brown { background: rgba(160, 82, 45, 0.25); }
+mark.mark-gray { background: rgba(142, 142, 147, 0.25); }
 .img-alt { color: #6b7280; font-size: 9pt; }
 a { color: #2563eb; text-decoration: none; }
 hr { border: 0; border-top: 1px solid #e5e7eb; margin: 4mm 0; }

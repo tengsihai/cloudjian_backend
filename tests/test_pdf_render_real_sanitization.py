@@ -192,8 +192,9 @@ class RealSanitizationTest(unittest.TestCase):
     def test_colored_highlight_and_sup_sub(self):
         source = """
 ==默认== =={green}绿== =={blue}**蓝**== =={purple}紫== =={red}红== =={yellow}黄==
+=={orange}橙== =={pink}粉== =={cyan}青== =={teal}青绿== =={lime}黄绿== =={indigo}靛蓝== =={brown}棕== =={gray}灰==
 
-=={pink}未知==
+=={silver}未知==
 
 H<sub>2</sub>O 与 x<sup>2</sup>
 
@@ -207,7 +208,15 @@ H<sub>2</sub>O 与 x<sup>2</sup>
         self.assertIn('<mark class="mark-purple">紫</mark>', article)
         self.assertIn('<mark class="mark-red">红</mark>', article)
         self.assertIn("<mark>黄</mark>", article)
-        self.assertIn("<mark>{pink}未知</mark>", article)
+        self.assertIn('<mark class="mark-orange">橙</mark>', article)
+        self.assertIn('<mark class="mark-pink">粉</mark>', article)
+        self.assertIn('<mark class="mark-cyan">青</mark>', article)
+        self.assertIn('<mark class="mark-teal">青绿</mark>', article)
+        self.assertIn('<mark class="mark-lime">黄绿</mark>', article)
+        self.assertIn('<mark class="mark-indigo">靛蓝</mark>', article)
+        self.assertIn('<mark class="mark-brown">棕</mark>', article)
+        self.assertIn('<mark class="mark-gray">灰</mark>', article)
+        self.assertIn("<mark>{silver}未知</mark>", article)
         self.assertIn("H<sub>2</sub>O", article)
         self.assertIn("x<sup>2</sup>", article)
         self.assertIn('<mark class="mark-green">safe</mark>', article)

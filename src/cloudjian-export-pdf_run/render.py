@@ -16,7 +16,7 @@ import markdown
 from defusedxml import ElementTree as SafeET
 from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
-from markdown.inlinepatterns import InlineProcessor, SimpleTagInlineProcessor
+from markdown.inlinepatterns import InlineProcessor
 from pygments.formatters import HtmlFormatter
 
 from emoji_shortcodes import EMOJI_SHORTCODES
@@ -28,7 +28,11 @@ _IMG_RE = re.compile(r"<img\b[^>]*>", re.I)
 _SRC_RE = re.compile(r'\bsrc\s*=\s*"([^"]*)"', re.I)
 _ALT_RE = re.compile(r'\balt\s*=\s*"([^"]*)"', re.I)
 _TASK_RE = re.compile(r"<li>\s*\[([ xX])\]\s*")
-_HIGHLIGHT_RE = r"(==)(?!=)([^=\n]+?)(?<!=)==(?!==)"
+_HIGHLIGHT_RE = (
+    r"==(?!=)(?:\{(?P<color>yellow|green|blue|purple|red)\})?"
+    r"(?P<text>(?:\\.|[^=\n])+?)==(?!==)"
+)
+_HIGHLIGHT_CLASSES = {"mark-green", "mark-blue", "mark-purple", "mark-red"}
 _CALLOUT_HEADER_RE = re.compile(
     r"^[ \t]{0,3}>[ \t]?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.*)$",
     re.I,
@@ -142,11 +146,23 @@ class _EmojiExtension(Extension):
         md.inlinePatterns.register(_EmojiProcessor(_EMOJI_RE), "emoji_shortcode", 70)
 
 
+class _HighlightProcessor(InlineProcessor):
+    """文字高亮 ==文字==（默认黄色）/ =={color}文字== → <mark> / <mark class="mark-{color}">。"""
+
+    def handleMatch(self, m: re.Match[str], data: str) -> tuple[etree.Element | None, int | None, int | None]:
+        color = m.group("color")
+        el = etree.Element("mark")
+        if color and color != "yellow":
+            el.set("class", f"mark-{color}")
+        el.text = m.group("text")
+        return el, m.start(0), m.end(0)
+
+
 class _HighlightExtension(Extension):
     """文字高亮 ==文字== 转 <mark>，与前端预览同口径（三连等号与跨行不匹配）。"""
 
     def extendMarkdown(self, md: markdown.Markdown) -> None:  # noqa: N802 - python-markdown 约定
-        md.inlinePatterns.register(SimpleTagInlineProcessor(_HIGHLIGHT_RE, "mark"), "highlight", 65)
+        md.inlinePatterns.register(_HighlightProcessor(_HIGHLIGHT_RE), "highlight", 65)
 
 
 class _CalloutProcessor(BlockProcessor):
@@ -203,6 +219,7 @@ _ALLOWED_ATTRS = {
     "li": ["class"],
     "figure": ["class"],
     "input": ["type", "checked", "disabled"],
+    "mark": ["class"],
 }
 
 _SVG_TAGS = {
@@ -365,6 +382,10 @@ pre.mermaid { background: none; border: 0; padding: 0; margin: 0; }
 .mermaid svg { max-width: 100%; height: auto; }
 .wikilink { color: #2563eb; }
 mark { background: rgba(255, 149, 0, 0.3); color: inherit; padding: 0 2px; border-radius: 2px; }
+mark.mark-green { background: rgba(52, 199, 89, 0.3); }
+mark.mark-blue { background: rgba(0, 122, 255, 0.25); }
+mark.mark-purple { background: rgba(137, 68, 171, 0.25); }
+mark.mark-red { background: rgba(255, 59, 48, 0.25); }
 .img-alt { color: #6b7280; font-size: 9pt; }
 a { color: #2563eb; text-decoration: none; }
 hr { border: 0; border-top: 1px solid #e5e7eb; margin: 4mm 0; }
@@ -543,6 +564,8 @@ def _attr_allowed(tag: str, name: str, value: str) -> bool:
         return value.startswith(("https://", "#"))
     if tag == "img" and name == "src":
         return value.startswith("https://") or value.startswith("data:image/")
+    if tag == "mark" and name == "class":
+        return value in _HIGHLIGHT_CLASSES
     return True
 
 

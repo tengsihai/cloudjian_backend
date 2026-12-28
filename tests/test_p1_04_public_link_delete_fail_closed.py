@@ -1104,6 +1104,7 @@ class DeleteUserWorkerTest(PatchCase):
         )
         self.patch(ddb, "delete_index_generation_state", lambda owner: None)
         self.patch(ddb_domains, "delete_all_file_items", lambda owner: None)
+        self.patch(ddb_domains, "delete_api_keys_for_user", lambda owner: 0)
         self.patch(ddb_domains, "delete_profile_item", lambda owner: None)
         self.patch(ddb_domains, "delete_username_item", lambda username: None)
 

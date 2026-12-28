@@ -425,6 +425,46 @@
       "worker": false
     },
     {
+      "route_key": "GET /profile/api-keys",
+      "function": "cloudjian-profile-api-keys-list-api",
+      "folder": "cloudjian-get-profile_api_keys",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /profile/api-keys",
+      "function": "cloudjian-profile-api-keys-create-api",
+      "folder": "cloudjian-post-profile_api_keys",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "PATCH /profile/api-keys/{key_id}",
+      "function": "cloudjian-profile-api-keys-update-api",
+      "folder": "cloudjian-patch-profile_api_keys",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "DELETE /profile/api-keys/{key_id}",
+      "function": "cloudjian-profile-api-keys-delete-api",
+      "folder": "cloudjian-delete-profile_api_keys",
+      "auth": "JWT",
+      "job_types": [],
+      "worker": false
+    },
+    {
+      "route_key": "POST /mcp",
+      "function": "cloudjian-mcp-invoke-api",
+      "folder": "cloudjian-post-mcp",
+      "auth": "NONE",
+      "job_types": [],
+      "worker": false
+    },
+    {
       "route_key": null,
       "function": "cloudjian-jobs-run-api",
       "folder": "cloudjian-jobs_run",

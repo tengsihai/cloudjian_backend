@@ -1064,6 +1064,293 @@ def delete_username_item(username_lower: str) -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# API Key cloudjian-users（pk=APIKEY#{key_id}/META；owner 索引 USER#{uuid}/APIKEY#{ts}#{key_id}）
+# ---------------------------------------------------------------------------
+
+_API_KEY_INDEX_PREFIX = "APIKEY#"
+_API_KEY_COUNT_SK = "APIKEY_COUNT"
+
+
+def api_key_item_from_record(record: Mapping[str, Any]) -> dict[str, Any]:
+    key_id = str(record.get("key_id") or "")
+    owner_uuid = str(record.get("owner_uuid") or "")
+    if not key_id or not owner_uuid:
+        raise ValueError("invalid api key record")
+    return _drop_none(
+        {
+            "pk": f"APIKEY#{key_id}",
+            "sk": _META_SK,
+            "schema_version": const.SCHEMA_VERSION,
+            "key_id": key_id,
+            "owner_uuid": owner_uuid,
+            "name": str(record.get("name") or ""),
+            "prefix": str(record.get("prefix") or ""),
+            "secret_hash": str(record.get("secret_hash") or ""),
+            "scopes": list(record.get("scopes") or []),
+            "created_at": _int(record.get("created_at")),
+            "expires_at": record.get("expires_at"),
+            "last_used_at": record.get("last_used_at"),
+            "updated_at": _int(record.get("updated_at")),
+        }
+    )
+
+
+def api_key_record_from_item(item: Mapping[str, Any]) -> dict[str, Any]:
+    record = _plain({name: value for name, value in item.items() if name not in {"pk", "sk"}})
+    record["scopes"] = [str(scope) for scope in (record.get("scopes") or [])]
+    record["created_at"] = _int(record.get("created_at"))
+    record["updated_at"] = _int(record.get("updated_at"))
+    if record.get("expires_at") is not None:
+        record["expires_at"] = _int(record.get("expires_at"))
+    else:
+        record["expires_at"] = None
+    if record.get("last_used_at") is not None:
+        record["last_used_at"] = _int(record.get("last_used_at"))
+    else:
+        record["last_used_at"] = None
+    return record
+
+
+def _api_key_index_item(owner_uuid: str, key_id: str, created_at: int) -> dict[str, Any]:
+    return {
+        "pk": f"USER#{owner_uuid}",
+        "sk": f"{_API_KEY_INDEX_PREFIX}{const.ts13(created_at)}#{key_id}",
+        "key_id": key_id,
+        "owner_uuid": owner_uuid,
+        "created_at": int(created_at),
+    }
+
+
+def get_api_key(key_id: str, consistent: bool = True) -> dict[str, Any] | None:
+    if not key_id:
+        return None
+    response = _table_for(const.ENV_USERS_TABLE).get_item(
+        Key={"pk": f"APIKEY#{key_id}", "sk": _META_SK},
+        ConsistentRead=consistent,
+    )
+    item = response.get("Item")
+    return api_key_record_from_item(item) if isinstance(item, dict) else None
+
+
+def list_api_keys(owner_uuid: str) -> list[dict[str, Any]]:
+    """列出用户全部 API Key，按 created_at 倒序；索引项与主记录任一缺失时跳过。"""
+    if not owner_uuid:
+        return []
+    table = _table_for(const.ENV_USERS_TABLE)
+    items = _query_pages(
+        table,
+        KeyConditionExpression=Key("pk").eq(f"USER#{owner_uuid}")
+        & Key("sk").begins_with(_API_KEY_INDEX_PREFIX),
+        ConsistentRead=True,
+    )
+    records: list[dict[str, Any]] = []
+    for item in items:
+        key_id = str(item.get("key_id") or str(item.get("sk") or "")[len(_API_KEY_INDEX_PREFIX):].split("#", 1)[-1])
+        if not key_id:
+            continue
+        record = get_api_key(key_id)
+        if record and str(record.get("owner_uuid") or "") == owner_uuid:
+            records.append(record)
+    records.sort(key=lambda record: (int(record.get("created_at") or 0), str(record.get("key_id") or "")), reverse=True)
+    return records
+
+
+def create_api_key(record: Mapping[str, Any]) -> str:
+    """事务新建 API Key：计数上限检查 + Key 记录 + owner 索引项。
+
+    返回 "ok" / "limit"（达到每用户上限）/ "conflict"（key_id 或索引项已存在）。
+    """
+    owner_uuid = str(record.get("owner_uuid") or "")
+    key_id = str(record.get("key_id") or "")
+    created_at = _int(record.get("created_at"))
+    if not owner_uuid or not key_id:
+        raise ValueError("invalid api key record")
+    table = _table_for(const.ENV_USERS_TABLE)
+    try:
+        table.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Update": {
+                        "TableName": table.name,
+                        "Key": {"pk": f"USER#{owner_uuid}", "sk": _API_KEY_COUNT_SK},
+                        "UpdateExpression": "SET #count = if_not_exists(#count, :zero) + :one, updated_at = :now",
+                        "ConditionExpression": "attribute_not_exists(#count) OR #count < :max",
+                        "ExpressionAttributeNames": {"#count": "count"},
+                        "ExpressionAttributeValues": {
+                            ":zero": 0,
+                            ":one": 1,
+                            ":now": _int(record.get("updated_at") or created_at),
+                            ":max": const.API_KEY_MAX_PER_USER,
+                        },
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": table.name,
+                        "Item": api_key_item_from_record(record),
+                        "ConditionExpression": "attribute_not_exists(pk) AND attribute_not_exists(sk)",
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": table.name,
+                        "Item": _api_key_index_item(owner_uuid, key_id, created_at),
+                        "ConditionExpression": "attribute_not_exists(pk) AND attribute_not_exists(sk)",
+                    }
+                },
+            ]
+        )
+        return "ok"
+    except ClientError as exc:
+        code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+        if code != "TransactionCanceledException":
+            raise
+        reasons = (exc.response or {}).get("CancellationReasons") or []
+        if (
+            reasons
+            and isinstance(reasons[0], Mapping)
+            and str(reasons[0].get("Code") or "") == "ConditionalCheckFailed"
+        ):
+            return "limit"
+        return "conflict"
+
+
+def update_api_key(owner_uuid: str, key_id: str, sets: Mapping[str, Any]) -> dict[str, Any] | None:
+    """条件更新 API Key 的可改字段（name / expires_at / updated_at）；不存在或非本人返回 None。"""
+    if not owner_uuid or not key_id or not sets:
+        return None
+    table = _table_for(const.ENV_USERS_TABLE)
+    names: dict[str, str] = {}
+    values: dict[str, Any] = {}
+    parts: list[str] = []
+    remove_parts: list[str] = []
+    for index, (field, value) in enumerate(sets.items()):
+        name_key = f"#f{index}"
+        names[name_key] = field
+        if value is None:
+            remove_parts.append(name_key)
+            continue
+        value_key = f":v{index}"
+        values[value_key] = value
+        parts.append(f"{name_key} = {value_key}")
+    expressions: list[str] = []
+    if parts:
+        expressions.append("SET " + ", ".join(parts))
+    if remove_parts:
+        expressions.append("REMOVE " + ", ".join(remove_parts))
+    if not expressions:
+        return None
+    names["#owner"] = "owner_uuid"
+    values[":owner"] = owner_uuid
+    kwargs: dict[str, Any] = {
+        "Key": {"pk": f"APIKEY#{key_id}", "sk": _META_SK},
+        "UpdateExpression": " ".join(expressions),
+        "ConditionExpression": "attribute_exists(pk) AND #owner = :owner",
+        "ExpressionAttributeNames": names,
+        "ReturnValues": "ALL_NEW",
+    }
+    if values:
+        kwargs["ExpressionAttributeValues"] = values
+    try:
+        response = table.update_item(**kwargs)
+    except ClientError as exc:
+        if _is_conditional_failure(exc):
+            return None
+        raise
+    attributes = response.get("Attributes") if isinstance(response, dict) else None
+    return api_key_record_from_item(attributes) if isinstance(attributes, dict) else None
+
+
+def delete_api_key(owner_uuid: str, key_id: str, created_at: int) -> bool:
+    """事务删除 API Key 记录、owner 索引项并扣减计数；不存在或非本人返回 False。"""
+    if not owner_uuid or not key_id:
+        return False
+    table = _table_for(const.ENV_USERS_TABLE)
+    try:
+        table.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Delete": {
+                        "TableName": table.name,
+                        "Key": {"pk": f"APIKEY#{key_id}", "sk": _META_SK},
+                        "ConditionExpression": "attribute_exists(pk) AND owner_uuid = :owner",
+                        "ExpressionAttributeValues": {":owner": owner_uuid},
+                    }
+                },
+                {
+                    "Delete": {
+                        "TableName": table.name,
+                        "Key": _api_key_index_item(owner_uuid, key_id, created_at),
+                        "ConditionExpression": "attribute_exists(pk)",
+                    }
+                },
+                {
+                    "Update": {
+                        "TableName": table.name,
+                        "Key": {"pk": f"USER#{owner_uuid}", "sk": _API_KEY_COUNT_SK},
+                        "UpdateExpression": "SET #count = if_not_exists(#count, :one) - :one, updated_at = :now",
+                        "ExpressionAttributeNames": {"#count": "count"},
+                        "ExpressionAttributeValues": {":one": 1, ":now": int(time.time() * 1000)},
+                    }
+                },
+            ]
+        )
+        return True
+    except ClientError as exc:
+        if _is_conditional_failure(exc):
+            return False
+        code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+        if code == "TransactionCanceledException":
+            return False
+        raise
+
+
+def touch_api_key_last_used(key_id: str, now_ms: int) -> bool:
+    """至多每 60 秒更新一次 last_used_at；条件未命中返回 False（不视为错误）。"""
+    if not key_id:
+        return False
+    now = int(now_ms)
+    try:
+        _table_for(const.ENV_USERS_TABLE).update_item(
+            Key={"pk": f"APIKEY#{key_id}", "sk": _META_SK},
+            UpdateExpression="SET last_used_at = :now",
+            ConditionExpression="attribute_exists(pk) AND (attribute_not_exists(last_used_at) OR last_used_at <= :cutoff)",
+            ExpressionAttributeValues={
+                ":now": now,
+                ":cutoff": now - const.API_KEY_LAST_USED_UPDATE_MS,
+            },
+        )
+        return True
+    except ClientError as exc:
+        if _is_conditional_failure(exc):
+            return False
+        raise
+
+
+def delete_api_keys_for_user(owner_uuid: str) -> int:
+    """删除用户全部 API Key 记录、owner 索引项与计数项（delete_user 收尾阶段幂等调用）。"""
+    if not owner_uuid:
+        return 0
+    table = _table_for(const.ENV_USERS_TABLE)
+    items = _query_pages(
+        table,
+        KeyConditionExpression=Key("pk").eq(f"USER#{owner_uuid}")
+        & Key("sk").begins_with(_API_KEY_INDEX_PREFIX),
+        ConsistentRead=True,
+    )
+    deleted = 0
+    for item in items:
+        key_id = str(item.get("key_id") or str(item.get("sk") or "")[len(_API_KEY_INDEX_PREFIX):].split("#", 1)[-1])
+        if key_id:
+            table.delete_item(Key={"pk": f"APIKEY#{key_id}", "sk": _META_SK})
+            deleted += 1
+        if item.get("pk") is not None and item.get("sk") is not None:
+            table.delete_item(Key={"pk": item.get("pk"), "sk": item.get("sk")})
+    table.delete_item(Key={"pk": f"USER#{owner_uuid}", "sk": _API_KEY_COUNT_SK})
+    return deleted
+
+
 def scan_registry_rows(consistent: bool = False) -> list[dict[str, Any]]:
     table = _table_for(const.ENV_USERS_TABLE)
     rows: list[dict[str, Any]] = []

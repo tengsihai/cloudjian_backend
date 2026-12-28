@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
   cloudjian_backend —— 云笺后端 Lambda 工程。
-  55 个函数（51 条路由 + jobs-run + export-pdf-run + pdf-render + maintenance），三个层；路由、别名、日志组、
+  60 个函数（56 条路由 + jobs-run + export-pdf-run + pdf-render + maintenance），三个层；路由、别名、日志组、
   调用权限均在本模板内声明。桶、CDN、Cognito、API 壳体由 cloudjian_infra 创建。
 
 Parameters:
@@ -2836,6 +2836,270 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/profile/access-logs"
+
+  ProfileApiKeysList:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-profile-api-keys-list-api
+      CodeUri: src/cloudjian-get-profile_api_keys/
+      Role: !Ref LambdaRoleArn
+
+  ProfileApiKeysListLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProfileApiKeysList}"
+      RetentionInDays: 30
+
+  ProfileApiKeysListVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfileApiKeysList
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  ProfileApiKeysListAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfileApiKeysList
+      FunctionVersion: !GetAtt ProfileApiKeysListVersion.Version
+      Name: !Ref LambdaAlias
+
+  ProfileApiKeysListIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-profile-api-keys-list-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ProfileApiKeysListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "GET /profile/api-keys"
+      Target: !Sub "integrations/${ProfileApiKeysListIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ProfileApiKeysListPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProfileApiKeysListAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/GET/profile/api-keys"
+
+  ProfileApiKeysCreate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-profile-api-keys-create-api
+      CodeUri: src/cloudjian-post-profile_api_keys/
+      Role: !Ref LambdaRoleArn
+
+  ProfileApiKeysCreateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProfileApiKeysCreate}"
+      RetentionInDays: 30
+
+  ProfileApiKeysCreateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfileApiKeysCreate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  ProfileApiKeysCreateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfileApiKeysCreate
+      FunctionVersion: !GetAtt ProfileApiKeysCreateVersion.Version
+      Name: !Ref LambdaAlias
+
+  ProfileApiKeysCreateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-profile-api-keys-create-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ProfileApiKeysCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /profile/api-keys"
+      Target: !Sub "integrations/${ProfileApiKeysCreateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ProfileApiKeysCreatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProfileApiKeysCreateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/profile/api-keys"
+
+  ProfileApiKeysUpdate:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-profile-api-keys-update-api
+      CodeUri: src/cloudjian-patch-profile_api_keys/
+      Role: !Ref LambdaRoleArn
+
+  ProfileApiKeysUpdateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProfileApiKeysUpdate}"
+      RetentionInDays: 30
+
+  ProfileApiKeysUpdateVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfileApiKeysUpdate
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  ProfileApiKeysUpdateAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfileApiKeysUpdate
+      FunctionVersion: !GetAtt ProfileApiKeysUpdateVersion.Version
+      Name: !Ref LambdaAlias
+
+  ProfileApiKeysUpdateIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-profile-api-keys-update-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ProfileApiKeysUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "PATCH /profile/api-keys/{key_id}"
+      Target: !Sub "integrations/${ProfileApiKeysUpdateIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ProfileApiKeysUpdatePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProfileApiKeysUpdateAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/PATCH/profile/api-keys/*"
+
+  ProfileApiKeysDelete:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-profile-api-keys-delete-api
+      CodeUri: src/cloudjian-delete-profile_api_keys/
+      Role: !Ref LambdaRoleArn
+
+  ProfileApiKeysDeleteLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProfileApiKeysDelete}"
+      RetentionInDays: 30
+
+  ProfileApiKeysDeleteVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref ProfileApiKeysDelete
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  ProfileApiKeysDeleteAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref ProfileApiKeysDelete
+      FunctionVersion: !GetAtt ProfileApiKeysDeleteVersion.Version
+      Name: !Ref LambdaAlias
+
+  ProfileApiKeysDeleteIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-profile-api-keys-delete-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  ProfileApiKeysDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "DELETE /profile/api-keys/{key_id}"
+      Target: !Sub "integrations/${ProfileApiKeysDeleteIntegration}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizerId
+
+  ProfileApiKeysDeletePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProfileApiKeysDeleteAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/DELETE/profile/api-keys/*"
+
+  McpInvoke:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cloudjian-mcp-invoke-api
+      CodeUri: src/cloudjian-post-mcp/
+      Role: !Ref LambdaRoleArn
+
+  McpInvokeLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${McpInvoke}"
+      RetentionInDays: 30
+
+  McpInvokeVersion:
+    Type: AWS::Lambda::Version
+    Properties:
+      FunctionName: !Ref McpInvoke
+      Description: !Sub "code=${CodeVersion} layers=${CommonLayer} ${LibLayer}"
+
+  McpInvokeAlias:
+    Type: AWS::Lambda::Alias
+    Properties:
+      FunctionName: !Ref McpInvoke
+      FunctionVersion: !GetAtt McpInvokeVersion.Version
+      Name: !Ref LambdaAlias
+
+  McpInvokeIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudjian-mcp-invoke-api:${LambdaAlias}"
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+      IntegrationMethod: POST
+
+  McpInvokeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: "POST /mcp"
+      Target: !Sub "integrations/${McpInvokeIntegration}"
+      AuthorizationType: NONE
+
+  McpInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref McpInvokeAlias
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/${ApiStage}/POST/mcp"
 
   JobsRun:
     Type: AWS::Serverless::Function

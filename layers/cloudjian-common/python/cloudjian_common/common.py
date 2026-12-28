@@ -12,6 +12,7 @@ import base64
 import binascii
 import contextlib
 import hashlib
+import hmac
 import io
 import ipaddress
 import json
@@ -145,12 +146,26 @@ class Response:
     error_message: str | None = None
     error_code: str | None = None
     log_code: str | None = None
+    # 裸响应：成功时直接输出 body（不套 {statuscode, body} 信封），仅 POST /mcp 使用。
+    raw: bool = False
 
 
 def ok(body: Any, status: int = 200, headers: Mapping[str, str] | None = None) -> Response:
     merged = dict(const.NO_STORE)
     merged.update({k: v for k, v in (headers or {}).items() if v is not None})
     return Response(status=status, body=body, headers=merged)
+
+
+def raw_response(
+    body: Any = None,
+    status: int = 200,
+    headers: Mapping[str, str] | None = None,
+) -> Response:
+    """裸响应（不套 {statuscode, body} 信封）；错误仍统一走 err / ApiError 信封。"""
+
+    merged = dict(const.NO_STORE)
+    merged.update({k: v for k, v in (headers or {}).items() if v is not None})
+    return Response(status=status, body=body, headers=merged, raw=True)
 
 
 def err(
@@ -231,7 +246,13 @@ def dispatch(
     )
 
     body_text = ""
-    if result.status == 204:
+    if result.raw and result.status < 400:
+        # POST /mcp：成功响应为裸 JSON-RPC 对象；通知（202）返回空响应体。
+        if result.body is None or result.status == 204:
+            body_text = ""
+        else:
+            body_text = json.dumps(result.body, ensure_ascii=False, default=_json_default)
+    elif result.status == 204:
         envelope: dict[str, Any] = {"statuscode": 204, "body": None}
         body_text = ""
     elif result.status >= 400:
@@ -1948,6 +1969,160 @@ def attach_log(event: Mapping[str, Any], **fields: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
+# API Key 与 MCP 接入
+# ---------------------------------------------------------------------------
+
+API_KEY_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+def is_api_key_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(API_KEY_ID_RE.match(value))
+
+
+def new_api_key_material() -> dict[str, str]:
+    """生成新 API Key：key_id（16 位小写十六进制）+ 随机 secret，只返回一次明文。"""
+
+    key_id = secrets.token_hex(const.API_KEY_ID_LEN // 2)
+    secret = secrets.token_urlsafe(const.API_KEY_SECRET_BYTES)
+    return {
+        "key_id": key_id,
+        "secret": secret,
+        "key": f"{const.API_KEY_PREFIX}{key_id}_{secret}",
+        "prefix": f"{const.API_KEY_PREFIX}{key_id[:8]}",
+        "secret_hash": sha256_text(secret),
+    }
+
+
+def api_key_view(record: Mapping[str, Any]) -> dict[str, Any]:
+    """API Key 对外展示字段（不含明文与哈希）。"""
+
+    expires_at = record.get("expires_at")
+    last_used_at = record.get("last_used_at")
+    return {
+        "key_id": str(record.get("key_id") or ""),
+        "name": str(record.get("name") or ""),
+        "prefix": str(record.get("prefix") or ""),
+        "scopes": [str(scope) for scope in (record.get("scopes") or [])],
+        "created_at": int(record.get("created_at") or 0),
+        "expires_at": None if expires_at is None else int(expires_at),
+        "last_used_at": None if last_used_at is None else int(last_used_at),
+    }
+
+
+def validate_api_key_name(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ApiError(400, "API_KEY_FIELD_INVALID")
+    name = normalize_text(value).strip()
+    if not name or len(name) > const.API_KEY_NAME_MAX_LEN or has_control(name):
+        raise ApiError(400, "API_KEY_FIELD_INVALID")
+    return name
+
+
+def validate_api_key_scopes(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        raise ApiError(400, "API_KEY_FIELD_INVALID")
+    if value == [const.API_KEY_SCOPE_READ]:
+        return [const.API_KEY_SCOPE_READ]
+    if value == [const.API_KEY_SCOPE_READ, const.API_KEY_SCOPE_WRITE]:
+        return [const.API_KEY_SCOPE_READ, const.API_KEY_SCOPE_WRITE]
+    raise ApiError(400, "API_KEY_FIELD_INVALID")
+
+
+def validate_api_key_expires_in(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ApiError(400, "API_KEY_FIELD_INVALID")
+    if value == const.API_KEY_EXPIRY_NEVER or value in const.API_KEY_EXPIRY_DAYS:
+        return value
+    raise ApiError(400, "API_KEY_FIELD_INVALID")
+
+
+def api_key_expires_at(expires_in: str, now: int, current_expires_at: int | None = None) -> int | None:
+    """按续期规则计算 expires_at：从 max(now, 当前 expires_at) 起算；never 返回 None。"""
+
+    if expires_in == const.API_KEY_EXPIRY_NEVER:
+        return None
+    days = const.API_KEY_EXPIRY_DAYS[expires_in]
+    base = int(current_expires_at) if current_expires_at is not None and int(current_expires_at) > now else now
+    return base + days * const.MS_PER_DAY
+
+
+def _parse_api_key_authorization(event: Mapping[str, Any]) -> tuple[str, str]:
+    raw = (header(event, "Authorization") or "").strip()
+    if not raw:
+        raise ApiError(401, "API_KEY_INVALID")
+    parts = raw.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        raise ApiError(401, "API_KEY_INVALID")
+    token = parts[1].strip()
+    if not token.startswith(const.API_KEY_PREFIX):
+        raise ApiError(401, "API_KEY_INVALID")
+    key_id, sep, secret = token[len(const.API_KEY_PREFIX) :].partition("_")
+    if not sep or not is_api_key_id(key_id) or not secret:
+        raise ApiError(401, "API_KEY_INVALID")
+    return key_id, secret
+
+
+def api_key_guard(event: Mapping[str, Any]) -> dict[str, Any]:
+    """POST /mcp 鉴权：格式/存在/哈希 → 过期 → 注册表状态 → 每 Key 限流。
+
+    通过后写入 event._cloudjian.caller 供访问日志使用，并尽力更新 last_used_at（至多 60 秒一次）。
+    """
+
+    key_id, secret = _parse_api_key_authorization(event)
+    record = ddbx.get_api_key(key_id)
+    if not record:
+        raise ApiError(401, "API_KEY_INVALID")
+    expected_hash = str(record.get("secret_hash") or "")
+    if not expected_hash or not hmac.compare_digest(expected_hash, sha256_text(secret)):
+        raise ApiError(401, "API_KEY_INVALID")
+
+    now = now_ms()
+    expires_at = record.get("expires_at")
+    if expires_at is not None and int(expires_at) <= now:
+        raise ApiError(401, "API_KEY_EXPIRED")
+
+    owner_uuid = str(record.get("owner_uuid") or "")
+    row = registry_row(owner_uuid) if owner_uuid else None
+    if row is None:
+        raise ApiError(401, "API_KEY_INVALID")
+    if str(row.get("status") or "") in (const.USER_STATUS_DISABLED, const.USER_STATUS_DELETING):
+        raise ApiError(403, "ACCOUNT_DISABLED")
+    if row.get("auth_pending"):
+        raise ApiError(401, "API_KEY_INVALID")
+
+    try:
+        allowed, count = consume_rate_limit(
+            f"apikey:{key_id}",
+            const.API_KEY_RATE_LIMIT,
+            const.API_KEY_RATE_WINDOW_SEC,
+            now,
+        )
+    except Exception as exc:  # noqa: BLE001 - 限流存储异常失败关闭
+        record_soft_log(rate_limit_failed=type(exc).__name__)
+        raise ApiError(500, "INTERNAL_ERROR", log_code=const.LOG_CODE_RATE_LIMIT_FAILED) from exc
+    if not allowed:
+        retry_after = rate_limit_retry_after(const.API_KEY_RATE_WINDOW_SEC, now)
+        attach_log(event, rate_limited="key", rate_key_count=count)
+        raise ApiError(429, "API_KEY_RATE_LIMITED", headers={"Retry-After": str(retry_after)})
+
+    try:
+        ddbx.touch_api_key_last_used(key_id, now)
+    except Exception as exc:  # noqa: BLE001 - 使用时间只作展示，失败不影响调用
+        record_soft_log(last_used_update_failed=type(exc).__name__)
+
+    caller = {
+        "user_uuid": owner_uuid,
+        "role": "api_key",
+        "key_id": key_id,
+        "scopes": [str(scope) for scope in (record.get("scopes") or [])],
+    }
+    if isinstance(event, dict):
+        event.setdefault("_cloudjian", {})["caller"] = {"user_uuid": owner_uuid, "key_id": key_id}
+    attach_log(event, key_id=key_id)
+    return caller
+
+
+# ---------------------------------------------------------------------------
 # 笔记文档（Frontmatter + Markdown）
 # ---------------------------------------------------------------------------
 
@@ -2731,14 +2906,14 @@ def update_job_fields(
     new_updated = max(now_ms(), expected_updated + 1)
     sets: dict[str, Any] = {}
     remove_fields = list(dict.fromkeys(removes))
-    for field, value in fields.items():
-        if field == "updated_at":
+    for name, value in fields.items():
+        if name == "updated_at":
             continue
         if value is None:
-            if field not in remove_fields:
-                remove_fields.append(field)
+            if name not in remove_fields:
+                remove_fields.append(name)
             continue
-        sets[field] = value
+        sets[name] = value
     sets["updated_at"] = new_updated
     ok = ddbx.update_job_doc(
         job_id,
@@ -2752,8 +2927,8 @@ def update_job_fields(
         return None
     updated = dict(job)
     updated.update(sets)
-    for field in remove_fields:
-        updated.pop(field, None)
+    for name in remove_fields:
+        updated.pop(name, None)
     return updated
 
 
